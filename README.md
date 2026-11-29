@@ -99,7 +99,7 @@ The two are kept separate so ARC's dependencies stay out of this app (ARC is cal
 
 ### Git hooks
 
-`scripts/hooks/pre-push` refuses a push while Alembic has more than one head (see `plan.md` rules 50 and 69). Enable it once per clone with `git config core.hooksPath scripts/hooks`; on Linux or macOS also run `chmod +x scripts/hooks/pre-push`. It uses `.venv` when present, otherwise `python` on `PATH` (needs `alembic`). Bypass for one push with `git push --no-verify`.
+`scripts/hooks/pre-push` refuses a push while Alembic has more than one head (see `plan.md` rules 50 and 52). It is an optional local early warning; CI remains the required check. Enable it once per clone with `git config core.hooksPath scripts/hooks`; on Linux or macOS also run `chmod +x scripts/hooks/pre-push`. It uses `.venv` when present, otherwise `python` on `PATH` (needs `alembic`). Bypass for one push with `git push --no-verify`.
 
 ## Configure a model
 
@@ -140,13 +140,9 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the provider-neutral release ch
 
 ## Test
 
-```powershell
-pytest -q
-```
+Follow [`docs/TESTING.md`](docs/TESTING.md) for the canonical PostgreSQL-backed Python test, separate Node UI-logic tests, test-isolation rules, and migration/CI checks.
 
-The tests cover account identity reuse, project ownership, dashboard flow, source/excerpt persistence, and research-run safeguards.
-
-The web UI's DOM-free logic has its own tests, run with Node (22 or newer; no packages): `node --test backend/app/web/js/test/*.test.mjs`. `pytest -q` does not run them. So far they cover the screening step's key map, bulk loop and count updates (`web/js/steps/screenLogic.js`); the DOM wiring is still checked by hand in a browser.
+[docs/LOCAL_POSTGRES_MIGRATION.md](docs/LOCAL_POSTGRES_MIGRATION.md) covers the local application database setup.
 
 ## API overview
 

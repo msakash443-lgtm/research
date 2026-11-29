@@ -7,6 +7,8 @@ Prints the header fields, status counts, the claimed and blocked tasks (`[~]`,
 
 Usage (from the repo root):
     python scripts/plan_status.py [--work-log N] [--width N] [--file PATH]
+Also reports task IDs used by more than one section 2 line and closed tasks not yet
+archived (a dry run of scripts/plan_archive.py; nothing is moved).
 """
 
 import argparse
@@ -64,6 +66,24 @@ def parse_tasks(lines):
         yield mark, task_id, priority.group(1) if priority else "-", rest
 
 
+def duplicate_task_ids(tasks):
+    """Return (task ID, occurrence count) pairs for IDs used by multiple task lines."""
+    counts = {}
+    for _, task_id, _, _ in tasks:
+        counts[task_id] = counts.get(task_id, 0) + 1
+    return [(task_id, count) for task_id, count in counts.items() if count > 1]
+
+
+def archive_candidate_ids(lines):
+    """Return IDs of completed/dropped tasks in section 2 that are not archive stubs."""
+    candidates = []
+    for line in _section_lines(lines, MILESTONE_HEADING, DECISIONS_HEADING):
+        match = TASK_RE.match(line.rstrip("\n"))
+        if match and match.group(1) in ("x", "-") and "detail: `docs/plan-archive/tasks-done.md`" not in match.group(3):
+            candidates.append(match.group(2).strip())
+    return candidates
+
+
 def parse_work_log(lines, rows):
     body = [line.rstrip("\n") for line in _section_lines(lines, WORK_LOG_HEADING)]
     data_rows = [line for line in body if line.startswith("| 20")]
@@ -88,6 +108,19 @@ def summarise(text, work_log_rows=5, width=110):
     out.append("")
     out.append("== Task counts (section 2) ==")
     out.append(", ".join(f"[{mark}] {count}" for mark, count in sorted(counts.items())))
+
+    out.append("")
+    out.append("== Duplicate task IDs (section 2) ==")
+    duplicates = duplicate_task_ids(tasks)
+    if duplicates:
+        out.extend(f"{task_id} ({count} task lines)" for task_id, count in duplicates)
+    else:
+        out.append("(none)")
+
+    out.append("")
+    out.append("== Archive candidates (section 2; dry-run) ==")
+    candidates = archive_candidate_ids(lines)
+    out.append(", ".join(candidates) if candidates else "(none)")
 
     out.append("")
     out.append("== Claimed / blocked (full lines) ==")

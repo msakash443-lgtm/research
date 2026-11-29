@@ -67,3 +67,19 @@ def test_work_log_shows_only_the_requested_last_rows():
     tail = out.split("== Last 1 Work Log rows ==")[1]
     assert "second" in tail
     assert "| first |" not in tail
+
+
+def test_report_names_task_ids_used_by_more_than_one_task_line():
+    text = SAMPLE.replace("- [x] **M1.5** Done task", "- [x] **M1.1** Reused id")
+    out = plan_status.summarise(text)
+    section = out.split("== Duplicate task IDs (section 2) ==")[1].split("==")[0]
+    assert "M1.1 (2 task lines)" in section
+    assert "(none)" in plan_status.summarise(SAMPLE).split("== Duplicate task IDs (section 2) ==")[1].split("==")[0]
+
+
+def test_report_lists_closed_tasks_not_yet_archived_but_not_existing_stubs():
+    stub = "detail: `docs/plan-archive/tasks-done.md`"
+    text = SAMPLE.replace("- [x] **M1.5** Done task — `P0`", "- [x] **M1.5** Done task — `P0`\n- [-] **M1.8** Dropped — done; " + stub)
+    section = plan_status.summarise(text).split("== Archive candidates (section 2; dry-run) ==")[1].split("==")[0]
+    assert "M1.5" in section
+    assert "M1.8" not in section

@@ -135,7 +135,7 @@ async def upload_document(
     db.add(row)
     audit.record(
         db, actor=actor, action="uploaded_document.created", project_id=project.id,
-        payload={"upload_id": str(upload_id), "media_type": media_type, "sha256": row.sha256, "size": row.size},
+        payload={"upload_id": str(upload_id), "sha256": row.sha256, "size": row.size},
     )
     db.commit()
     db.refresh(row)

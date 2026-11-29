@@ -137,7 +137,7 @@
     <li><span class="pin">Q3</span> <span><strong>How do I go back?</strong> <kbd>J</kbd>/Previous, Undo, the Decided tab and the browser Back button all work. Which do you expect to use? Is "Undo" (which adds a new entry, never erases) understood?</span></li>
     <li><span class="pin">Q4</span> <span>The history keeps every decision, including undone ones. Useful here, or only in the audit export?</span></li>
     <li><span class="pin">Q5</span> <span>Bulk actions: should bulk <em>Exclude</em> exist at all at title/abstract, or only bulk Maybe?</span></li>
-    <li><span class="pin">Q6</span> <span>Should the AI suggestion show <em>before</em> you decide, or only <em>after</em> (to avoid being nudged)? Try the switch in the AI card.</span></li>
+    <li><span class="pin">Q6</span> <span>Owner decision: show the AI suggestion only after this reviewer decides, to avoid nudging. Before deciding, it stays hidden.</span></li>
     <li><span class="pin">Q7</span> <span>Conflicts: the two reviewers' reasons are hidden until both have decided. Is the conflict view clear enough to resolve from?</span></li>
     <li><span class="pin">Q8</span> <span><strong>Discussion.</strong> The two reviewers write notes in a thread before anyone rules; notes can't be edited or deleted. Is a plain thread enough, or do you need to attach a quote from the abstract to a note? Should the discussion also be possible outside the app, with only a summary recorded?</span></li>
     <li><span class="pin">Q9</span> <span><strong>Independent ruling.</strong> Anyone who decided the record or wrote in the discussion can't rule, and the ruling needs a written reason. Switch "View as" to Supervisor to try it. Is that the right bar for "independent third reviewer", and should the arbiter be chosen by name before the discussion starts?</span></li>
@@ -207,7 +207,7 @@ const AUDIT = [ { id:"a1", title:"Remote work and firm productivity in Bengaluru
                 { id:"a3", title:"Teleworking teachers' wellbeing (example)", ai:"E2", conf:0.77, verdict:null } ];
 const CONFLICT = { title:"Flexible schedules and the motherhood penalty (example)", a:{ who:"Priya", d:"include", code:"I2" }, b:{ who:"Arun", d:"exclude", code:"E3" }, resolved:null, notes:[], ruling:null };
 
-const state = { tab:"todo", current:"r1", selected:new Set(), aiMode:"before", role:"owner", gate:"open", decisions:{} };
+const state = { tab:"todo", current:"r1", selected:new Set(), aiMode:"after", role:"owner", gate:"open", decisions:{} };
 RECORDS.forEach(r => { state.decisions[r.id] = []; });
 // X.14.3: decisions survive a reload, kept in this browser only (localStorage). Nothing leaves the page.
 const STORE_KEY = "wf-screening-decisions-v1";
@@ -258,7 +258,7 @@ function renderQueue() {
     const item = document.createElement("div");
     item.className = "qitem"; item.setAttribute("role", "option");
     item.setAttribute("aria-current", r.id === state.current ? "true" : "false");
-    const showAi = state.aiMode === "before" || f;
+    const showAi = !!f && state.aiMode === "after";
     item.innerHTML = `<input type="checkbox" aria-label="Select for bulk action" ${state.selected.has(r.id) ? "checked" : ""}>
       <div><div class="t"></div><div class="m"><span>${r.year}</span>
       ${f ? `<span class="chip ${chipClass(f.d)}">${label(f.d)}${f.code ? " · " + f.code : ""}</span>` : ""}
@@ -355,14 +355,14 @@ function renderRecord() {
   $("open-source").addEventListener("click", openDrawer);
 
   const ai = $("ai-card");
-  const show = state.aiMode === "before" || f;
+  const show = !!f && state.aiMode === "after";
   ai.innerHTML = `<h3>AI suggestion: not a decision <span class="pin" title="Q6">Q6</span></h3>
     ${show ? `<div class="row"><span class="chip ${chipClass(r.ai.d)}">${label(r.ai.d)}${r.ai.code ? " · " + r.ai.code : ""}</span><span class="small">confidence ${r.ai.conf}</span></div>
       <p class="small" style="margin:8px 0" id="ai-why"></p>
       <div class="provenance">model gpt-x · prompt screening_prescreen@1 · 5 Oct 14:02</div>`
     : `<p class="small" style="margin:6px 0">Hidden until you decide, so it can't nudge you.</p>`}
-    <label class="small row" style="margin-top:8px;font-weight:600">Show AI suggestion
-      <select id="ai-mode" style="width:auto;padding:4px"><option value="before">before I decide</option><option value="after">after I decide</option></select></label>`;
+    <label class="small row" style="margin-top:8px;font-weight:600">AI suggestion
+      <select id="ai-mode" style="width:auto;padding:4px"><option value="after">Show after my decision</option><option value="hidden">Keep hidden</option></select></label>`;
   if (show) $("ai-why").textContent = r.ai.why;
   $("ai-mode").value = state.aiMode;
   $("ai-mode").addEventListener("change", e => { state.aiMode = e.target.value; renderAll(); });
@@ -494,7 +494,7 @@ document.addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
   if (k === "escape") return closeDrawer();
   const map = { i: () => decide("include", null, null), e: () => openExclude(null), m: () => decide("maybe", null, null), j: () => step(-1), k: () => step(1), u: undo, o: openDrawer,
-    a: () => { state.aiMode = state.aiMode === "before" ? "after" : "before"; renderAll(); }, "?": () => $("help-dialog").showModal() };
+    a: () => { state.aiMode = state.aiMode === "after" ? "hidden" : "after"; renderAll(); }, "?": () => $("help-dialog").showModal() };
   if (map[k]) { e.preventDefault(); map[k](); }
 });
 document.getElementById("wf-reset").addEventListener("click", e => { e.preventDefault(); clearDecisions(); });

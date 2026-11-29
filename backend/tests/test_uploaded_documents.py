@@ -79,9 +79,16 @@ def test_an_upload_records_an_audit_event_for_the_creation():
 
     created = _upload(client, project_id, PDF).json()
 
-    actions = [event["action"] for event in client.get(f"/api/projects/{project_id}/audit").json()]
-    assert "uploaded_document.created" in actions
-    assert created["id"]
+    events = [
+        event for event in client.get(f"/api/projects/{project_id}/audit").json()
+        if event["action"] == "uploaded_document.created"
+    ]
+    assert len(events) == 1
+    assert events[0]["payload_json"] == {
+        "upload_id": created["id"],
+        "sha256": hashlib.sha256(PDF).hexdigest(),
+        "size": len(PDF),
+    }
 
 
 def test_a_text_plain_body_is_refused_with_415():
