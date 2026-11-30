@@ -24,6 +24,8 @@ CHECKS_MESSAGE = "figure_checks is append-only: rows cannot be updated or delete
 
 
 def upgrade() -> None:
+    if op.get_bind().execute(sa.text("SELECT to_regclass('figure_checks') IS NOT NULL")).scalar():
+        return
     op.create_table(
         "figure_checks",
         sa.Column("id", sa.Uuid(), nullable=False),

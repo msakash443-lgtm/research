@@ -13,6 +13,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    if op.get_bind().execute(sa.text("SELECT to_regclass('project_responsibilities') IS NOT NULL")).scalar():
+        return
     op.create_table(
         "project_responsibilities",
         sa.Column("id", sa.Uuid(), nullable=False),

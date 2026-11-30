@@ -8,7 +8,7 @@ from pydantic import SecretStr
 
 from app.agent.executor import execute_research_run
 from app.agent.llm import LLMConfigurationError
-from app.ai_controls import AIOffError, llm_for_project
+from app.ai_controls import AIOffError, ExtractionLLM, llm_for_project
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
@@ -36,6 +36,26 @@ def _set_local_model(monkeypatch):
     monkeypatch.setattr(settings, "local_llm_api_key", SecretStr("local-key"))
 
 
+
+def test_extraction_fallback_retries_the_whole_model_attempt_and_records_actual_model():
+    from app.agent.llm import LLMResponseError
+
+    class Primary:
+        model = "primary"
+        def complete_json(self, *args, **kwargs):
+            raise LLMResponseError("empty answer")
+
+    class Fallback:
+        model = "fallback"
+        def complete_json(self, *args, **kwargs):
+            return {"field": "value"}
+
+    llm = ExtractionLLM(Primary(), Fallback())
+    assert llm.complete_json("system", "user", {}) == {"field": "value"}
+    assert llm._model == "fallback"
+    assert llm.fallback_provenance == {
+        "primary_model_id": "primary", "fallback_model_id": "fallback", "reason": "LLMResponseError",
+    }
 def test_new_projects_default_to_suggestions_only_on_the_standard_model():
     client, pid = _setup("ai-default@example.com")
     body = client.get(f"/api/projects/{pid}/ai-settings").json()

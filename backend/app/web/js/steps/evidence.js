@@ -3,6 +3,7 @@ import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
 import { coverageBadge } from "./common.js";
 import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
+import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";
 
 function display(value) {
@@ -18,6 +19,51 @@ function sourcePanel(panel, data) {
   passage.append(el("mark", { text: data.text.slice(data.highlight_start, data.highlight_end) }));
   passage.append(document.createTextNode(data.text.slice(data.highlight_end)));
   panel.append(passage);
+}
+
+async function comparisonPanel(ctx, base, schemaName, showSource) {
+  const panel = el("section", { className: "panel evidence-comparisons" });
+  panel.append(el("h2", { text: "Study comparisons" }),
+    el("p", { className: "muted", text: "Comparisons use only human-verified findings. They identify agreement or disagreement; they do not decide which study is correct." }));
+  try {
+    const result = await request(`${base}/contradictions?schema_name=${encodeURIComponent(schemaName)}`);
+    const skipped = skippedText(result);
+    if (skipped) panel.append(el("p", { className: "muted small", text: skipped }));
+    const groups = comparisonGroups(result);
+    if (!groups.length) {
+      panel.append(el("p", { className: "muted", text: "No comparable human-verified findings yet." }));
+      return panel;
+    }
+    groups.forEach((group) => {
+      const card = el("article", { className: `comparison-group comparison-${group.tone}` });
+      card.append(el("h3", { text: `${group.label}: ${group.exposure} → ${group.outcome}` }));
+      if (group.populationNote) card.append(el("p", { className: "muted small", text: group.populationNote }));
+      const findings = el("ul");
+      group.findings.forEach((finding) => {
+        const item = el("li", { text: `${finding.title} · ${directionText(finding.direction)}${finding.page ? ` · p. ${finding.page}` : ""}` });
+        if (finding.quote) item.append(el("blockquote", { text: finding.quote }));
+        if (finding.source_text_url) {
+          const view = el("button", { className: "quiet-button", text: "View source text" });
+          view.addEventListener("click", () => showSource(finding.source_text_url));
+          item.append(view);
+        }
+        findings.append(item);
+      });
+      card.append(findings);
+      if (ctx.canWrite) {
+        const makeGap = el("button", { className: "quiet-button", text: "Make this a gap" });
+        makeGap.addEventListener("click", () => {
+          saveGapPrefill(sessionStorage, ctx.project.id, gapPrefill(group));
+          ctx.navigate("gaps");
+        });
+        card.append(makeGap);
+      }
+      panel.append(card);
+    });
+  } catch (error) {
+    panel.append(el("p", { className: "form-error", attrs: { role: "alert" }, text: error.message }));
+  }
+  return panel;
 }
 
 async function requestAutoExtraction(ctx, button, refresh, schemaName) {

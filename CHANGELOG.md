@@ -5,6 +5,8 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Changed:** Local Docker development routes web and worker containers to the host `llama-server` OpenAI-compatible endpoint at `http://host.docker.internal:9931/v1` with model alias `local-model`.
+- **Changed:** AI extraction bounds PDF prompt text to 12,000 characters, sends evidence-bearing sections before page-order fallback, and caps structured output at 2,000 tokens to avoid CPU-model timeouts.
 
 - **Security:** X.262: dependencies upgraded to FastAPI 0.136.3, Starlette 1.3.1 (fixes CVE-2025-62727, a Range-header denial of service on `/assets`) and Authlib 1.9.1 (the first release OSV lists no advisories for; it pulls in `joserfc`).
 - **Security:** X.262: `pypdf` 6.18.1 → 7.1.1 and `anyio` 4.9.0 → 4.16.0; OSV lists no advisories for the new versions (24 for pypdf 6.18.1, 4 for anyio 4.9.0).

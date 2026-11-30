@@ -26,6 +26,41 @@ class AIOffError(RuntimeError):
     """The project's AI setting is Off: no project text may be sent to a model."""
 
 
+class ExtractionLLM:
+    """Use the dedicated extraction model; retry the whole model attempt on a validated fallback only."""
+
+    def __init__(self, primary: OpenAICompatibleLLM, fallback: OpenAICompatibleLLM | None = None):
+        self.primary = primary
+        self.fallback = fallback
+        self.fallback_used = False
+        self.fallback_error: str | None = None
+        self._active = primary
+
+    @property
+    def _model(self) -> str:
+        return self._active.model
+
+    @property
+    def fallback_provenance(self) -> dict[str, str] | None:
+        if not self.fallback_used or self.fallback is None:
+            return None
+        return {"primary_model_id": self.primary.model, "fallback_model_id": self.fallback.model,
+                "reason": self.fallback_error or "primary_failed"}
+
+    def complete_json(self, *args, **kwargs):
+        try:
+            self._active = self.primary
+            return self.primary.complete_json(*args, **kwargs)
+        except Exception as exc:
+            from app.agent.llm import LLMSchemaError, LLMResponseError
+            if self.fallback is None or not isinstance(exc, (LLMResponseError, LLMSchemaError)):
+                raise
+            self.fallback_used = True
+            self.fallback_error = type(exc).__name__
+            self._active = self.fallback
+            return self.fallback.complete_json(*args, **kwargs)
+
+
 def ensure_ai_on(project: Project) -> None:
     if project.ai_involvement == AiInvolvement.off:
         raise AIOffError(AI_OFF_MESSAGE)
@@ -58,3 +93,22 @@ def llm_for_project(settings: Settings, project: Project, *, purpose: str, run_i
     if project.ai_model_route == AiModelRoute.local:
         return OpenAICompatibleLLM.local(settings, meter=meter)
     return OpenAICompatibleLLM(settings, meter=meter)
+
+
+def extraction_llm_for_project(settings: Settings, project: Project) -> ExtractionLLM | OpenAICompatibleLLM:
+    """Dedicated local extraction route; standard-route projects retain their configured provider."""
+    if project.ai_model_route != AiModelRoute.local or not settings.extraction_local_llm_model:
+        return llm_for_project(settings, project, purpose="extraction")
+    ensure_ai_on(project)
+    meter = ProjectMeter(project.id, settings, purpose="extraction", budget_override=project.token_budget_override)
+    if not settings.local_llm_api_base_url:
+        return OpenAICompatibleLLM.local(settings, meter=meter)
+    def model(name: str) -> OpenAICompatibleLLM:
+        return OpenAICompatibleLLM(
+            settings, api_key=settings.local_llm_api_key, api_base_url=settings.local_llm_api_base_url,
+            model=name, timeout_seconds=settings.local_llm_timeout_seconds, require_api_key=False,
+            allow_local_quota_fallback=False, meter=meter,
+        )
+    primary = model(settings.extraction_local_llm_model)
+    fallback = model(settings.extraction_local_llm_fallback_model) if settings.extraction_local_llm_fallback_model else None
+    return ExtractionLLM(primary, fallback)

@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     local_llm_api_base_url: str | None = None
     local_llm_model: str | None = None
     local_llm_timeout_seconds: float = 120
+    # Extraction has a dedicated local model so general project AI remains independently configurable.
+    # Leave fallback unset until it has passed the extraction acceptance checks.
+    extraction_local_llm_model: str | None = None
+    extraction_local_llm_fallback_model: str | None = None
     # LOCAL_LLM_API_BASE_URL must name a local/private host (`local_llm_url_problem`). Set true only on purpose,
     # for a self-hosted server reachable at a public address (M0.8.8).
     local_llm_allow_public_host: bool = False
