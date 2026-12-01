@@ -5,6 +5,8 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Changed:** Local Docker development routes web and worker containers to the host `llama-server` OpenAI-compatible endpoint at `http://host.docker.internal:9931/v1` with model alias `local-model`.
+- **Changed:** AI extraction bounds PDF prompt text to 12,000 characters, sends evidence-bearing sections before page-order fallback, and caps structured output at 2,000 tokens to avoid CPU-model timeouts.
 
 - **Fixed:** X.265: a reviewer who is not the project owner no longer sees other reviewers' screening-decision artifacts in the artifact list or the re-run path (dual-screen blinding).
 - **Fixed:** X.260: a Crossref retraction notice is no longer flagged `retracted` itself; only the paper that lists the notice under `updated-by` is.

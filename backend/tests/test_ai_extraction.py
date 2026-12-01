@@ -67,8 +67,30 @@ def test_ai_extraction_uses_a_fenced_untrusted_text_prompt_and_keeps_field_confi
     payload = json.loads(fake_llm.requests[0].content)
     assert "untrusted data" in payload["messages"][0]["content"]
     assert "<<<SOURCE [S1] id=" in payload["messages"][1]["content"]
-    assert payload["max_tokens"] == 8000
+    assert payload["max_tokens"] == 2000
 
+
+def test_ai_extraction_prompt_cap_prefers_evidence_sections_and_records_selection():
+    fulltext = FullText(
+        text="A" * 900 + "B" * 900 + "C" * 900,
+        pages=(
+            Page(number=1, label=None, start=0, end=900),
+            Page(number=2, label=None, start=900, end=1800),
+            Page(number=3, label=None, start=1800, end=2700),
+        ),
+        sections=(
+            Section(title="References", name="references", page=1, start=0),
+            Section(title="Results", name="results", page=2, start=900),
+        ),
+        empty_pages=(),
+        sha256="test",
+    )
+
+    text, flags = _page_text(fulltext, max_chars=1_900)
+
+    assert "physical=2" in text
+    assert "physical=1" not in text
+    assert "prompt_section_selection" in flags
 
 def test_ai_extraction_cleans_and_flags_untrusted_page_labels_and_section_titles():
     page_text = "Plain page text"

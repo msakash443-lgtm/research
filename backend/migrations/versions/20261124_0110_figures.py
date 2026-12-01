@@ -25,6 +25,8 @@ VERSIONS_MESSAGE = "figure_versions is append-only: rows cannot be updated or de
 
 
 def upgrade() -> None:
+    if op.get_bind().execute(sa.text("SELECT to_regclass('figures') IS NOT NULL")).scalar():
+        return
     op.create_table(
         "figures",
         sa.Column("id", sa.Uuid(), nullable=False),

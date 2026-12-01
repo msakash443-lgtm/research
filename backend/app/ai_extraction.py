@@ -26,10 +26,11 @@ from app.untrusted_text import clean_untrusted
 
 AI_EXTRACTION_PROMPT = ("evidence_extraction", 1)
 AI_EXTRACTOR = "agent:extraction"
-MAX_PROMPT_TEXT_CHARS = 80_000
+MAX_PROMPT_TEXT_CHARS = 12_000
 MAX_TITLE_CHARS = 500
 MAX_FIELD_DESCRIPTION_CHARS = 1_000
 MAX_PAGE_ANCHOR_CHARS = 1_000
+MAX_OUTPUT_TOKENS = 2_000
 DOUBLE_EXTRACTION_NAMESPACE = uuid.UUID("7530e807-6875-4c42-a727-590d2c8c15d9")
 
 
@@ -127,16 +128,18 @@ def extraction_reply_schema(schema: ExtractionSchema) -> dict[str, Any]:
 
 
 def _page_text(fulltext, max_chars: int) -> tuple[str, tuple[str, ...]]:
-    parts: list[str] = []
+    parts: list[tuple[int, str, bool]] = []
     flags: set[str] = set()
-    used = 0
     sections_by_page: dict[int, list[str]] = {}
+    section_names_by_page: dict[int, set[str]] = {}
     for section in fulltext.sections:
         cleaned_title = clean_untrusted(section.title, max_chars=MAX_PAGE_ANCHOR_CHARS)
         if cleaned_title.truncated:
             raise AiExtractionError("A stored PDF section heading exceeds the prompt limit; no text was sent to the model.")
         flags.update(cleaned_title.flags)
         sections_by_page.setdefault(section.page, []).append(cleaned_title.text)
+        section_names_by_page.setdefault(section.page, set()).add(section.name.lower())
+    priority_names = {"abstract", "introduction", "methods", "results", "discussion", "conclusion"}
     for page in fulltext.pages:
         raw = fulltext.text[page.start:page.end]
         cleaned = clean_untrusted(raw, max_chars=max_chars)
@@ -151,11 +154,23 @@ def _page_text(fulltext, max_chars: int) -> tuple[str, tuple[str, ...]]:
         section_titles = "; ".join(sections_by_page.get(page.number, [])) or "unlabeled"
         header = f"[PAGE physical={page.number} printed={printed_label} sections={section_titles}]"
         chunk = f"{header}\n{cleaned.text}"
+        is_priority = bool(section_names_by_page.get(page.number, set()) & priority_names)
+        parts.append((page.number, chunk, is_priority))
+    priority_parts = [part for part in parts if part[2]]
+    ordered = sorted(priority_parts or parts, key=lambda item: item[0])
+    selected: list[tuple[int, str]] = []
+    used = 0
+    for number, chunk, _ in ordered:
+        if used + len(chunk) + 1 > max_chars:
+            continue
+        selected.append((number, chunk))
         used += len(chunk) + 1
-        if used > max_chars:
-            raise AiExtractionError(f"Stored PDF text exceeds the {max_chars}-character prompt limit; no text was sent to the model.")
-        parts.append(chunk)
-    return "\n\n".join(parts), tuple(sorted(flags))
+    if not selected and parts:
+        raise AiExtractionError(f"Stored PDF text exceeds the {max_chars}-character prompt limit; no text was sent to the model.")
+    if len(selected) < len(parts):
+        flags.add("prompt_section_selection")
+    selected.sort(key=lambda item: item[0])
+    return "\n\n".join(chunk for _, chunk in selected), tuple(sorted(flags))
 
 
 def _field_guide(schema: ExtractionSchema) -> str:
@@ -184,7 +199,7 @@ def extract_with_llm(llm, *, schema: ExtractionSchema, title: str, text: str, pr
     prompt = prompt or load_prompt(*AI_EXTRACTION_PROMPT)
     nonce = secrets.token_hex(12)
     system, user, flags = build_extraction_prompts(prompt, title=title, schema=schema, text=text, nonce=nonce)
-    reply = llm.complete_json(system, user, extraction_reply_schema(schema), max_tokens=8000)
+    reply = llm.complete_json(system, user, extraction_reply_schema(schema), max_tokens=MAX_OUTPUT_TOKENS)
     leak = check_answer(str(reply), system_prompt=system, nonce=nonce)
     if leak or "<<<" in str(reply) or ">>>" in str(reply):
         raise AiExtractionError(f"The model's extraction was rejected because it repeated {leak or 'a source marker'}.")
@@ -297,12 +312,13 @@ def run_ai_extraction(
             prompt_version=row.prompt_version,
             producing_agent=AI_EXTRACTOR.removeprefix("agent:"),
         )
+    fallback_provenance = getattr(llm, "fallback_provenance", None)
     audit.record(
         db, actor=AI_EXTRACTOR, action="extraction.ai_created", project_id=project.id,
         payload={"task_id": str(task_id), "extraction_id": str(row.id), "source_id": str(source.id),
                  "schema_version": row.schema_version, "fields": sorted(k for k, v in fields.items() if v is not None),
                  "abstained_fields": sorted(k for k, v in fields.items() if v is None), "text_flags": list(flags),
-                 "requested_by": actor, "double_extracted": agreement is not None,
+                 "requested_by": actor, "double_extracted": agreement is not None, "fallback": fallback_provenance,
                  "disagreements": sum(result == "disagree" for result in agreement["fields"].values()) if agreement else 0},
         model_id=model_id, prompt_version=row.prompt_version,
     )

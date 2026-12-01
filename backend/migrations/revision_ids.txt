@@ -120,3 +120,4 @@
 20261123_0105 assistant_capture_provenance
 20261123_0106 assistant_note_titles
 20261125_0112 merge_heads
+20261129_0113 reconcile_assistant_schema
