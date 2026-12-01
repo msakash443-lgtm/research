@@ -25,7 +25,7 @@ What the wireframes assume, taken from what exists today (so the scholar can dis
 - Claim–evidence: citations only to verified sources; unverified ones block export rather than warn (spec principle 2, N1, M6.4).
 - Strategy workflow (X.187): idea brief, scan results and objectives are drafts; a scan shows each service and failures; gap candidates are deterministic prompts linked to verified extraction evidence, not findings; a person curates them; question checks are advisory and never establish novelty or answerability by themselves.
 
-Not decided by these wireframes (each is a pinned question on its screen): whether the AI suggestion shows before or after the person decides; whether bulk exclude exists; matrix orientation; export columns; whether the claim–evidence panel is the same panel as the X.31 workspace "Sources" tab (design doc S4); whether "This is my argument, not a factual claim" is an acceptable way past the orphan-claim check.
+Not decided by these wireframes (each is a pinned question on its screen): whether bulk exclude exists; matrix orientation; export columns; whether the claim–evidence panel is the same panel as the X.31 workspace "Sources" tab (design doc S4); whether "This is my argument, not a factual claim" is an acceptable way past the orphan-claim check. The screening AI timing is decided: hide each suggestion until that reviewer has made their own decision (X.224).
 
 Also a choice the wireframe made that the scholar should confirm: a critical (★) cell marked "Not reported" does **not** hold up G4 (there is nothing to check). The alternative is that a person must confirm every "Not reported" on a critical field too.
 

@@ -21,48 +21,56 @@ function sourcePanel(panel, data) {
   panel.append(passage);
 }
 
-async function comparisonPanel(ctx, base, schemaName, showSource) {
-  const panel = el("section", { className: "panel evidence-comparisons" });
-  panel.append(el("h2", { text: "Study comparisons" }),
-    el("p", { className: "muted", text: "Comparisons use only human-verified findings. They identify agreement or disagreement; they do not decide which study is correct." }));
-  try {
-    const result = await request(`${base}/contradictions?schema_name=${encodeURIComponent(schemaName)}`);
-    const skipped = skippedText(result);
-    if (skipped) panel.append(el("p", { className: "muted small", text: skipped }));
-    const groups = comparisonGroups(result);
-    if (!groups.length) {
-      panel.append(el("p", { className: "muted", text: "No comparable human-verified findings yet." }));
-      return panel;
-    }
-    groups.forEach((group) => {
-      const card = el("article", { className: `comparison-group comparison-${group.tone}` });
-      card.append(el("h3", { text: `${group.label}: ${group.exposure} → ${group.outcome}` }));
-      if (group.populationNote) card.append(el("p", { className: "muted small", text: group.populationNote }));
-      const findings = el("ul");
-      group.findings.forEach((finding) => {
-        const item = el("li", { text: `${finding.title} · ${directionText(finding.direction)}${finding.page ? ` · p. ${finding.page}` : ""}` });
-        if (finding.quote) item.append(el("blockquote", { text: finding.quote }));
-        if (finding.source_text_url) {
-          const view = el("button", { className: "quiet-button", text: "View source text" });
-          view.addEventListener("click", () => showSource(finding.source_text_url));
-          item.append(view);
-        }
-        findings.append(item);
-      });
-      card.append(findings);
-      if (ctx.canWrite) {
-        const makeGap = el("button", { className: "quiet-button", text: "Make this a gap" });
-        makeGap.addEventListener("click", () => {
-          saveGapPrefill(sessionStorage, ctx.project.id, gapPrefill(group));
-          ctx.navigate("gaps");
-        });
-        card.append(makeGap);
-      }
-      panel.append(card);
-    });
-  } catch (error) {
-    panel.append(el("p", { className: "form-error", attrs: { role: "alert" }, text: error.message }));
+function findingItem(finding, showSource) {
+  const item = el("div", { className: "evidence-compare-cite" });
+  item.append(el("strong", { text: finding.title }),
+    el("span", { className: "muted small", text: ` · ${directionText(finding.direction)}${finding.page ? ` · page ${finding.page}` : ""}` }),
+    el("blockquote", { text: finding.quote }));
+  if (finding.source_text_url) {
+    const view = el("button", { className: "quiet-button", text: "View source text" });
+    view.addEventListener("click", () => showSource(finding.source_text_url));
+    item.append(view);
   }
+  return item;
+}
+
+function comparisonGroupCard(ctx, group, showSource) {
+  const card = el("div", { className: "evidence-compare-group" });
+  const head = el("div", { className: "evidence-compare-head" });
+  head.append(el("strong", { className: `evidence-compare-kind evidence-compare-${group.tone}`, text: group.label }),
+    el("span", { text: `${group.exposure} → ${group.outcome}` }));
+  if (ctx.canWrite) {
+    const gap = el("button", { className: "quiet-button", text: "Make this a gap" });
+    gap.title = "Opens the gap form with a draft you must read and save yourself.";
+    gap.addEventListener("click", () => {
+      saveGapPrefill(sessionStorage, ctx.project.id, gapPrefill(group));
+      ctx.navigate("gaps");
+    });
+    head.append(gap);
+  }
+  card.append(head);
+  if (group.populationNote) card.append(el("p", { className: "muted small evidence-compare-cite", text: group.populationNote }));
+  group.findings.forEach((finding) => card.append(findingItem(finding, showSource)));
+  return card;
+}
+
+// Conflicts and agreements between human-verified findings (server: app/contradictions.py). A failure here is shown in
+// the panel and never stops the evidence table from rendering.
+async function comparisonPanel(ctx, base, selected, showSource) {
+  const panel = el("div", { className: "panel" });
+  panel.append(el("h2", { text: "Conflicts & agreements" }));
+  let result;
+  try {
+    result = await request(`${base}/contradictions?schema_name=${encodeURIComponent(selected)}`);
+  } catch (error) {
+    panel.append(el("p", { className: "strategy-error", text: error.message, attrs: { role: "alert" } }));
+    return panel;
+  }
+  const groups = comparisonGroups(result);
+  if (!groups.length) panel.append(el("p", { className: "muted", text: "No conflicts or agreements found between verified key findings yet." }));
+  groups.forEach((group) => panel.append(comparisonGroupCard(ctx, group, showSource)));
+  const skipped = skippedText(result);
+  if (skipped) panel.append(el("p", { className: "muted small", text: skipped }));
   return panel;
 }
 

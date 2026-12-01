@@ -26,8 +26,8 @@ def main() -> int:
         return 0
     print(
         f"Push refused: Alembic has {len(heads)} heads: {', '.join(heads) or 'none'}.\n"
-        "Rebase onto main and re-point your down_revision, or run "
-        "`alembic -c alembic.ini merge -m \"merge heads\" <headA> <headB>` (plan.md rules 50, 69).",
+        "Merge current main into your branch and re-point your down_revision, or run "
+        "`alembic -c alembic.ini merge -m \"merge heads\" <headA> <headB>` (plan.md rules 50, 52).",
         file=sys.stderr,
     )
     return 1
