@@ -13,8 +13,14 @@ S = ProjectStage
 
 
 def _experimental_project():
+    return _typed_project("experimental")
+
+
+def _typed_project(name):
     world = _team_project()
-    assert world["owner"].put(f"/api/projects/{world['project']}/research-type", json={"name": "experimental"}).status_code == 200
+    assert world["owner"].put(
+        f"/api/projects/{world['project']}/research-type", json={"name": name}
+    ).status_code == 200
     return world["project"]
 
 
@@ -45,3 +51,9 @@ def test_entering_analyzed_from_data_collected_on_an_experimental_chain_checks_g
     found = _conditions_from(pid, S.data_collected, S.analyzed)
     assert {"EC-12.1", "EC-12.2", "EC-12.3"} <= found.keys()
     assert found["EC-12.1"].met is False
+
+
+def test_qualitative_chain_does_not_require_g8_for_analyzed_stage():
+    pid = _typed_project("qualitative")
+    found = _conditions_from(pid, S.data_collected, S.analyzed)
+    assert "EC-12.2" not in found

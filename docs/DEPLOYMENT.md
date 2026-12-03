@@ -265,6 +265,13 @@ The application caps model spend (`RESEARCH_RUN_LIMIT_PER_DAY` and the token bud
 - A low limit per client address on `/api/auth/*` (sign-in and callback), to slow abuse of the OAuth flow.
 - A moderate per-address limit on `/api/*` overall, and a lower one on endpoints that enqueue work (research runs, searches, uploads).
 - `MAX_REQUEST_BODY_BYTES` bounds request bodies; set the proxy's body limit at or above it so oversize uploads are rejected early.
+Security events are emitted on the `app.security` logger at `WARNING` with stable `security_event` fields:
+
+- `security_event=auth_failure` for rejected Google identities, disallowed domains, and OAuth callback failures.
+- `security_event=rate_limited` for every 429 returned by the application rate-limit middleware, with a bounded `category` (`auth` or `upload`) and method.
+
+These records contain no email, user ID, client address, OAuth provider error text, request body or token. Forward the `app.security` logger from container stderr to the hosting platform's restricted security log channel, and configure log-based alerts for auth failures and rate-limit bursts. Keep alert thresholds and retention in the host's security policy; the hosting provider is not selected yet.
+
 - Return `429` and log rejected requests at the proxy. The numbers depend on the number of users and are not set here.
 
 ### Sessions
@@ -277,7 +284,7 @@ The application caps model spend (`RESEARCH_RUN_LIMIT_PER_DAY` and the token bud
 1. Run `pytest -q` and build the container image.
 2. Apply the database migration as a release job. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
 3. Deploy one web service and one worker service from the same image.
-4. Configure health checks: `/health` for liveness and `/ready` for database readiness.
+4. Configure health checks: `/health` for web liveness, `/ready` for web/database readiness, and the Compose worker check for worker PID-1 identity plus database connectivity.
 5. Verify Google sign-in and sign-out on the HTTPS domain.
 6. Create a test project, save a source excerpt, and start one research run.
 7. Confirm that the worker completes the run and that a model error is safely shown without leaking credentials.
@@ -286,6 +293,7 @@ The application caps model spend (`RESEARCH_RUN_LIMIT_PER_DAY` and the token bud
 9. Enable application/platform error logging with redaction for secrets and source content.
 10. Document rollback: retain the prior image and use backward-compatible migrations.
 11. Security (see "Security: encryption, proxy and rate limits"): confirm encryption at rest is on for Postgres, its backups and object storage; confirm the proxy terminates TLS and the web port is not public; set `FORWARDED_ALLOW_IPS`; configure proxy rate limits.
+12. Forward `app.security` logs to a restricted security channel and alert on `auth_failure` events and bursts of `rate_limited` events.
 
 ## Safeguards before adding more agent tools
 

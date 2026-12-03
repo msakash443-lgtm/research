@@ -10,14 +10,14 @@ import pytest
 from dotenv import dotenv_values
 from psycopg import sql
 from sqlalchemy.engine import make_url
-
+from tests.db_names import database_name as _database_name, migration_cache_database_name
 # Test-only database isolation on a real PostgreSQL server. TEST_DATABASE_URL names a database ending
 # in `_test` on a server where the role may CREATE DATABASE (for example the `db-test` service in
-# docker-compose.yml). Each pytest process (xdist worker) builds its own template database from the
-# models and keeps one working database cloned from it; see `isolated_database` for how each test is
-# isolated. The application's own DATABASE_URL is never read: the fixtures drop and recreate databases,
-# so a developer's .env must not reach them. The one value taken from .env is TEST_DATABASE_URL itself
-# (a process environment variable wins); `dotenv_values` returns it without touching os.environ.
+# docker-compose.yml). Each pytest run gets a unique template; each xdist worker gets a unique working
+# database cloned from that template; see `isolated_database` for per-test isolation. The application's
+# own DATABASE_URL is never read: fixtures drop and recreate databases, so a developer's .env must not
+# reach them. The one value taken from .env is TEST_DATABASE_URL itself (a process environment variable
+# wins); `dotenv_values` returns it without touching os.environ.
 _RAW_TEST_URL = os.environ.get("TEST_DATABASE_URL") or dotenv_values(".env").get("TEST_DATABASE_URL")
 if not _RAW_TEST_URL:
     raise pytest.UsageError(
@@ -29,14 +29,17 @@ _BASE_URL = make_url(_RAW_TEST_URL)
 if not _BASE_URL.drivername.startswith("postgresql") or not (_BASE_URL.database or "").endswith("_test"):
     raise pytest.UsageError("TEST_DATABASE_URL must be a PostgreSQL URL whose database name ends in '_test'")
 _WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
-_WORK_URL = _BASE_URL.set(database=f"{_BASE_URL.database}_{_WORKER}")
-# One id per test run (xdist hands the controller's id to every worker), so a template left by an earlier
-# run, built from older models, is never reused.
-_RUN_UID = (os.environ.get("PYTEST_XDIST_TESTRUNUID") or uuid.uuid4().hex)[:12]  # keeps database names under 63 bytes
-_TEMPLATE_NAME = f"{_BASE_URL.database}_tpl_{_RUN_UID}"
-_ADMIN_URL = _BASE_URL.set(database="postgres")
+_RUN_UID = (os.environ.get("PYTEST_XDIST_TESTRUNUID") or uuid.uuid4().hex)[:12]  # shared by all workers in one run
 
+
+
+
+_WORK_URL = _BASE_URL.set(database=_database_name(_BASE_URL.database, "work", _RUN_UID, _WORKER))
+_ADMIN_URL = _BASE_URL.set(database="postgres")
+_TEMPLATE_NAME = _database_name(_BASE_URL.database, "tpl", _RUN_UID)
 os.environ["DATABASE_URL"] = _WORK_URL.render_as_string(hide_password=False)
+
+
 # A test that leaves a transaction open and then writes the same row from another connection would
 # wait forever; make that a quick, readable failure instead of a hung run.
 os.environ["PGOPTIONS"] = "-c lock_timeout=10000 -c search_path=public,pg_catalog"
@@ -174,7 +177,12 @@ def pytest_configure(config):
 
 
 def pytest_sessionfinish(session):
-    """The process that started the run (not an xdist worker) drops the run's template."""
+    """Drop each process's working and migration-cache databases; the controller also owns the template."""
+    from app.database import engine
+
+    engine.dispose()
+    for name in {*_MIGRATED.values(), _WORK_URL.database}:
+        _drop_database(name)
     if not hasattr(session.config, "workerinput"):
         _drop_database(_TEMPLATE_NAME)
 
@@ -323,8 +331,8 @@ def _drop_database(name: str) -> None:
 
 @pytest.fixture
 def scratch_database_url():
-    """URL of an empty throwaway database (no tables), dropped afterwards, for tests that run Alembic."""
-    name = f"{_BASE_URL.database}_scratch_{_WORKER}"
+    """URL of a per-run, per-worker empty database (no tables), dropped afterwards, for Alembic tests."""
+    name = _database_name(_BASE_URL.database, "scratch", _RUN_UID, _WORKER)
     _recreate_database(name)
     yield _BASE_URL.set(database=name).render_as_string(hide_password=False)
     _drop_database(name)
@@ -382,7 +390,7 @@ def _cached_upgrade(real_upgrade, scratch_engine, scratch_name):
         real_upgrade(config, target)
         if target not in _MIGRATED:
             scratch_engine.dispose()
-            stored = f"{_BASE_URL.database}_mig_{_WORKER}_{target}"
+            stored = migration_cache_database_name(_BASE_URL.database, _RUN_UID, _WORKER, target)
             _recreate_database(stored, template=scratch_name)
             _MIGRATED[target] = stored
 

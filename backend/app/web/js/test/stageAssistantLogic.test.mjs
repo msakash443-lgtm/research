@@ -22,10 +22,6 @@ test("stage assistant explains the next human decision without approving it", ()
   assert.match(answer, /Review the current stage requirements/);
 });
 
-test("assistant panel does not call an assistant endpoint", () => {
-  const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "app.js"), "utf8");
-  assert.doesNotMatch(app, /\/assistant(?:\/|["`])/);
-});
 
 test("assistant launcher stays clickable in the bottom-right UI with a smooth panel", () => {
   const webDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");

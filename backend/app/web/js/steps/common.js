@@ -87,7 +87,8 @@ async function collectOverrideReasons(conditions) {
       );
       if (input === null) return null;
       const trimmed = input.trim();
-      if (trimmed.length >= 10 && trimmed.length <= 500) reason = trimmed;
+      const length = Array.from(trimmed).length;
+      if (length >= 10 && length <= 500) reason = trimmed;
     }
     reasons[condition.id] = reason;
   }

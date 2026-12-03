@@ -1,3 +1,5 @@
 # Test tools; not installed in the web image (X.141).
-pytest==8.3.4
+pip==26.3
+pytest==9.0.3
 pytest-xdist==3.8.0
+pip-audit==2.10.1

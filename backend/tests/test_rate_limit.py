@@ -104,8 +104,9 @@ def test_a_refused_request_is_logged_without_the_callers_address(limits, caplog)
     for _ in range(3):
         _dev_login(TestClient(main.app))
 
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("WARNING", logger="app.security"):
         assert _dev_login(TestClient(main.app), "x@example.com").status_code == 429
 
-    assert "Rate limit refused POST /api/auth/development/login (addr caller)" in caplog.text
+    assert "security_event=rate_limited category=auth method=POST caller_kind=addr" in caplog.text
     assert "testclient" not in caplog.text
+    assert "x@example.com" not in caplog.text

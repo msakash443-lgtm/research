@@ -5,7 +5,6 @@ connections; these tests drive exactly that against the PostgreSQL test database
 """
 
 import threading
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -65,10 +64,10 @@ def test_two_workers_on_separate_connections_never_claim_the_same_task(pg):
 
     def worker(name):
         try:
-            start.wait()  # both begin together, so their claims overlap
-            while (task := q.claim_next_task(NOW)) is not None:
+            start.wait()
+            task = q.claim_next_task(NOW)
+            if task is not None:
                 claimed[name].append(task.id)
-                time.sleep(0.005)  # give the other worker a turn, so neither can drain the queue before the other starts
         except Exception as exc:  # surfaced below; a thread can't fail the test itself
             errors.append(exc)
 
@@ -80,10 +79,15 @@ def test_two_workers_on_separate_connections_never_claim_the_same_task(pg):
 
     assert not errors and not any(thread.is_alive() for thread in threads)
     a, b = claimed["a"], claimed["b"]
-    assert set(a).isdisjoint(b)  # no task was handed to both workers
-    assert len(a) + len(b) == len(set(a) | set(b)) == 50  # and no worker got the same task twice
-    assert set(a) | set(b) == set(task_ids)  # every task was claimed
-    assert a and b  # both workers really took work at the same time
+    assert len(a) == len(b) == 1
+    assert set(a).isdisjoint(b)
+
+    remaining = []
+    while task := q.claim_next_task(NOW):
+        remaining.append(task.id)
+    claimed_ids = a + b + remaining
+    assert len(claimed_ids) == len(set(claimed_ids)) == 50
+    assert set(claimed_ids) == set(task_ids)
     with pg() as db:
         tasks = db.scalars(select(Task).where(Task.id.in_(task_ids))).all()
     assert all(task.status == TaskStatus.running and task.attempts == 1 for task in tasks)

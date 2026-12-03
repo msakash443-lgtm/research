@@ -283,4 +283,59 @@ def test_the_same_doi_found_by_two_saved_searches_is_stored_as_one_source_in_the
         db.commit()
         sources = db.scalars(select(Source).where(Source.project_id == project.id)).all()
         assert len(sources) == 2
-        assert sorted(source.doi for source in sources if source.doi) == ["10.1000/shared"]
+
+def test_doi_result_deduplicates_an_earlier_doi_less_copy():
+    db, project = setup()
+    record = rec(1, title="A sufficiently long shared title about work", authors=("Ada Lovelace",))
+    with db:
+        run_search(db, project=project, actor="u", connector=FakeConnector([record]), query=QUERY)
+        db.commit()
+        run_search(
+            db,
+            project=project,
+            actor="u",
+            connector=FakeConnector([
+                rec(2, title=record.title, doi="10.1000/shared", authors=record.authors)
+            ]),
+            query=QUERY,
+        )
+        db.commit()
+        sources = db.scalars(select(Source).where(Source.project_id == project.id)).all()
+        assert len(sources) == 1
+        assert sources[0].doi is None
+
+
+def test_doi_less_work_is_deduplicated_across_searches_and_legacy_keys():
+    db, project = setup()
+    same_work = rec(1, title="A sufficiently long shared title about work", authors=("Ada Lovelace",))
+    with db:
+        first = run_search(db, project=project, actor="u", connector=FakeConnector([same_work]), query=QUERY)
+        db.commit()
+        legacy = Source(
+            project_id=project.id,
+            title="A sufficiently long legacy title about work",
+            year=2020,
+            authors=["Ada Lovelace"],
+            origin="retrieved",
+            ingest_key=f"search:{first.search_id}:legacy",
+        )
+        db.add(legacy)
+        db.commit()
+        run_search(
+            db,
+            project=project,
+            actor="u",
+            connector=FakeConnector([rec(2, title=same_work.title, authors=same_work.authors)]),
+            query=QUERY,
+        )
+        db.commit()
+        run_search(
+            db,
+            project=project,
+            actor="u",
+            connector=FakeConnector([rec(3, title=legacy.title, authors=legacy.authors)]),
+            query=QUERY,
+        )
+        db.commit()
+        sources = db.scalars(select(Source).where(Source.project_id == project.id)).all()
+        assert len(sources) == 2

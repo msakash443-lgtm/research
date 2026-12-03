@@ -13,7 +13,7 @@ from app.database import SessionLocal
 from app.extraction_schema import ExtractionSchema, FieldSpec
 from app.fulltext import FullText, Page, Section
 from app.main import app
-from app.models import AiSuggestion, AuditEvent, Extraction, Gate, GateCode, GateStatus, ProjectExtractionSchema, Source, Task, TaskStatus
+from app.models import AiModelRoute, AiSuggestion, AuditEvent, Extraction, Gate, GateCode, GateStatus, Project, ProjectExtractionSchema, Source, Task, TaskStatus
 from app.object_storage import fulltext_key
 from app.task_runner import run_one_task
 from tests.test_fulltext import make_pdf
@@ -148,8 +148,8 @@ def test_ai_reply_schema_preserves_unconstrained_list_and_object_values():
     jsonschema.validate(reply, extraction_reply_schema(schema))
 
 
-@pytest.mark.parametrize("second_pass", ["none", "valid", "invalid"])
-def test_ai_extraction_runs_only_on_stored_pdf_and_persists_unverified_provenance(fake_llm, monkeypatch, second_pass):
+@pytest.mark.parametrize("second_pass,local_route", [("none", False), ("valid", False), ("invalid", False), ("none", True)])
+def test_ai_extraction_runs_only_on_stored_pdf_and_persists_unverified_provenance(fake_llm, monkeypatch, second_pass, local_route):
     from app import ai_extraction, task_handlers
 
     double_extract = second_pass != "none"
@@ -180,8 +180,19 @@ def test_ai_extraction_runs_only_on_stored_pdf_and_persists_unverified_provenanc
             return pdf
 
     monkeypatch.setattr(task_handlers, "get_object_store", lambda settings: Store())
+    monkeypatch.setattr(
+        task_handlers.OpenAICompatibleLLM,
+        "local",
+        classmethod(lambda cls, settings, *, meter=None: cls(
+            settings, api_key=None, api_base_url="http://llm.test/v1",
+            model="fake-model", require_api_key=False, meter=meter,
+        )),
+    )
     with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(project_id))
         db.get(Source, uuid.UUID(source_id)).fulltext_path = key
+        if local_route:
+            project.ai_model_route = AiModelRoute.local
         db.add(ProjectExtractionSchema(
             project_id=uuid.UUID(project_id), name="brief", version=1, label="Brief", description="",
             fields=[{"key": "research_question", "type": "string", "description": "The stated question.", "critical": False}],
@@ -228,6 +239,12 @@ def test_ai_extraction_runs_only_on_stored_pdf_and_persists_unverified_provenanc
         assert len(events) == 1 and "We study burnout" not in str(events[0].payload_json)
 
     assert "Abstract fallback must not be used." not in fake_llm.requests[0].content.decode("utf-8")
+    if local_route:
+        local_payload = json.loads(fake_llm.requests[0].content)
+        local_user_message = local_payload["messages"][1]["content"]
+        assert "[PAGE physical=1" in local_user_message
+        assert "We study burnout among nurses." in local_user_message
+        assert pdf.decode("latin1") not in local_user_message
 
     listed = client.get(f"/api/projects/{project_id}/extractions", params={"source_id": source_id})
     assert listed.status_code == 200
@@ -291,6 +308,58 @@ def _revoke_full_text_inclusion(client, project_id, source_id):
         "reason_code": "E_OTHER", "note": "Not eligible for this review",
     })
     assert revoked.status_code == 201, revoked.text
+
+
+
+
+def test_ai_extraction_does_not_persist_if_inclusion_is_revoked_during_model_call(fake_llm, monkeypatch):
+    from app import task_handlers
+    from tests.api_helpers import create_included_source, create_project, sign_in
+
+    client = sign_in(f"extract-revoked-during-model-{uuid.uuid4().hex}@example.com")
+    project_id = create_project(client)
+    source_id = create_included_source(client, project_id)
+    key = fulltext_key(uuid.UUID(project_id), uuid.UUID(source_id), "pdf")
+    pdf = make_pdf([["Abstract", "We study burnout among nurses."]])
+
+    class Store:
+        def get(self, requested_key):
+            assert requested_key == key
+            return pdf
+
+    monkeypatch.setattr(task_handlers, "get_object_store", lambda settings: Store())
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(source_id)).fulltext_path = key
+        db.add(ProjectExtractionSchema(
+            project_id=uuid.UUID(project_id), name="brief", version=1, label="Brief", description="",
+            fields=[{"key": "research_question", "type": "string", "description": "The stated question.", "critical": False}],
+            based_on="default@1", created_by="test",
+        ))
+        db.commit()
+    included = client.post(f"/api/projects/{project_id}/screening/decisions", json={
+        "source_id": source_id, "stage": "title_abstract", "decision": "include",
+    })
+    assert included.status_code == 201, included.text
+    queued = client.post(f"/api/projects/{project_id}/extractions/ai", json={
+        "source_id": source_id, "schema_name": "project:brief",
+    })
+    assert queued.status_code == 202, queued.text
+
+    def reply_after_revocation(request):
+        _revoke_full_text_inclusion(client, project_id, source_id)
+        return _reply(
+            "We study burnout among nurses.",
+            {"quote": "We study burnout among nurses.", "page": 1, "section": "Abstract"},
+        )
+
+    fake_llm.handler = reply_after_revocation
+    task_id = uuid.UUID(queued.json()["task_id"])
+    assert run_one_task(task_id=task_id)
+    with SessionLocal() as db:
+        task = db.get(Task, task_id)
+        assert task.status == TaskStatus.failed
+        assert "included at full text" in task.error
+        assert db.scalar(select(Extraction).where(Extraction.task_id == task_id)) is None
 
 
 def test_auto_fetch_is_refused_before_any_download_when_full_text_inclusion_is_revoked_after_queueing(monkeypatch):
@@ -457,3 +526,30 @@ def test_ai_auto_extraction_refuses_after_g4_is_approved():
 
     assert response.status_code == 409
     assert "Gate G4 is approved" in response.json()["detail"]
+
+
+def test_auto_extraction_keeps_the_selected_non_default_schema_on_both_queued_paths():
+    from tests.api_helpers import create_included_source, create_project, sign_in
+
+    client = sign_in(f"auto-schema-{uuid.uuid4().hex}@example.com")
+    project_id = create_project(client)
+    stored = create_included_source(client, project_id, doi="10.5555/auto-schema-stored")
+    unstored = create_included_source(client, project_id, doi="10.5555/auto-schema-unstored")
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(stored)).fulltext_path = fulltext_key(uuid.UUID(project_id), uuid.UUID(stored), "pdf")
+        db.add(ProjectExtractionSchema(
+            project_id=uuid.UUID(project_id), name="brief", version=1, label="Brief", description="",
+            fields=[{"key": "research_question", "type": "string", "description": "The stated question.", "critical": False}],
+            based_on="default@1", created_by=uuid.UUID(client.user_id),
+        ))
+        db.commit()
+
+    queued = client.post(f"/api/projects/{project_id}/extractions/ai/auto", json={"schema_name": "project:brief"})
+
+    assert queued.status_code == 202, queued.text
+    by_source = {item["source_id"]: item for item in queued.json()["outcomes"]}
+    assert by_source[stored]["status"] == "queued" and by_source[unstored]["status"] == "fetch_queued"
+    with SessionLocal() as db:
+        for source_id in (stored, unstored):
+            task = db.get(Task, uuid.UUID(by_source[source_id]["task_id"]))
+            assert task.payload["schema_name"] == "project:brief"

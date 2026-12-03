@@ -15,7 +15,8 @@ Rules this module keeps:
 * A connector is used only if it is enabled in settings (default off, plan rule 18).
 * Records are saved as unverified `Source` rows (`_store_results_as_sources`): they are third-party data,
   never verified by retrieval. A record with a DOI is stored once per project, whichever saved search finds it first;
-  a record without one is kept per search and left to the dedup step. The row keeps ids, DOI, title, year, a dedup title key and the connector's citation count (M2.13).
+* A record with a DOI or a sufficiently distinctive title/year/author identity is stored once per project;
+  a less-identifiable record is search-scoped. Each stored row keeps ids and the connector's citation count.
 * Only the `search_run` task handler calls it, and that task type needs gate G2 (M1.8.1): nothing
   runs a bulk search until a person has approved the search strategy and criteria.
 
@@ -41,7 +42,7 @@ from app.connectors.http import bypass_cache
 from app.config import get_settings
 from app.connectors.access import is_enabled
 from app.connectors.base import Connector, ConnectorError, PaperRecord, SearchRequest
-from app.dedupe import doi_key, group_duplicates, work_key
+from app.dedupe import DedupeRecord, doi_key, group_duplicates, work_key
 from app.models import SOURCE_ORIGIN_RETRIEVED, Project, ProjectStage, SearchQuery, Source
 from app.search_query import BooleanQuery
 from app.search_limits import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS
@@ -154,12 +155,18 @@ def _ingest_key(search_id: uuid.UUID, result: dict[str, Any]) -> str:
     """Stable, bounded idempotency key for one stored result, unique per project.
 
     A record with a DOI is keyed on the DOI, so the same paper found by two saved searches is one
-    `Source`; the first search that finds it owns the row. A record without a DOI is keyed on its
-    search and result id, so a retried task still stores nothing twice.
+    `Source`; the first search that finds it owns the row. DOI-less records with a sufficiently
+    distinctive title, year and first author use the project-wide work key. Less identifiable
+    records remain search-scoped so that task retries are still idempotent without merging unrelated
+    items. Existing search-scoped rows are matched by the same work identity before insertion.
     """
     doi = doi_key(result.get("doi"))
     if doi is not None:
         return "doi:" + hashlib.sha256(doi.encode("utf-8")).hexdigest()[:40]
+    record = DedupeRecord(title=result.get("title"), year=result.get("year"), authors=result.get("authors"))
+    stable_work = work_key(record)
+    if stable_work is not None:
+        return "work:" + hashlib.sha256(stable_work.encode("utf-8")).hexdigest()[:40]
     digest = hashlib.sha256(f"{search_id}:{result['id']}".encode("utf-8")).hexdigest()[:24]
     return f"search:{search_id}:{digest}"
 
@@ -169,9 +176,32 @@ def _store_results_as_sources(
 ) -> int:
     """Persist completed search records as unverified sources, idempotently for a task retry."""
     created = 0
+    existing = db.execute(
+        select(Source.doi, Source.title, Source.year, Source.authors, Source.ingest_key).where(
+            Source.project_id == project.id, Source.origin == SOURCE_ORIGIN_RETRIEVED
+        )
+    ).all()
+    seen_dois = {normalized for raw_doi, *_ in existing if (normalized := doi_key(raw_doi)) is not None}
+    seen_work_keys: dict[str, set[str | None]] = {}
+    for doi, title, year, authors, ingest_key in existing:
+        identity = work_key(DedupeRecord(title=title, year=year, authors=authors))
+        if identity is not None:
+            seen_work_keys.setdefault(identity, set()).add(doi_key(doi))
+    seen_ingest_keys = {ingest_key for *_, ingest_key in existing if ingest_key}
+
     for result in results:
         key = _ingest_key(search_id, result)
-        if db.scalar(select(Source.id).where(Source.project_id == project.id, Source.ingest_key == key)) is not None:
+        doi = doi_key(result.get("doi"))
+        record = DedupeRecord(title=result.get("title"), doi=doi, year=result.get("year"), authors=result.get("authors"))
+        identity = work_key(record)
+        known_dois = seen_work_keys.get(identity, set()) if identity is not None else set()
+        if key in seen_ingest_keys or (doi is not None and doi in seen_dois):
+            continue
+        # A DOI-less source can be upgraded by a later DOI-bearing result with the same work identity,
+        # but two different known DOIs must remain separate.
+        if identity is not None and (
+            (doi is None and known_dois) or (doi is not None and None in known_dois)
+        ):
             continue
         citation_count = result.get("cited_by_count")
         db.add(
@@ -187,6 +217,11 @@ def _store_results_as_sources(
                 found_via={"method": "database_search", "search_id": str(search_id), "connector": connector},
             )
         )
+        seen_ingest_keys.add(key)
+        if doi is not None:
+            seen_dois.add(doi)
+        if identity is not None:
+            seen_work_keys.setdefault(identity, set()).add(doi)
         created += 1
     return created
 

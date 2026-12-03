@@ -124,6 +124,8 @@ def _http_error_message(exc: HTTPStatusError) -> str:
         return "The configured LLM service rejected the request (unknown model, endpoint or parameters). Check the model name and settings, then retry."
     if exc.response.status_code in {401, 403}:
         return "The configured LLM API rejected its credentials or model access. Check the API key and model permissions."
+    if exc.response.status_code >= 500:
+        return "The configured LLM service returned a server error after retries. Try again later or contact the provider."
     return "The configured LLM service could not be reached."
 
 

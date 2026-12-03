@@ -1,6 +1,6 @@
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-research_ai}
       POSTGRES_USER: ${POSTGRES_USER:-research_ai}
@@ -52,6 +52,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
   # X.9 (optional): ARC sandbox image for co-located dev. Enabled only with `--profile arc`.
   # This is the Dockerfile.generic sandbox (runs main.py, no HTTP server), not the retrieval service.
