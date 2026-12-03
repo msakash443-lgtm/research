@@ -121,6 +121,11 @@ def test_component_css_uses_no_raw_colours_and_no_pixel_radii():
     assert not radii, f"pixel radii in styles.css: {radii[:5]}"
 
 
+def test_styles_css_contains_no_byte_order_mark():
+    # A BOM before `:root` is read as U+FEFF, so the browser drops the first rule and theme variables stay unset.
+    assert b"\xef\xbb\xbf" not in STYLES.read_bytes(), "styles.css contains a UTF-8 BOM (X.229)"
+
+
 def test_every_semantic_token_the_component_css_uses_is_defined_by_every_theme_or_the_primitives():
     used = set(re.findall(r"var\((--(?:color|font|radius|pad|gap|shadow|line|heading)[a-z0-9-]*)", STYLES.read_text(encoding="utf-8")))
     primitives = {name for name, _ in DECLARATION.findall(PRIMITIVES.read_text(encoding="utf-8"))}

@@ -15,14 +15,16 @@ def _migration(versions: Path, revision: str, down_revision: str | None) -> None
     )
 
 
-def test_two_migrations_on_the_same_parent_are_reported_as_two_heads(tmp_path):
+def test_two_migrations_on_the_same_parent_are_reported_as_two_heads(tmp_path, monkeypatch, capsys):
     versions = tmp_path / "versions"
     versions.mkdir()
     _migration(versions, "a1", None)
     _migration(versions, "b2", "a1")
     _migration(versions, "c3", "a1")
 
-    assert check_alembic_heads.find_heads(tmp_path) == ["b2", "c3"]
+    monkeypatch.setattr(check_alembic_heads, "MIGRATIONS", tmp_path)
+    assert check_alembic_heads.main() == 1
+    assert "has 2 heads: b2, c3" in capsys.readouterr().err
 
 
 def test_a_linear_chain_has_one_head_and_the_real_repository_passes(tmp_path, capsys):

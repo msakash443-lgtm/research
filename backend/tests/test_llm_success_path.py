@@ -55,7 +55,7 @@ def _assert_failed_loudly(run, message):
 def test_http_error_fails_the_run(fake_llm):
     fake_llm.handler = lambda r: httpx.Response(500, json={"error": "boom"})
 
-    _assert_failed_loudly(_start_run(), "The configured LLM service could not be reached.")
+    _assert_failed_loudly(_start_run(), "The configured LLM service returned a server error after retries. Try again later or contact the provider.")
 
 
 def test_invalid_json_fails_the_run(fake_llm):

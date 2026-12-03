@@ -293,7 +293,7 @@ async function render(root, ctx) {
   const table = el("table", { className: "versions-table evidence-table" });
   const layout = tableLayout(matrix, orientation);
   const headerLabel = (item) => item.field
-    ? el("th", { text: `${item.field.key}${item.field.critical ? " *" : ""}`, attrs: { title: item.field.description } })
+    ? el("th", { text: `${label(item.field.key)}${item.field.critical ? " *" : ""}`, attrs: { title: item.field.description } })
     : el("th", { text: item.paper.title });
   const header = el("tr");
   header.append(el("th", { text: orientation === PAPERS_AS_COLUMNS ? "Field" : "Paper" }));

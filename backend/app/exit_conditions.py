@@ -838,5 +838,7 @@ def conditions(db: Session, project: Project, target: ProjectStage) -> list[Cond
             continue
         if rule.to is not None and rule.to != target:
             continue
+        if rule.id == "EC-12.2" and ProjectStage.plan_locked not in stage_order.chain(project):
+            continue
         found.append(rule.check(db, project))
     return found

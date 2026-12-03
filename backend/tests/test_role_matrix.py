@@ -50,6 +50,7 @@ WRITE = {"owner", "co_author"}
 VERIFY = {"owner", "co_author", "supervisor"}
 MANAGE = {"owner"}
 APPROVE_G1 = {"owner", "supervisor"}  # gate G1; owner-only gates are in test_gate_decisions.py
+APPROVE_ARBITER = {"owner", "supervisor", "reviewer"}  # reviewer may arbitrate only when uninvolved
 APPROVE_SECTION = {"owner", "supervisor"}  # G10's required role (M6.11)
 
 # (method, path template, roles allowed, status for an allowed call)
@@ -215,7 +216,7 @@ MATRIX = [
     ("GET", "/api/projects/{p}/screening/suggestion/{s}", ALL, 404),  # X.224: withheld (404) until the caller has decided the source themselves
     ("POST", "/api/projects/{p}/screening/decisions", WRITE, 201),
     ("POST", "/api/projects/{p}/screening/decisions/undo", WRITE, 201),
-    ("POST", "/api/projects/{p}/screening/decisions/adjudicate", APPROVE_G1, 201),  # owner or supervisor rule on a reviewer conflict
+    ("POST", "/api/projects/{p}/screening/decisions/adjudicate", APPROVE_ARBITER, 201),  # uninvolved reviewer or approver
     ("GET", "/api/projects/{p}/screening/discussion", ALL, 200),  # blinded: non-participants and non-arbiters get an empty list
     ("POST", "/api/projects/{p}/screening/discussion", WRITE, 201),  # a reviewer who holds one side of a conflict
     ("POST", "/api/projects/{p}/screening/prescreen", WRITE, 202),  # queues only; gate G2 still blocks the run

@@ -1,10 +1,10 @@
 # Testing
 
-This is the canonical guide for Python, browser-logic, and PostgreSQL-backed tests. Run commands from the repository root. GitHub Actions (`.github/workflows/ci.yml`) is the required merge gate and runs Python tests and migration validation against PostgreSQL; the Node tests are a separate local check.
+This is the canonical guide for Python, browser-logic, and PostgreSQL-backed tests. Run commands from the repository root. GitHub Actions (`.github/workflows/ci.yml`) requires the Python/PostgreSQL and Node jobs; migration validation runs in the PostgreSQL job, and the Docker build waits for both test jobs.
 
 ## Python test suite
 
-The application and test suite require PostgreSQL. SQLite is not supported. `pytest.ini` configures `-n auto --dist loadfile` by default.
+The application and test suite require PostgreSQL. SQLite is not supported. `pytest.ini` configures `-n auto --maxprocesses=4 --dist loadfile`: parallelism is capped at four workers to avoid unbounded PostgreSQL/process pressure while preserving module-level test grouping.
 
 ```powershell
 # Start an isolated, disposable PostgreSQL test server using Docker:
@@ -15,19 +15,39 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://research_test:<choose-a-local-pas
 pytest -q
 ```
 
-The test harness creates per-process template and working databases from the `_test` prefix. Use a dedicated throwaway PostgreSQL server; never point `TEST_DATABASE_URL` at a development, shared, or production database. `conftest.py` disables `.env` loading and does not use `DATABASE_URL`.
+The harness creates per-run template and working databases from the `_test` prefix. Use a dedicated throwaway PostgreSQL server; never point `TEST_DATABASE_URL` at a development, shared, or production database. `conftest.py` disables `.env` loading and does not use `DATABASE_URL`.
 
-Workers use `TEST_DATABASE_URL` as a prefix and create database names ending in `_test` for each process. The server role must be allowed to create databases; use a unique prefix/port for concurrent test runs. For parallel runs with eight or more workers, the server should allow at least 200 connections. Test connections use a ten-second lock timeout.
+Each worker gets a unique working database, and each migration-cache database includes the pytest run ID and worker ID, so concurrent pytest runs cannot overwrite one another's databases. On normal test completion, workers drop their working and migration-cache databases and the controller drops the shared template. A forcibly terminated run can leave resources behind; use the disposable test server so stale resources can be discarded with that server, never by dropping names on a shared server.
 
 The test harness fixes `public.now()` to the transaction start timestamp for consistent rollback-mode tests. Sequences are not rolled back. Connector and LLM tests use mocked HTTP transports (`httpx.MockTransport`); they do not need external API credentials.
 
-On Windows, pytest-xdist has previously failed with `INTERNALERROR`/`WinError`. If that occurs, rerun serially:
+On Windows, pytest-xdist has previously failed with `INTERNALERROR`/`WinError`. Diagnose serially with:
 
 ```powershell
 pytest -q -n0 -o addopts=""
 ```
 
-While iterating, a focused test file is usually fastest. Slow tests may be excluded during iteration with `-m "not slow"`; run the full suite for the required gate. Do not report a partial run as a full-suite pass.
+## Test tiers
+
+Focused feedback (requires the disposable PostgreSQL server):
+
+```powershell
+pytest -q backend/tests/test_task_queue_postgres.py
+```
+
+Fast broad feedback (still PostgreSQL-backed; excludes only explicitly marked slow tests):
+
+```powershell
+pytest -q -m "not slow"
+```
+
+Required full Python/PostgreSQL gate, including slow tests:
+
+```powershell
+pytest -q
+```
+
+The full Python suite remains the CI merge gate. Do not substitute the `not slow` tier for it or report a partial run as a full-suite pass.
 
 ### Test isolation
 
@@ -50,7 +70,7 @@ The static UI's DOM-free JavaScript tests use Node.js 22 or newer and do not req
 node --test backend/app/web/js/test/*.test.mjs
 ```
 
-`pytest -q` does not run these tests. Browser interaction and DOM wiring still require an actual browser smoke check when the change affects the rendered UI. GitHub Actions does not currently run this Node command.
+`pytest -q` does not run these tests. CI runs the Node suite as a separate required job in parallel with Python/PostgreSQL tests; browser interaction and DOM wiring still require an actual browser smoke check when the change affects the rendered UI.
 
 ## Migration validation and CI
 
@@ -59,7 +79,7 @@ For migration changes, run the focused migration test against scratch PostgreSQL
 1. A single Alembic head.
 2. The Python suite against PostgreSQL.
 3. `alembic upgrade head`, `alembic check`, `alembic downgrade base`, and `alembic upgrade head` against PostgreSQL.
-4. Docker image build after the test job passes.
+4. Docker image build after both test jobs pass.
 
 Do not alter an applied migration. Every new migration needs `upgrade()` and `downgrade()`; destructive changes need a safety check. Production deployment and rollback steps are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 

@@ -225,6 +225,11 @@ def extract_with_llm(llm, *, schema: ExtractionSchema, title: str, text: str, pr
     return fields, evidence, confidence, llm._model, flags
 
 
+
+def _require_full_text_inclusion(db: Session, project: Project, source: Source) -> None:
+    if source.id not in {included.id for included in included_sources(db, project)}:
+        raise AiExtractionError("Only sources included at full text can be extracted.")
+
 def run_ai_extraction(
     db: Session, project: Project, source: Source, *, schema_name: str, task_id, actor: str,
     store: ObjectStore, llm, max_pages: int, ensure_owned: Callable[[Session], None],
@@ -234,8 +239,7 @@ def run_ai_extraction(
     if existing is not None:
         return AiExtractionResult(str(existing.id), existing.schema_version, tuple(k for k, v in existing.fields_json.items() if v is not None),
                                   tuple(k for k, v in existing.fields_json.items() if v is None), ())
-    if source.id not in {included.id for included in included_sources(db, project)}:
-        raise AiExtractionError("Only sources included at full text can be extracted.")
+    _require_full_text_inclusion(db, project, source)
     if source.merged_into is not None or not source.fulltext_path:
         raise AiExtractionError("This source has no stored full-text PDF available for extraction.")
     if source.fulltext_path != fulltext_key(project.id, source.id, "pdf"):
@@ -280,6 +284,7 @@ def run_ai_extraction(
                 "second_prompt_version": AI_EXTRACTION_PROMPT[0] + "@" + str(AI_EXTRACTION_PROMPT[1]),
             }
             flags = tuple(sorted({*flags, *second_flags}))
+        _require_full_text_inclusion(db, project, source)
     except (SchemaError, FullTextError) as exc:
         raise AiExtractionError(str(exc)) from exc
     flags = tuple(sorted({*flags, *prompt_flags}))

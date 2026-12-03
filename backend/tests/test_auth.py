@@ -37,11 +37,12 @@ def test_an_oauth_error_on_callback_is_a_logged_401_not_a_500(monkeypatch, caplo
 
     _fake_google(monkeypatch, error=OAuthError(error="access_denied"))
 
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("WARNING", logger="app.security"):
         response = TestClient(app).get("/api/auth/callback", follow_redirects=False)
 
     assert response.status_code == 401
-    assert "access_denied" in caplog.text
+    assert "security_event=auth_failure reason=oauth_callback_error provider=google" in caplog.text
+    assert "access_denied" not in caplog.text
 
 
 def test_a_callback_without_id_token_claims_is_refused(monkeypatch):
