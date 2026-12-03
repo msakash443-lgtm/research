@@ -712,6 +712,7 @@ class AssistantRefineRead(BaseModel):
     proposal: str
     model_id: str
     prompt_version: str
+    message_id: uuid.UUID
 
 class JournalCandidateCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")

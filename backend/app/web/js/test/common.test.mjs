@@ -94,6 +94,25 @@ test("an unmet Recommended condition prompts for a reason and resends with overr
   assert.equal(button.disabled, false);
 });
 
+test("override reasons count Unicode code points like the API (X.165)", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, options = {}) => {
+    calls.push({ path, options });
+    if (calls.length === 1) return fakeResponse(409, { detail: { message: "locked", recommended: RECOMMENDED, required: [] } });
+    return fakeResponse(200, { from_stage: "scoped", to_stage: "search_planned", gate: null });
+  };
+  globalThis.window.prompt = () => "😀".repeat(250);
+
+  const card = advanceCard(makeCtx([]), { stage: "search_planned", ready: true, gate: null, gate_status: null });
+  const button = descendants(card).find((n) => n.tagName === "button");
+  await button._listeners.click();
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(calls[1].options.body).override_reasons, {
+    "EC-2.2": "😀".repeat(250),
+  });
+});
+
 test("cancelling the reason prompt sends no retry and re-enables the button (X.165)", async () => {
   const calls = [];
   globalThis.fetch = async (path, options = {}) => {

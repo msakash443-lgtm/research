@@ -8,6 +8,15 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Changed:** Local Docker development routes web and worker containers to the host `llama-server` OpenAI-compatible endpoint at `http://host.docker.internal:9931/v1` with model alias `local-model`.
 - **Changed:** AI extraction bounds PDF prompt text to 12,000 characters, sends evidence-bearing sections before page-order fallback, and caps structured output at 2,000 tokens to avoid CPU-model timeouts.
 
+- **Fixed:** X.165: Recommended-condition override reasons accept and validate Unicode code points consistently with the API.
+- **Fixed:** X.177: qualitative projects no longer require the experimental G8 analysis-plan check to enter analysis.
+- **Security:** X.202: AI extraction is discarded if full-text inclusion is revoked while the model is processing the source.
+- **Changed:** X.233.4: the Evidence table column headings show readable field names ("Research Question") instead of the raw schema keys.
+- **Fixed:** X.274: the Research Assistant no longer fails with a server error when you send a message or refine an idea (missing imports); it only reads your own notes, and note text and source titles are cleaned and fenced as untrusted before they reach the model.
+- **Added:** X.233.9/.10: Research Assistant now supports persistent project-scoped conversations, selected unlocked notes, and explicit idea/refinement and destination-project note capture.
+- **Security:** Research Assistant message and refinement routes honor each project's AI-off setting; refined proposals persist as messages with model/prompt provenance.
+- **Changed:** X.225: an uninvolved project reviewer may read the documented discussion and adjudicate a screening conflict; participants remain ineligible, and the ruling is appended and audited.
+- **Fixed:** X.224: screening AI-suggestion audit events are withheld from a reviewer until they have made a current decision on that source.
 - **Fixed:** X.265: a reviewer who is not the project owner no longer sees other reviewers' screening-decision artifacts in the artifact list or the re-run path (dual-screen blinding).
 - **Fixed:** X.260: a Crossref retraction notice is no longer flagged `retracted` itself; only the paper that lists the notice under `updated-by` is.
 - **Security:** X.262: dependencies upgraded to FastAPI 0.136.3, Starlette 1.3.1 (fixes CVE-2025-62727, a Range-header denial of service on `/assets`) and Authlib 1.9.1 (the first release OSV lists no advisories for; it pulls in `joserfc`).
@@ -24,6 +33,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Changed:** X.262: `CORS_ORIGINS=["*"]` is refused at startup in every environment, and non-HTTPS CORS origins in production; `/openapi.json` is no longer served in production.
 - **Security:** X.262: a web-clip note link or a Zotero item URL must be http(s) (`javascript:` and similar are refused), and the front end no longer sets a `javascript:`, `data:` or `vbscript:` href. Connector API keys no longer reach the logs (httpx request logging is held at WARNING).
 - **Security:** X.262: the vendored ARC crawler blocks every non-global address (including 100.64.0.0/10 and IPv4-mapped IPv6), and no longer logs the research topic on failure. `docker-compose.yml` publishes the web port on 127.0.0.1 only; CI runs with read-only token permissions.
+- **Security:** X.268: CI pins GitHub Actions and container images, audits all requirements, and emits identifier-free `app.security` events for authentication failures and rate-limit refusals; dependencies include patched `dnspython==2.9.2`, `pytest==9.0.3` and `pip==26.3`; the worker Compose service has a process/database healthcheck.
 - **Added:** research document upload (M8.1): PDF and DOCX files stored per project with checksum, withdraw and audit events, behind `RESEARCH_FIGURES_ENABLED` (default off).
 - **Fixed:** M8.1: `uploaded_document.created` audit events contain only the upload ID, SHA-256, and size.
 - **Added:** text extraction for uploaded research documents (M8.2): uploads are checked by extracting their text (422 with a `code`: `no_extractable_text`, `encrypted`, `too_long`, `unreadable`); DOCX headings become sections; `GET …/uploaded-documents/{upload_id}/content` returns the text, sections and checksum. Behind `RESEARCH_FIGURES_ENABLED` (default off).

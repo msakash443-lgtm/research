@@ -18,7 +18,7 @@ from app.erasure import ErasureBlocked, erase_account
 from app.models import ExternalIdentity, User
 from app.personal_data_export import export_personal_data
 
-logger = logging.getLogger(__name__)
+security_logger = logging.getLogger("app.security")
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
@@ -45,11 +45,11 @@ def user_from_google_claims(claims: dict[str, Any], db: Session) -> User:
     subject = claims.get("sub")
     email = claims.get("email")
     if not subject or not email or claims.get("email_verified") is not True:
-        logger.warning("Google sign-in refused: no verified identity")
+        security_logger.warning("security_event=auth_failure reason=unverified_identity provider=google")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google did not provide a verified identity")
     allowed = {domain.strip().lower() for domain in get_settings().allowed_sign_in_domains if domain.strip()}
     if allowed and email.lower().rsplit("@", 1)[-1] not in allowed:
-        logger.warning("Google sign-in refused: email domain not allowed")
+        security_logger.warning("security_event=auth_failure reason=domain_not_allowed provider=google")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This Google account is not allowed to sign in here.")
 
     identity = db.scalar(
@@ -99,11 +99,11 @@ async def callback(request: Request, db: Session = Depends(get_db)):
     try:
         token = await client.authorize_access_token(request)
     except OAuthError as exc:
-        logger.warning("Google sign-in callback refused: %s", exc.error)
+        security_logger.warning("security_event=auth_failure reason=oauth_callback_error provider=google")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google sign-in failed. Start the sign-in again.") from exc
     claims = token.get("userinfo")
     if claims is None:
-        logger.warning("Google sign-in callback refused: no userinfo in the token response")
+        security_logger.warning("security_event=auth_failure reason=missing_userinfo provider=google")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google did not provide a verified identity")
     user = user_from_google_claims(claims, db)
     request.session["user_id"] = str(user.id)

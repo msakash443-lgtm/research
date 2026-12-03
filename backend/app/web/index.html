@@ -98,12 +98,38 @@
             <div id="step-body"></div>
           </article>
         <aside id="assistant-panel" class="assistant-panel" aria-label="Research Assistant" hidden>
-          <div class="assistant-panel-head"><div class="assistant-heading"><img src="/assets/assistant-mascot.png" alt="" /><div><p class="eyebrow">RESEARCH ASSISTANT</p><h2>Research Assistant</h2><p class="assistant-subtitle">Local guidance for every stage of your research process.</p><p id="assistant-gate" class="muted small"></p></div></div><button id="assistant-close" class="quiet-button" type="button">Close</button></div>
-          <div class="assistant-welcome"><strong>Hi! 👋</strong><p>I’ll guide you step by step through your current research stage. I can explain the work, but only your team can make project decisions.</p></div>
+          <div class="assistant-panel-head"><div class="assistant-heading"><img src="/assets/assistant-mascot.png" alt="" /><div><p class="eyebrow">RESEARCH ASSISTANT</p><h2>Research Assistant</h2><p class="assistant-subtitle">Project-scoped guidance and persistent chat.</p><p id="assistant-gate" class="muted small"></p></div></div><button id="assistant-close" class="quiet-button" type="button">Close</button></div>
+          <div class="assistant-welcome"><strong>Hi!</strong><p>Messages use the model provider configured for this project. Include only unlocked notes you intend to send; the assistant cannot make decisions or approve gates.</p></div>
+          <p id="assistant-status" class="assistant-status muted small" role="status" aria-live="polite"></p>
+          <div id="assistant-project-context" class="assistant-project-context"></div>
           <div class="assistant-tabs" role="tablist"><button class="tab-button active" type="button" data-assistant-tab="chat">Chat</button><button class="tab-button" type="button" data-assistant-tab="ideas">Ideas</button><button class="tab-button" type="button" data-assistant-tab="notes">Notes</button></div>
-          <section id="assistant-chat-tab"><div id="assistant-suggestions" class="assistant-suggestions"></div><p class="muted small">Answers are generated locally from the current project stage. Nothing is sent to a model or saved as chat history.</p><div id="assistant-note-context" class="assistant-note-context"></div><div id="assistant-messages"></div><form id="assistant-form"><textarea name="content" rows="3" required maxlength="12000" placeholder="Ask how to proceed at this stage"></textarea><button type="submit">Ask</button></form></section>
-          <section id="assistant-ideas-tab" hidden><p class="muted">Capture a possible research idea while you work. It remains only in this browser session.</p><textarea id="assistant-idea-text" rows="4" maxlength="20000" placeholder="Write an idea to revisit"></textarea><div class="assistant-local-actions"><button id="assistant-refine-idea" class="quiet-button" type="button">Use current guidance</button><button id="assistant-save-idea" type="button">Keep idea for this session</button></div><ul id="assistant-idea-list" class="assistant-local-list"></ul></section>
-          <section id="assistant-notes-tab" hidden><p class="muted">Write a working note. It remains only in this browser session.</p><textarea id="assistant-note-text" rows="4" maxlength="20000" placeholder="Write a project note"></textarea><button id="assistant-save-note" type="button">Keep note for this session</button><ul id="assistant-note-list" class="assistant-local-list"></ul></section>
+          <section id="assistant-chat-tab">
+            <div class="assistant-conversation-controls"><label for="assistant-conversation">Conversation</label><select id="assistant-conversation"></select><button id="assistant-new-conversation" class="quiet-button small" type="button">New conversation</button></div>
+            <div id="assistant-suggestions" class="assistant-suggestions"></div>
+            <details class="assistant-note-context"><summary>Include unlocked project notes as context</summary><div id="assistant-note-choices" class="assistant-note-choices"></div></details>
+            <p id="assistant-local-guidance" class="assistant-local-guidance"></p>
+            <div id="assistant-messages" aria-live="polite"></div>
+            <form id="assistant-form"><textarea name="content" rows="3" required maxlength="12000" placeholder="Ask about this project"></textarea><button type="submit">Ask</button></form>
+          </section>
+          <section id="assistant-ideas-tab" hidden>
+            <p class="muted">Save an assistant answer as an idea, or refine a draft before saving it to project memory.</p>
+            <p id="assistant-idea-readonly" class="muted" hidden>Project ideas are read-only for your role.</p>
+            <div id="assistant-idea-write-controls">
+              <textarea id="assistant-idea-text" rows="4" maxlength="20000" placeholder="Write an idea to refine or save"></textarea>
+              <div class="assistant-local-actions"><button id="assistant-refine-idea" class="quiet-button" type="button">Refine with assistant</button><button id="assistant-save-idea" type="button">Save idea to project</button></div>
+            </div>
+            <ul id="assistant-idea-list" class="assistant-local-list"></ul>
+          </section>
+          <section id="assistant-notes-tab" hidden>
+            <p class="muted">Save your working note to a project you can edit.</p>
+            <p id="assistant-note-readonly" class="muted" hidden>Project notes are read-only for your role.</p>
+            <form id="assistant-note-form">
+              <label for="assistant-note-title">Title (optional)</label><input id="assistant-note-title" name="title" maxlength="200" />
+              <label for="assistant-note-text">Note</label><textarea id="assistant-note-text" name="content" rows="4" maxlength="20000" required placeholder="Write a project note"></textarea>
+              <label for="assistant-note-destination">Save to project</label><select id="assistant-note-destination" name="destination_project_id" required></select>
+              <button type="submit">Save project note</button>
+            </form>
+          </section>
           <div class="assistant-stage-card"><h3>Research Stages</h3><div id="assistant-stage-list"></div></div>
         </aside>
         </main>

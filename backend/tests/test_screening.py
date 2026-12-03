@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent, AutoExcludeAudit, Gate, GateCode, GateStatus, ProjectMember, ProjectRole, ScreeningDecision, Source, Task
+from app.models import SOURCE_ORIGIN_RETRIEVED, TaskStatus, AuditEvent, AutoExcludeAudit, Gate, GateCode, GateStatus, ProjectMember, ProjectRole, ScreeningDecision, ScreeningDiscussionNote, Source, Task
 from app.screening import UNDO
 from tests.api_helpers import sign_in_user
 
@@ -170,7 +170,7 @@ def test_final_full_text_include_queues_automatic_arxiv_fetch(world, monkeypatch
     p, s = world["pid"], world["ids"][0]
     with SessionLocal() as db:
         source = db.get(Source, uuid.UUID(s))
-        source.source_ids = {"arxiv": "2401.12345"}
+        source.source_ids, source.origin = {"arxiv": "2401.12345"}, SOURCE_ORIGIN_RETRIEVED
         db.commit()
     decide(world["owner"], p, s, "include")
     assert decide(world["owner"], p, s, "include", stage="full_text").status_code == 201
@@ -857,12 +857,30 @@ def test_a_ruling_leaves_both_reviewers_rows_and_the_kappa_pair_alone(world):
     assert conflict["adjudication"]["decision"] == "include"
 
 
-def test_only_an_owner_or_supervisor_may_rule(world):
+def test_an_uninvolved_reviewer_role_can_rule_on_a_conflict(world):
     p, s = _conflict(world)
-    assert adjudicate(world["reviewer"], p, s, "include").status_code == 403
-    assert adjudicate(world["co_author"], p, s, "include").status_code == 403  # a writer, but not an owner or supervisor
-    assert adjudicate(world["supervisor"], p, s, "include").status_code == 201
+    ruling = adjudicate(world["reviewer"], p, s, "include")
+    assert ruling.status_code == 201
+    assert ruling.json()["decided_by"] == "arbiter"
+    assert ruling.json()["decider"] == str(world["reviewer"].user_id)
+    with SessionLocal() as db:
+        event = db.scalar(
+            select(AuditEvent).where(
+                AuditEvent.project_id == uuid.UUID(p),
+                AuditEvent.action == "screening.adjudicated",
+            )
+        )
+        assert event.actor == str(world["reviewer"].user_id)
+        assert event.payload_json == {
+            "source_id": s, "stage": "title_abstract", "decision": "include",
+            "reason_code": None, "discussion_notes": 1,
+        }
 
+
+def test_coauthor_cannot_arbitrate_and_supervisor_still_can(world):
+    p, s = _conflict(world)
+    assert adjudicate(world["co_author"], p, s, "include").status_code == 403
+    assert adjudicate(world["supervisor"], p, s, "include").status_code == 201
 
 def test_someone_who_decided_the_source_cannot_rule_on_it(world):
     p, s = _conflict(world)
@@ -970,11 +988,15 @@ def test_a_changed_answer_makes_the_earlier_discussion_stale_and_the_ruling_wait
 def test_discussion_is_visible_to_the_two_reviewers_and_arbiters_only_and_notes_are_kept(world):
     p, s = _conflict(world)
     discuss(world["co_author"], p, s, body="I think the sample is not adults.")
+
     def notes(who):
         return who.get(f"/api/projects/{p}/screening/discussion", params={"source_id": s}).json()
-    assert [n["body"] for n in notes(world["owner"])] == ["We read the methods differently and could not agree.", "I think the sample is not adults."]
+
+    assert [n["body"] for n in notes(world["owner"])] == [
+        "We read the methods differently and could not agree.", "I think the sample is not adults."
+    ]
     assert len(notes(world["co_author"])) == 2 and len(notes(world["supervisor"])) == 2
-    assert notes(world["reviewer"]) == []  # a third reviewer who has not decided stays blind
+    assert len(notes(world["reviewer"])) == 2  # uninvolved reviewer may read the discussion before acting as arbiter
     adjudicate(world["supervisor"], p, s, "include")
     assert len(notes(world["owner"])) == 2  # the record stays after the ruling
     with SessionLocal() as db:
@@ -983,6 +1005,21 @@ def test_discussion_is_visible_to_the_two_reviewers_and_arbiters_only_and_notes_
             .order_by(AuditEvent.timestamp)
         ).all()[-1]
         assert event.payload_json["discussion_notes"] == 2
+
+
+def test_an_uninvolved_reviewer_who_took_part_in_discussion_cannot_arbitrate(world):
+    p, s = _conflict(world)
+    with SessionLocal() as db:
+        db.add(
+            ScreeningDiscussionNote(
+                project_id=uuid.UUID(p), source_id=uuid.UUID(s), stage="title_abstract",
+                decision_seq=2, author=str(world["reviewer"].user_id), body="I discussed this conflict.",
+            )
+        )
+        db.commit()
+    refused = adjudicate(world["reviewer"], p, s, "include")
+    assert refused.status_code == 409
+    assert "took part" in refused.json()["detail"]
 
 
 def test_discussion_notes_say_whether_they_still_belong_to_the_disagreement_as_it_stands(world):
@@ -1115,3 +1152,36 @@ def test_under_dual_screening_the_fetch_waits_for_agreement_then_for_a_ruling(wo
     assert discuss(world["owner"], p, s, stage="full_text").status_code == 201
     assert adjudicate(world["supervisor"], p, s, "include", stage="full_text").status_code == 201
     assert len(_fetch_tasks(p)) == 1
+
+
+def test_a_finished_auto_fetch_is_not_requested_or_audited_again_by_a_later_include(world, monkeypatch):
+    _enable_unpaywall(monkeypatch)
+    p, s = world["pid"], world["ids"][0]
+    _give_doi(s)
+    decide(world["owner"], p, s, "include")
+    decide(world["owner"], p, s, "include", stage="full_text")
+    (task,) = _fetch_tasks(p)
+    with SessionLocal() as db:
+        db.get(Task, task.id).status = TaskStatus.failed
+        db.commit()
+    decide(world["owner"], p, s, "maybe", stage="full_text")
+    assert decide(world["owner"], p, s, "include", stage="full_text").status_code == 201
+    assert len(_fetch_tasks(p)) == 1
+    with SessionLocal() as db:
+        assert len(db.scalars(select(AuditEvent).where(AuditEvent.action == "source.fulltext_automatically_requested", AuditEvent.project_id == uuid.UUID(p))).all()) == 1
+
+
+def test_an_unusable_arxiv_id_falls_back_to_the_doi_route_instead_of_a_doomed_arxiv_task(world, monkeypatch):
+    import app.routers.screening as screening_router
+
+    _enable_unpaywall(monkeypatch)
+    monkeypatch.setattr(screening_router, "is_enabled", lambda name, enabled, scraping: True)
+    p, s = world["pid"], world["ids"][0]
+    with SessionLocal() as db:
+        source = db.get(Source, uuid.UUID(s))
+        source.doi, source.source_ids = "10.1000/x170c", {"arxiv": "not an arxiv id"}
+        db.commit()
+    decide(world["owner"], p, s, "include")
+    decide(world["owner"], p, s, "include", stage="full_text")
+    (task,) = _fetch_tasks(p)
+    assert task.type == "fulltext_fetch"

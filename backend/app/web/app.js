@@ -11,6 +11,7 @@ import { enqueueCapture, flushOutbox, pendingCount, registerOfflineSync } from "
 import { renderPrivacy } from "./js/privacy.js";
 import { parsePrivacyRoute } from "./js/privacyLogic.js";
 import { answerStageQuestion, stageAssistantState } from "./js/stageAssistantLogic.js";
+import { createAssistantClient } from "./js/assistantClient.js";
 
 import overview from "./js/steps/overview.js";
 import guide from "./js/steps/guide.js";
@@ -43,29 +44,199 @@ const state = {
 };
 
 let assistantState = null;
-const assistantIdeas = [];
-const assistantNotes = [];
+let assistantContextData = null;
+let assistantProjectId = null;
+let assistantConversationId = null;
+let assistantConversationList = [];
+let assistantMessages = [];
+let assistantNotes = [];
+let assistantIdeaMessageId = null;
+let assistantIdeaOrigin = "human";
+let assistantLoadToken = 0;
+const assistantClient = createAssistantClient(request);
 
-function openAssistant() {
-  const panel = $("#assistant-panel");
-  panel.hidden = false;
-  requestAnimationFrame(() => panel.classList.add("is-open"));
-  $("#assistant-button").setAttribute("aria-expanded", "true");
+function assistantWritable() {
+  return ["owner", "co_author"].includes(state.role);
+}
+
+function assistantStage() {
+  return state.summary.stage?.stage || state.activeProject?.stage || "unknown";
+}
+
+function selectAssistantTab(tabName) {
+  document.querySelectorAll("[data-assistant-tab]").forEach((tab) => tab.classList.toggle("active", tab.dataset.assistantTab === tabName));
+  ["chat", "ideas", "notes"].forEach((tab) => { $(`#assistant-${tab}-tab`).hidden = tab !== tabName; });
+}
+
+function resetAssistant() {
+  assistantLoadToken += 1;
+  assistantProjectId = null;
+  assistantConversationId = null;
+  assistantConversationList = [];
+  assistantContextData = null;
+  assistantMessages = [];
+  assistantNotes = [];
+  assistantIdeaMessageId = null;
+  $("#assistant-panel").classList.remove("is-open");
+  $("#assistant-panel").hidden = true;
+  $("#assistant-button").setAttribute("aria-expanded", "false");
+}
+
+function renderAssistantStages() {
   assistantState = stageAssistantState(state.summary, STAGES.map(([stage, gate, stageLabelText]) => ({ stage, gate, label: stageLabelText })));
   $("#assistant-stage-list").replaceChildren(...assistantState.stages.map((stage) =>
     el("div", { className: stage.current ? "assistant-stage-current" : "assistant-stage-option", text: `${stage.current ? "Current: " : ""}${stage.label}` }),
   ));
-  $("#assistant-gate").textContent = assistantState.next?.gate
-    ? `Next decision: ${assistantState.next.gate} (${assistantState.next.gateStatus || "pending"})`
-    : "Review the project path for the next stage.";
-  const questions = ["What should I do next?", "What does this stage mean?", "How do I design the methodology?"];
+  $("#assistant-local-guidance").textContent = answerStageQuestion("What should I do next?", assistantState);
+}
+
+function renderAssistantContext() {
+  const stage = assistantContextData?.stage || assistantStage();
+  const gate = assistantContextData?.pending_gate;
+  const blockers = assistantContextData?.blockers || [];
+  $("#assistant-gate").textContent = `Current stage: ${label(stage)}${gate ? ` · Pending decision: ${gate}` : ""}`;
+  const context = $("#assistant-project-context");
+  const items = blockers.map((blocker) => {
+    const item = el("li");
+    item.append(el("strong", { text: blocker.id }), document.createTextNode(` ${blocker.message}`));
+    if (blocker.fix) item.append(el("p", { className: "muted small", text: blocker.fix }));
+    return item;
+  });
+  context.replaceChildren(
+    el("p", { className: "muted small", text: `Authoritative project context · ${label(stage)}${gate ? ` · ${gate} pending` : ""}` }),
+    ...(items.length ? [el("ul", { className: "assistant-context-list", children: items })] : [el("p", { className: "muted small", text: "No current exit-condition blockers." })]),
+  );
+  const questions = assistantContextData?.suggested_questions || ["What should I do next?", "What is blocking progress?"];
   $("#assistant-suggestions").replaceChildren(...questions.map((question) => {
-      const button = el("button", { className: "quiet-button small", type: "button", text: question });
-      button.addEventListener("click", () => { $("#assistant-form [name=content]").value = question; });
-      return button;
+    const button = el("button", { className: "quiet-button small", type: "button", text: question });
+    button.addEventListener("click", () => { $("#assistant-form [name=content]").value = question; });
+    return button;
   }));
-  $("#assistant-messages").replaceChildren(el("p", { className: "assistant-message assistant", text: `Assistant: ${answerStageQuestion("What does this stage mean?", assistantState)}` }));
-  renderAssistantSessionLists();
+}
+
+function renderAssistantConversations() {
+  const select = $("#assistant-conversation");
+  select.replaceChildren(...assistantConversationList.map((conversation) =>
+    el("option", { text: `${conversation.title} · ${formatDate(conversation.updated_at)}`, attrs: { value: conversation.id } }),
+  ));
+  select.value = assistantConversationId || "";
+}
+
+function renderAssistantDestinations() {
+  const select = $("#assistant-note-destination");
+  select.replaceChildren(...state.projects.map((project) =>
+    el("option", { text: project.title, attrs: { value: project.id } }),
+  ));
+  select.value = assistantProjectId || "";
+}
+
+function renderAssistantNoteChoices() {
+  const list = $("#assistant-note-choices");
+  const selectedIds = new Set($$("input[name=assistant-note-id]:checked", list).map((input) => input.value));
+  if (!assistantNotes.length) {
+    list.replaceChildren(el("p", { className: "muted small", text: "No unlocked notes are available in this project." }));
+    return;
+  }
+  list.replaceChildren(...assistantNotes.map((note) => {
+    const checkbox = el("input", { type: "checkbox", attrs: { name: "assistant-note-id", value: note.id } });
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked && $$("input[name=assistant-note-id]:checked", list).length > 20) {
+        checkbox.checked = false;
+        toast("Select no more than 20 notes as assistant context.");
+      }
+    });
+    checkbox.checked = selectedIds.has(note.id);
+    const title = note.title || note.body.slice(0, 90) || "Untitled note";
+    return el("label", { className: "assistant-note-choice", children: [checkbox, document.createTextNode(` ${title}`)] });
+  }));
+}
+
+function renderAssistantMessages() {
+  const messages = assistantMessages.slice(-12);
+  if (!messages.length) {
+    $("#assistant-messages").replaceChildren(el("p", { className: "muted small", text: "Start a conversation. The assistant can explain the current state but cannot make project decisions." }));
+    return;
+  }
+  $("#assistant-messages").replaceChildren(...messages.map((message) => {
+    const kind = message.role === "user" ? "user" : "assistant";
+    const block = el("article", { className: `assistant-message ${kind}${message.status === "failed" ? " failed" : ""}` });
+    block.append(el("p", { text: `${message.role === "user" ? "You" : "Assistant"}: ${message.content}` }));
+    if (message.status === "failed") block.append(el("p", { className: "muted small", text: "This response failed and was not completed." }));
+    if (message.model_id) block.append(el("p", { className: "muted small assistant-provenance", text: `Model: ${message.model_id}${message.prompt_version ? ` · Prompt: ${message.prompt_version}` : ""}` }));
+    if (message.role === "assistant" && message.status === "completed" && assistantWritable()) {
+      const actions = el("div", { className: "assistant-message-actions" });
+      const save = el("button", { className: "quiet-button small", type: "button", text: "Save as idea" });
+      save.addEventListener("click", () => { void saveAssistantIdea(message.content, message.id, "ai"); });
+      const refine = el("button", { className: "quiet-button small", type: "button", text: "Refine as idea" });
+      refine.addEventListener("click", () => {
+        $("#assistant-idea-text").value = message.content;
+        assistantIdeaMessageId = message.id;
+        assistantIdeaOrigin = "ai";
+        selectAssistantTab("ideas");
+      });
+      actions.append(save, refine);
+      block.append(actions);
+    }
+    return block;
+  }));
+}
+
+function renderAssistantIdeas() {
+  const items = Array.isArray(state.summary.context) ? state.summary.context.filter((item) => item.kind === "idea") : [];
+  $("#assistant-idea-list").replaceChildren(...items.map((item) => el("li", { text: item.content })));
+}
+
+function renderAssistantSession(session) {
+  assistantContextData = session.context;
+  assistantConversationId = session.conversation.id;
+  assistantConversationList = session.conversations;
+  assistantMessages = session.messages;
+  assistantNotes = session.notes;
+  assistantIdeaMessageId = [...assistantMessages].reverse().find((message) => message.role === "assistant" && message.status === "completed")?.id || null;
+  const writable = assistantWritable();
+  $("#assistant-idea-write-controls").hidden = !writable;
+  $("#assistant-idea-readonly").hidden = writable;
+  $("#assistant-note-form").hidden = !writable;
+  $("#assistant-note-readonly").hidden = writable;
+  renderAssistantContext();
+  renderAssistantConversations();
+  renderAssistantNoteChoices();
+  renderAssistantMessages();
+  renderAssistantIdeas();
+  $("#assistant-status").textContent = "Project context is current. Model responses are advisory; decisions and approvals remain with your team.";
+}
+
+async function loadAssistantSession(projectId, conversationId = null) {
+  const token = ++assistantLoadToken;
+  $("#assistant-status").textContent = "Loading project context and conversation…";
+  try {
+    const session = await assistantClient.load(projectId, conversationId);
+    if (token !== assistantLoadToken || state.activeProject?.id !== projectId) return;
+    assistantProjectId = projectId;
+    renderAssistantDestinations();
+    renderAssistantSession(session);
+  } catch (error) {
+    if (token !== assistantLoadToken) return;
+    $("#assistant-status").textContent = `Assistant unavailable: ${error.message}`;
+    $("#assistant-messages").replaceChildren(el("p", { className: "assistant-message assistant", text: `Local guidance: ${answerStageQuestion("What should I do next?", assistantState)}` }));
+  }
+}
+
+async function openAssistant() {
+  if (!state.activeProject) return;
+  const button = $("#assistant-button");
+  if (button.disabled) return;
+  button.disabled = true;
+  const panel = $("#assistant-panel");
+  panel.hidden = false;
+  requestAnimationFrame(() => panel.classList.add("is-open"));
+  button.setAttribute("aria-expanded", "true");
+  renderAssistantStages();
+  try {
+    await loadAssistantSession(state.activeProject.id, assistantConversationId);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function closeAssistant() {
@@ -75,10 +246,52 @@ function closeAssistant() {
   window.setTimeout(() => { if (!panel.classList.contains("is-open")) panel.hidden = true; }, 220);
 }
 
-function renderAssistantSessionLists() {
-  $("#assistant-idea-list").replaceChildren(...assistantIdeas.map((idea) => el("li", { text: idea })));
-  $("#assistant-note-list").replaceChildren(...assistantNotes.map((note) => el("li", { text: note })));
+async function saveAssistantIdea(content, messageId, origin) {
+  if (!assistantWritable() || !assistantProjectId || !assistantConversationId || !messageId || !content.trim()) {
+    toast("Ask the assistant a question before saving an idea.");
+    return false;
+  }
+  const projectId = assistantProjectId;
+  const conversationId = assistantConversationId;
+  try {
+    const item = await assistantClient.captureIdea(projectId, {
+      content: content.trim(), conversation_id: conversationId, message_id: messageId,
+      stage: assistantStage(), text_origin: origin,
+    });
+    if (state.activeProject?.id === projectId && assistantProjectId === projectId && Array.isArray(state.summary.context)) {
+      state.summary.context.push(item);
+      renderAssistantIdeas();
+    }
+    toast("Idea saved to project memory.");
+    return true;
+  } catch (error) {
+    toast(error.message);
+    return false;
+  }
 }
+async function saveAssistantNote() {
+  const content = $("#assistant-note-text").value.trim();
+  const title = $("#assistant-note-title").value.trim();
+  if (!content || !assistantProjectId || !assistantConversationId) return;
+  const projectId = assistantProjectId;
+  const conversationId = assistantConversationId;
+  const destinationProjectId = $("#assistant-note-destination").value;
+  try {
+    const note = await assistantClient.captureNote(projectId, {
+      content, title: title || null, conversation_id: conversationId,
+      stage: assistantStage(), text_origin: "human", destination_project_id: destinationProjectId,
+    });
+    toast(`Note saved to ${state.projects.find((project) => project.id === note.project_id)?.title || "the selected project"}.`);
+    if (assistantProjectId === projectId && state.activeProject?.id === projectId) {
+      $("#assistant-note-form").reset();
+      $("#assistant-note-destination").value = projectId;
+      await loadAssistantSession(projectId, conversationId);
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 
 async function sendOutbox(path, payload, method = "POST") {
   return request(path, { method, body: JSON.stringify(payload) });
@@ -368,6 +581,7 @@ async function showInbox(tab, projectId = null) {
 
 // `#/privacy`: the account privacy screen (X.85). Like the Inbox it is not tied to a project, so the project rail is cleared.
 async function showPrivacy() {
+  resetAssistant();
   window.clearTimeout(state.pollTimer);
   state.activeProject = null;
   state.role = null;
@@ -391,6 +605,7 @@ async function showPrivacy() {
 }
 
 function showEmpty() {
+  resetAssistant();
   state.activeProject = null;
   state.role = null;
   state.summary = {};
@@ -412,6 +627,7 @@ function showEmpty() {
 }
 
 async function selectProject(id, stepId = "overview") {
+  if (state.activeProject?.id !== id) resetAssistant();
   window.clearTimeout(state.pollTimer);
   try {
     state.activeProject = await request(`/api/projects/${id}`);
@@ -720,40 +936,91 @@ async function renderNotesList() {
   }
 }
 
-$("#assistant-button").addEventListener("click", openAssistant);
+$("#assistant-button").addEventListener("click", () => { void openAssistant(); });
 $("#assistant-close").addEventListener("click", closeAssistant);
 document.querySelectorAll("[data-assistant-tab]").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.querySelectorAll("[data-assistant-tab]").forEach((tab) => tab.classList.toggle("active", tab === button));
-    ["chat", "ideas", "notes"].forEach((tab) => { $(`#assistant-${tab}-tab`).hidden = tab !== button.dataset.assistantTab; });
+  button.addEventListener("click", () => selectAssistantTab(button.dataset.assistantTab));
+});
+$("#assistant-conversation").addEventListener("change", (event) => {
+  if (assistantProjectId) void loadAssistantSession(assistantProjectId, event.currentTarget.value);
+});
+$("#assistant-new-conversation").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const projectId = assistantProjectId;
+  if (!projectId || button.disabled) return;
+  button.disabled = true;
+  try {
+    const conversation = await assistantClient.createConversation(projectId);
+    if (assistantProjectId === projectId && state.activeProject?.id === projectId) {
+      await loadAssistantSession(projectId, conversation.id);
+    }
+  } catch (error) {
+    if (assistantProjectId === projectId) $("#assistant-status").textContent = `Could not start a new conversation: ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#assistant-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  await saveOnce(form, async () => {
+    const content = form.elements.content.value.trim();
+    const projectId = assistantProjectId;
+    const conversationId = assistantConversationId;
+    if (!content || !projectId || !conversationId) return;
+    const noteIds = $$("input[name=assistant-note-id]:checked", $("#assistant-note-choices")).map((input) => input.value);
+    try {
+      await assistantClient.send(projectId, conversationId, content, noteIds);
+      if (assistantProjectId === projectId && state.activeProject?.id === projectId) {
+        form.reset();
+        await loadAssistantSession(projectId, conversationId);
+      }
+    } catch (error) {
+      if (assistantProjectId === projectId) $("#assistant-status").textContent = `Message failed: ${error.message}`;
+      toast(error.message);
+      if (assistantProjectId === projectId && state.activeProject?.id === projectId) await loadAssistantSession(projectId, conversationId);
+    }
   });
 });
-$("#assistant-form").addEventListener("submit", (event) => {
+$("#assistant-idea-text").addEventListener("input", () => { assistantIdeaOrigin = "human"; });
+$("#assistant-refine-idea").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const content = $("#assistant-idea-text").value.trim();
+  const projectId = assistantProjectId;
+  const conversationId = assistantConversationId;
+  const messageId = assistantIdeaMessageId;
+  if (!projectId || !conversationId || !messageId || !content) {
+    toast("Enter an idea and choose an assistant reply to refine it.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    const result = await assistantClient.refine(projectId, {
+      content, conversation_id: conversationId, message_id: messageId, stage: assistantStage(),
+    });
+    if (assistantProjectId !== projectId || state.activeProject?.id !== projectId) return;
+    $("#assistant-idea-text").value = result.proposal;
+    assistantIdeaOrigin = "ai";
+    toast(`Idea refined with ${result.model_id}. Review it before saving.`);
+    await loadAssistantSession(projectId, conversationId);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#assistant-save-idea").addEventListener("click", async () => {
+  const field = $("#assistant-idea-text");
+  const saved = await saveAssistantIdea(field.value, assistantIdeaMessageId, assistantIdeaOrigin);
+  if (saved) {
+    field.value = "";
+    assistantIdeaOrigin = "human";
+  }
+});
+$("#assistant-note-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const content = event.currentTarget.elements.content.value.trim();
-  if (!content || !assistantState) return;
-  $("#assistant-messages").replaceChildren(
-    el("p", { className: "assistant-message user", text: `You: ${content}` }),
-    el("p", { className: "assistant-message assistant", text: `Assistant: ${answerStageQuestion(content, assistantState)}` }),
-  );
-  event.currentTarget.reset();
+  await saveOnce(event.currentTarget, saveAssistantNote);
 });
-$("#assistant-refine-idea").addEventListener("click", () => {
-  const answer = $("#assistant-messages").textContent.replace(/^.*?Assistant:\s*/, "").trim();
-  if (answer) $("#assistant-idea-text").value = answer;
-  toast("Copied the local guidance into your idea draft. Review and edit it before keeping it in this session.");
-});
-function saveAssistantCapture(kind) {
-  const field = kind === "idea" ? $("#assistant-idea-text") : $("#assistant-note-text");
-  const content = field.value.trim();
-  if (!content) return;
-  (kind === "idea" ? assistantIdeas : assistantNotes).push(content);
-  field.value = "";
-  renderAssistantSessionLists();
-  toast(`Kept this ${kind} in the current browser session. It is not saved to the project.`);
-}
-$("#assistant-save-idea").addEventListener("click", () => saveAssistantCapture("idea"));
-$("#assistant-save-note").addEventListener("click", () => saveAssistantCapture("note"));
 
 
 $("#notes-button").addEventListener("click", () => {

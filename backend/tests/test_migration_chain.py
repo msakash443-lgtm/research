@@ -39,6 +39,18 @@ def test_the_migration_chain_has_exactly_one_head():
     assert len(heads) == 1, f"migration branches, merge them: {sorted(heads)}"
 
 
+def test_test_database_names_are_unique_per_run_and_worker():
+    import conftest
+
+    base = "research_ai_test"
+    run_a_worker_0 = conftest._database_name(base, "work", "run-a", "gw0")
+    run_a_worker_1 = conftest._database_name(base, "work", "run-a", "gw1")
+    run_b_worker_0 = conftest._database_name(base, "work", "run-b", "gw0")
+
+    assert len({run_a_worker_0, run_a_worker_1, run_b_worker_0}) == 3
+    assert all(len(name) <= 63 for name in (run_a_worker_0, run_a_worker_1, run_b_worker_0))
+
+
 def test_no_two_migration_files_claim_the_same_revision_id():
     revisions = [script.revision for script in _script_directory().walk_revisions()]
     versions = Path(__file__).resolve().parents[1] / "migrations" / "versions"

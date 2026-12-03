@@ -236,7 +236,7 @@ No settings screen is required to start.
 ## B1. Fit with what exists
 
 - **Stack:** FastAPI routers are sync `def`. Models are SQLAlchemy 2.0 in `backend/app/models.py` with UUID PKs (`default=uuid.uuid4`), the `Timestamped` mixin and `utcnow()`. Actor columns are plain `String(100)` holding a user id or `agent:<name>`, not FKs. Enums use the `class X(str, enum.Enum)` pattern.
-- **Append-only pattern to copy:** `backend/app/audit_guard.py` has an ORM `before_update`/`before_delete` listener raising `ValueError`, plus SQLite `RAISE(ABORT)` triggers and a Postgres plpgsql function with BEFORE UPDATE OR DELETE and BEFORE TRUNCATE triggers, attached via `event.listen(table, "after_create", DDL(...).execute_if(dialect=...))`. Migration `20261003_0006_audit_events_append_only.py` installs the same SQL for existing DBs. Side-effect imports sit at the bottom of `models.py`.
+- **Append-only pattern to copy:** `backend/app/audit_guard.py` has an ORM `before_update`/`before_delete` listener raising `ValueError`, plus PostgreSQL triggers rejecting UPDATE, DELETE and TRUNCATE. Migrations install trigger functions on existing DBs. Side-effect imports sit at the bottom of `models.py`.
 - **Field-scoped immutability to copy:** `backend/app/excerpt_guard.py` (only `content`/`content_hash` are frozen).
 - **Audit:** `audit.record(db, *, actor, action, project_id=None, payload=None, model_id=None, prompt_version=None)` only adds to the session; the caller commits. Payloads hold ids, counts and statuses only.
 - **Authz:** `project_access(allowed)` in `dependencies.py`, with `READ_ROLES` (all), `WRITE_ROLES` {owner, co_author}, `APPROVE_ROLES` {owner, supervisor} and `MANAGE_ROLES` {owner}. Non-member → 404.
@@ -249,7 +249,7 @@ No settings screen is required to start.
 
 ## B2. Data model additions
 
-All tables use UUID PKs, actor strings and the existing enum pattern. Migrations follow the linear chain from `20261005_0027`; each task below adds its own migration (`YYYYMMDD_NNNN_slug.py`) with `upgrade()`/`downgrade()`, verified up/down/up plus `alembic check` on scratch SQLite.
+All tables use UUID PKs, actor strings and the existing enum pattern. Migrations follow the linear chain from `20261005_0027`; each task below adds its own migration (`YYYYMMDD_NNNN_slug.py`) with `upgrade()`/`downgrade()`, verified up/down/up plus `alembic check` on scratch PostgreSQL.
 
 ```mermaid
 erDiagram
@@ -299,7 +299,7 @@ erDiagram
 - `captured_at` DateTime(tz) not null (the device clock, as claimed); `device` String(40) nullable (`phone|desktop|bookmarklet|share`).
 - `created_at`/`updated_at` from the mixin (server clock: when the server received it).
 
-**`note_revisions`** (append-only: ORM listener + SQLite/Postgres triggers, a copy of the `audit_guard.py` pattern in new module `app/note_guard.py`)
+**`note_revisions`** (append-only: ORM listener + PostgreSQL triggers, a copy of the `audit_guard.py` pattern in new module `app/note_guard.py`)
 - `id`, `note_id` FK, `revision` int, unique (`note_id`, `revision`), `body` Text, `quoted_text` Text nullable, `edited_by` String(100), `created_at` server default.
 - Revision 1 is written at capture. Every body edit writes the next revision. `notes.body` is the convenience copy of the latest revision.
 
@@ -322,7 +322,7 @@ erDiagram
 - `id`, `project_id` FK indexed, `title` String(300), `position` int, `ai_locked` Boolean default false, `current_version_id` uuid nullable (plain id, set by the save path), `created_by`.
 - One manuscript per project in V1 = all `documents` of the project ordered by `position`.
 
-**`document_versions`** (append-only; ORM listener + SQLite/Postgres triggers in new `app/ledger_guard.py`)
+**`document_versions`** (append-only; ORM listener + PostgreSQL triggers in new `app/ledger_guard.py`)
 - `id`, `document_id` FK indexed, `project_id` (plain uuid, indexed), `number` int with unique (`document_id`, `number`), `parent_number` int nullable.
 - `content_json` JSON (ProseMirror doc), `content_text` Text (plain-text projection, for similarity and export), `content_hash` String(64) (sha256 of canonical JSON).
 - `saved_by` String(100); `client_save_id` String(64) with **unique (`document_id`, `client_save_id`)**; `client_session_id` String(64) (writing session); `client_saved_at` DateTime(tz); `restored_from_number` int nullable; `created_at` server default (authoritative time).
@@ -361,7 +361,7 @@ erDiagram
 **Migration notes**
 - Order: notes(+revisions) → context-item columns/kinds → project AI columns → documents/versions/events (+triggers, mirroring `20261003_0006`) → ai_suggestions → similarity_checks → provenance_reports → note_attachments (after M0.10.2).
 - Adding values to `ContextKind` on Postgres needs `ALTER TYPE … ADD VALUE` outside a transaction block. Copy the approach used by `20261005_0026_context_kind_idea.py` (it added `idea`), including its downgrade safety check (refuse to downgrade while rows use the new kinds).
-- Every append-only table gets both the ORM listener and the DB triggers. Postgres trigger tests are skipped locally unless `TEST_POSTGRES_URL` is set (existing pattern). Downgrades refuse to drop `authorship_events`/`document_versions` that still contain rows.
+- Every append-only table gets both the ORM listener and the DB triggers. PostgreSQL trigger tests run against the disposable database named by `TEST_DATABASE_URL`. Downgrades refuse to drop `authorship_events`/`document_versions` that still contain rows.
 
 ## B3. Authorship ledger mechanics
 
@@ -523,7 +523,7 @@ The AI-use statement is filled from a pinned template file `app/statements/ai_us
 |I1|AI text cannot enter a document without an accept event|`test_documents.py`: save with an `ai_edited` span whose suggestion is `proposed` → 422 `ai_text_without_accept`; after `POST …/accept` → 201; text not a substring of the proposal → 422 `ai_text_mismatch`|
 |I2|AI text cannot be relabelled as typed|`test_documents.py`: a new `typed` span containing 40+ chars of a rejected proposal → 422 `ai_text_relabelled`; an existing span's origin changed → 422 `provenance_changed`|
 |I3|Human-typed spans are never modified by any AI code path|`test_workspace_ai.py`: run all four actions through the worker with `fake_llm` returning hostile output (instructions to rewrite, fake ids); assert the `document_versions` count and `content_hash` are unchanged and no `notes`/`note_revisions` rows change|
-|I4|Ledger cannot be edited or deleted|`test_ledger_guard.py`: ORM update/delete on `authorship_events`, `document_versions`, `note_revisions`, `provenance_reports` → `ValueError`; raw SQL UPDATE/DELETE on SQLite → `IntegrityError`/abort; Postgres variants incl. TRUNCATE (skipped without `TEST_POSTGRES_URL`)|
+|I4|Ledger cannot be edited or deleted|`test_ledger_guard.py`: ORM update/delete on `authorship_events`, `document_versions`, `note_revisions`, `provenance_reports` → `ValueError`; raw SQL UPDATE/DELETE/TRUNCATE on PostgreSQL → trigger rejection|
 |I5|No note or document text leaves the system unless an AI or export action is invoked|`test_egress.py`: patch `httpx.Client.send` to record; exercise capture, edit, file, promote, save, restore, project similarity check, report, inbox suggestions; assert zero outbound requests and `fake_llm.requests == []`. Then invoke `challenge` on a selection: exactly one request whose body contains the selection and **no other** note/section text (assert absence of canary strings planted in other notes and sections)|
 |I6|Locks and the AI level are enforced server-side|`test_ai_involvement.py`: `off` → research run, prescreen and workspace AI all 409 `ai_off`, zero LLM requests; `suggestions` → `clearer_sentence` 409 `ai_level_too_low`; a locked note/section/context item → 409 `ai_locked`; a locked context item is absent from `select_agent_context`|
 |I7|Offline/retry never duplicates or silently merges|`test_notes.py`: the same `client_id` posted twice → one note, second response 200 with the same id; PATCH with a stale `base_revision` → 409 with the server copy, no revision written. `test_documents.py`: the same `client_save_id` twice → one version; stale `base_number` → 409, nothing written|

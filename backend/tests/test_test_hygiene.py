@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.db_names import migration_cache_database_name
+
 TESTS = Path(__file__).parent
 
 # Setup helpers that were copied into dozens of files (X.179). Use `tests/api_helpers.py`; a file that needs
@@ -50,3 +52,11 @@ def test_the_shared_setup_helpers_are_not_redefined_in_test_files():
         if found:
             copies[path.name] = found
     assert not copies, f"use tests/api_helpers.py (or name the helper for what it does) instead of: {copies}"
+
+
+def test_migration_cache_database_names_are_unique_per_run_and_postgres_safe():
+    first = migration_cache_database_name("research_ai_test", "run_a", "gw0", "20261125_0112")
+    concurrent = migration_cache_database_name("research_ai_test", "run_b", "gw0", "20261125_0112")
+
+    assert first != concurrent
+    assert len(first.encode("utf-8")) <= 63

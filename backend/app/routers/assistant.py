@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit, exit_conditions as ec, stage_machine
@@ -21,8 +22,14 @@ from app.schemas import (
     AssistantConversationRead, AssistantMessageCreate, AssistantMessageRead, AssistantRefineCreate, AssistantRefineRead,
     ContextItemRead, NoteRead,
 )
+from app.agent.llm import LLMConfigurationError, LLMResponseError
+from app.answer_guard import check_answer
+from app.ai_controls import AIOffError, llm_for_project, require_ai_on
+from app.untrusted_text import clean_untrusted
 router = APIRouter(prefix="/projects/{project_id}/assistant", tags=["assistant"])
 PROMPT = ("research_assistant", 1)
+MAX_NOTE_CHARS = 4000
+MAX_TITLE_CHARS = 300
 REFINE_PROMPT = ("research_assistant_refine", 1)
 ANSWER_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["answer"],
@@ -34,14 +41,14 @@ REFINE_SCHEMA = {
 }
 
 
-def _selected_note_context(db: Session, project: Project, user: User, note_ids: list[uuid.UUID]) -> list[dict]:
+def _selected_note_context(db: Session, project: Project, user: User, note_ids: list[uuid.UUID], nonce: str) -> list[dict]:
+    """The caller's own, non-AI-locked notes for this project, cleaned and fenced as untrusted data."""
     if not note_ids:
         return []
     notes = db.scalars(select(Note).where(
-        Note.id.in_(note_ids), Note.project_id == project.id, Note.ai_locked.is_(False),
-        or_(Note.owner_id == user.id, Note.project_id == project.id),
+        Note.id.in_(note_ids), Note.project_id == project.id, Note.owner_id == user.id, Note.ai_locked.is_(False),
     )).all()
-    return [{"id": str(note.id), "body": f"<untrusted-note>{note.body}</untrusted-note>"} for note in notes]
+    return [{"id": str(note.id), "body": f"<<<note {nonce}>>>\n{clean_untrusted(note.body, MAX_NOTE_CHARS).text}\n<<<end note {nonce}>>>"} for note in notes]
 
 
 def _context(db: Session, project: Project, user: User) -> dict:
@@ -105,7 +112,9 @@ def create_conversation(payload: AssistantConversationCreate, project: Project =
 @router.get("/conversations/{conversation_id}", response_model=AssistantConversationDetail)
 def get_conversation(conversation_id: uuid.UUID, project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
     conversation = _guard_conversation(db, project, conversation_id)
-    messages = db.scalars(select(AssistantMessage).where(AssistantMessage.conversation_id == conversation.id).order_by(AssistantMessage.created_at.asc())).all()
+    messages = db.scalars(select(AssistantMessage).where(
+        AssistantMessage.conversation_id == conversation.id, AssistantMessage.status != "capture_source",
+    ).order_by(AssistantMessage.created_at.asc())).all()
     return AssistantConversationDetail(
         id=conversation.id, project_id=conversation.project_id, created_by=conversation.created_by,
         title=conversation.title, created_at=conversation.created_at, updated_at=conversation.updated_at,
@@ -117,20 +126,27 @@ def get_conversation(conversation_id: uuid.UUID, project: Project = Depends(proj
 def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, project: Project = Depends(project_access(READ_ROLES)), user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not get_settings().research_assistant_enabled:
         raise HTTPException(status_code=409, detail="Research Assistant is disabled by deployment settings")
+    require_ai_on(project)
     conversation = _guard_conversation(db, project, conversation_id)
     question = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="user", content=payload.content, status="completed")
     db.add(question)
     db.flush()
     context = _context(db, project, user)
-    selected_notes = _selected_note_context(db, project, user, payload.note_ids)
+    nonce = secrets.token_hex(8)
+    selected_notes = _selected_note_context(db, project, user, payload.note_ids, nonce)
     context["context_ids"].extend(note["id"] for note in selected_notes)
-    history = db.scalars(select(AssistantMessage).where(AssistantMessage.conversation_id == conversation.id).order_by(AssistantMessage.created_at.desc()).limit(12)).all()
+    history = db.scalars(select(AssistantMessage).where(
+        AssistantMessage.conversation_id == conversation.id, AssistantMessage.status != "capture_source",
+    ).order_by(AssistantMessage.created_at.desc()).limit(12)).all()
     prompt = load_prompt(*PROMPT)
     note_context = "\n".join(f"Note {note['id']}: {note['body']}" for note in selected_notes)
     user_text = prompt.render_user(context=_safe_context(context), question=payload.content, history="\n".join(f"{m.role}: {m.content}" for m in reversed(history)) + ("\nSelected notes:\n" + note_context if note_context else ""))
     try:
         llm = llm_for_project(get_settings(), project, purpose="research_assistant")
         result = llm.complete_json(prompt.system, user_text, ANSWER_SCHEMA, max_tokens=2200)
+        leaked = check_answer(result["answer"], system_prompt=prompt.system, nonce=nonce)
+        if leaked:
+            raise LLMResponseError(f"The assistant's answer was rejected because it repeated {leaked}.")
         answer = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="assistant", content=result["answer"], status="completed", model_id=llm.model, prompt_version=prompt.ref, context_ids=context["context_ids"])
     except (AIOffError, LLMConfigurationError, LLMResponseError) as exc:
         answer = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="assistant", content=str(exc), status="failed", context_ids=context["context_ids"])
@@ -159,6 +175,7 @@ def _capture_message(db: Session, project: Project, payload: AssistantCaptureCre
 def refine_idea(payload: AssistantRefineCreate, project: Project = Depends(project_access(WRITE_ROLES)), user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not get_settings().research_assistant_enabled:
         raise HTTPException(status_code=409, detail="Research Assistant is disabled by deployment settings")
+    require_ai_on(project)
     message = _capture_message(db, project, AssistantCaptureCreate(
         content=payload.content, conversation_id=payload.conversation_id, message_id=payload.message_id,
         stage=payload.stage, text_origin="human",
@@ -169,9 +186,22 @@ def refine_idea(payload: AssistantRefineCreate, project: Project = Depends(proje
         result = llm.complete_json(prompt.system, prompt.render_user(stage=payload.stage, idea=payload.content), REFINE_SCHEMA, max_tokens=1800)
     except (AIOffError, LLMConfigurationError, LLMResponseError) as exc:
         raise HTTPException(status_code=503, detail={"message": str(exc), "retryable": True, "message_id": str(message.id)}) from exc
-    audit.record(db, actor=audit.user_actor(user), action="assistant.idea_refined", project_id=project.id, payload={"message_id": str(message.id)}, model_id=llm.model, prompt_version=prompt.ref)
+    refined_message = AssistantMessage(
+        id=uuid.uuid4(), conversation_id=message.conversation_id, actor_id=user.id, role="assistant",
+        content=result["proposal"], status="completed", model_id=llm.model,
+        prompt_version=prompt.ref, context_ids=[],
+    )
+    db.add(refined_message)
+    audit.record(
+        db, actor=audit.user_actor(user), action="assistant.idea_refined", project_id=project.id,
+        payload={"message_id": str(message.id), "refined_message_id": str(refined_message.id)},
+        model_id=llm.model, prompt_version=prompt.ref,
+    )
     db.commit()
-    return AssistantRefineRead(proposal=result["proposal"], model_id=llm.model, prompt_version=prompt.ref)
+    db.refresh(refined_message)
+    return AssistantRefineRead(
+        proposal=result["proposal"], model_id=llm.model, prompt_version=prompt.ref, message_id=refined_message.id,
+    )
 
 @router.post("/capture/idea", response_model=ContextItemRead, status_code=status.HTTP_201_CREATED)
 def capture_idea(payload: AssistantCaptureCreate, project: Project = Depends(project_access(WRITE_ROLES)), user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -224,5 +254,5 @@ def _safe_context(context: dict) -> str:
         f"Gate status and approver roles: {context['gates']}",
         f"Approved decisions: {context['approved_decisions']}",
         f"Stale artifacts needing revisiting: {context['stale_artifacts']}",
-        f"Accessible verified evidence records: {context['selected_evidence']}",
+        f"Accessible verified evidence records: {[{**item, 'title': clean_untrusted(item['title'], MAX_TITLE_CHARS).text} for item in context['selected_evidence']]}",
     ])

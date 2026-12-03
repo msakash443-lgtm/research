@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 ASGIApp = Callable[[dict, Callable[[], Awaitable[dict]], Callable[[dict], Awaitable[None]]], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
+security_logger = logging.getLogger("app.security")
 
 
 TOO_LARGE_DETAIL = "Request body is too large."
@@ -160,7 +161,12 @@ class RateLimitMiddleware:
             if bucket and settings.rate_limit_enabled:
                 retry_after = self.counter.hit(bucket, _caller_key(scope), limit)
                 if retry_after is not None:
-                    logger.warning("Rate limit refused %s %s (%s caller)", scope.get("method"), path, _caller_key(scope).split(":", 1)[0])
+                    security_logger.warning(
+                        "security_event=rate_limited category=%s method=%s caller_kind=%s",
+                        bucket,
+                        scope.get("method"),
+                        _caller_key(scope).split(":", 1)[0],
+                    )
                     await _send_rate_limited(send, retry_after)
                     return
         await self.app(scope, receive, send)

@@ -47,7 +47,7 @@ def test_a_connection_failure_or_timeout_is_retried(fake_llm):
 def test_a_failure_that_lasts_past_every_attempt_still_fails_loudly(fake_llm):
     fake_llm.handler = lambda request: httpx.Response(503, json={})
 
-    with pytest.raises(LLMResponseError, match="could not be reached"):
+    with pytest.raises(LLMResponseError, match="server error after retries"):
         _complete()
     assert len(fake_llm.requests) == llm.TRANSIENT_ATTEMPTS == 3
     assert fake_llm.sleeps == [1.0, 2.0]  # backoff between attempts, none after the last
@@ -115,7 +115,7 @@ def test_a_transport_failure_never_uses_the_local_quota_fallback(fake_llm, monke
     monkeypatch.setattr(settings, "local_llm_model", "local-model")
     fake_llm.handler = lambda request: httpx.Response(503, json={})
 
-    with pytest.raises(LLMResponseError, match="could not be reached"):
+    with pytest.raises(LLMResponseError, match="server error after retries"):
         _complete()
     assert [request.url.host for request in fake_llm.requests] == ["llm.test"] * llm.TRANSIENT_ATTEMPTS
 

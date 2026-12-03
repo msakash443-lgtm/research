@@ -27,7 +27,7 @@ decided: kept forever); they must be closed before real users, and certainly bef
 ## What is already in place (verified in code)
 
 - **Production settings check** (`backend/app/config.py:76`): refuses to start in production with a
-  placeholder/short session secret, SQLite, auto-created schema, a non-HTTPS `PUBLIC_ORIGIN`, missing
+  placeholder/short session secret, a non-PostgreSQL `DATABASE_URL`, auto-created schema, a non-HTTPS `PUBLIC_ORIGIN`, missing
   Google OAuth, or an ARC service that is not HTTPS or has a short token.
 - **Cookies**: Starlette's signed session cookie, `HttpOnly`, `SameSite=Lax`, `Secure` in production
   (`backend/app/main.py:40-45`). It holds only the user id.
@@ -61,9 +61,9 @@ hardening.
   Research questions, project context and source excerpts are sent there.
   → **X.4.1**: require `https://` in production; allow `http://` for `LOCAL_LLM_API_BASE_URL` only with
   an explicit opt-in (a local model on a private network is a legitimate setup).
-- **1b (Medium) The database connection is not required to use TLS.** Production only rejects SQLite
-  (`config.py:86`); a `postgresql://` URL without `sslmode=require`/`verify-full` is accepted, and
-  `database.py` sets no TLS options. → **X.4.1**: require `sslmode=require` or stronger in production
+- **1b (Medium) The database connection is not required to use TLS.** PostgreSQL is required in every
+  environment (`config.py`); production still accepts a URL without `sslmode=require`/`verify-full`,
+  and `database.py` sets no TLS options. → **X.4.1**: require `sslmode=require` or stronger in production
   unless the host is a local socket/sidecar (explicit opt-out).
 - **1c (Low) No HSTS header.** HTTPS is expected from a terminating proxy, but the app never sends
   `Strict-Transport-Security`, so a first visit over HTTP can be downgraded. → **X.4.2**.
@@ -81,7 +81,7 @@ hardening.
 
 - **2a (Medium, decision) Nothing in the app encrypts data at rest, and nothing says who does.** The
   database (Postgres volume `postgres_data`), object storage (`object_data`, `./data/objects`, M0.10.2)
-  and the dev SQLite file are plain files. The spec requires encryption at rest. The practical answer is
+  and the development PostgreSQL database are plain files. The spec requires encryption at rest. The practical answer is
   infrastructure encryption (managed Postgres with storage encryption, encrypted volumes or S3 SSE for
   objects) rather than application crypto, but that has to be a stated deployment requirement.
   → **Q24** (ties to Q13 hosting) and **X.4.6** (deployment doc + checklist).

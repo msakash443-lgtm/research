@@ -237,8 +237,8 @@ To be run live with you, on your real topic, using your gold set, once Phase A a
 
 ### Continuous-integration evidence
 - Workflow file: `.github/workflows/ci.yml`. Runs on every push/pull-request to the shared `main` branch, using a real `pgvector/pgvector:pg16` Postgres service container.
-- Latest observed successful run: commit `86509ad`, run `38061081230`, 2026-10-10 14:48 UTC — `https://github.com/msakash443-lgtm/research/actions/runs/38061081230`. Main suite (SQLite): 2,170 passed, 5 skipped. Then: `alembic upgrade head` / `alembic check` / `alembic downgrade base` / `alembic upgrade head` against real Postgres, all clean, followed by `backend/tests/test_task_queue_postgres.py` — 3 passed. The preceding four runs on `main` also succeeded.
-- What this does **not** prove: the full test suite only runs on the lightweight SQLite stand-in, not Postgres; no live AI model or live external scholarly API is called by any automated test (`fake_llm` / mocked HTTP throughout); the ARC retrieval microservice's own tests are not yet wired into this workflow (tracked separately as X.1.2).
+- Historical run: commit `86509ad`, run `38061081230`, 2026-10-10 14:48 UTC — `https://github.com/msakash443-lgtm/research/actions/runs/38061081230`. The main suite then ran on SQLite (2,170 passed, 5 skipped); migration validation and task-queue tests ran separately on real Postgres (3 passed). This records that run's state, not the current pipeline.
+- Current pipeline: `.github/workflows/ci.yml` runs the Python suite and migration checks on PostgreSQL. Automated tests still use `fake_llm` / mocked HTTP rather than live AI models or external scholarly APIs; the ARC retrieval microservice's tests remain outside this workflow (tracked separately as X.1.2).
 
 ### Inconsistencies found in `plan.md` while researching this report (left for the file's other editors to fix, per the "edit only your own lines" rule)
 - `M1.1.13`'s own task line is still marked "in review" even though its parent `M1.1` was closed today with a note saying "M1.1.13 ... independently reviewed 2026-10-10, no defect" — the subtask line itself was never flipped to match.

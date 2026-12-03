@@ -18,10 +18,12 @@ from app.lookups import live_source_or_404
 from app.dependencies import APPROVE_ROLES, MANAGE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access, project_role
 from app.prescreen import confidence_level
 from app.source_flags import is_preprint
-from app.models import AiSuggestion, AutoExcludeAudit, Project, ProjectRole, ProjectStage, ResearchQuestion, ScreeningCriterion, ScreeningDecision, ScreeningDiscussionNote, SeedCheckRun, Source, Task, TaskStatus, User
+from app.models import SOURCE_ORIGIN_RETRIEVED, AiSuggestion, AutoExcludeAudit, Project, ProjectRole, ProjectStage, ResearchQuestion, ScreeningCriterion, ScreeningDecision, ScreeningDiscussionNote, SeedCheckRun, Source, Task, TaskStatus, User
 from app.task_handlers import FULLTEXT_FETCH, SCREENING_PRESCREEN, SEED_FALSE_EXCLUSION_CHECK
 from app.arxiv_fulltext import ARXIV_FULLTEXT_FETCH
 from app.connectors.access import is_enabled
+from app.connectors.arxiv import normalise_id
+from app.connectors.base import ConnectorError
 from app.connectors.factory import unpaywall_unavailable_reason
 from app.task_queue import enqueue_task
 from app.screening import (
@@ -56,6 +58,7 @@ from app.screening import (
 )
 
 SCREENING_KIND = "screening_decision"  # artifact kind for one human screening decision (X.42)
+ARBITER_ROLES = APPROVE_ROLES | frozenset({ProjectRole.reviewer})
 
 router = APIRouter(prefix="/projects/{project_id}/screening", tags=["screening"])
 
@@ -624,13 +627,24 @@ def _queue_fulltext_fetch_if_finally_included(db: Session, project: Project, sou
     return _queue_included_fulltext_fetch(db, project, source, actor)
 
 
+def _has_fetchable_arxiv_id(source: Source) -> bool:
+    """The same test the manual arXiv fetch endpoint applies: a retrieved source with a well-formed arXiv id."""
+    raw_id = (source.source_ids if isinstance(source.source_ids, dict) else {}).get("arxiv")
+    if source.origin != SOURCE_ORIGIN_RETRIEVED or not isinstance(raw_id, str):
+        return False
+    try:
+        normalise_id(raw_id)
+    except ConnectorError:
+        return False
+    return True
+
+
 def _queue_included_fulltext_fetch(db: Session, project: Project, source: Source, actor: str) -> Task | None:
     """Queue one licence-checked fetch after a source becomes finally included at full text."""
     if source.fulltext_path:
         return None
-    source_ids = source.source_ids if isinstance(source.source_ids, dict) else {}
     settings = get_settings()
-    if isinstance(source_ids.get("arxiv"), str) and is_enabled("arxiv", settings.connectors_enabled, settings.connectors_allow_scraping):
+    if _has_fetchable_arxiv_id(source) and is_enabled("arxiv", settings.connectors_enabled, settings.connectors_allow_scraping):
         task_type = ARXIV_FULLTEXT_FETCH
     elif source.doi and not unpaywall_unavailable_reason():
         task_type = FULLTEXT_FETCH
@@ -642,11 +656,15 @@ def _queue_included_fulltext_fetch(db: Session, project: Project, source: Source
     for task in open_tasks:
         if task.status in {TaskStatus.queued, TaskStatus.running, TaskStatus.blocked, TaskStatus.paused} and (task.payload or {}).get("source_id") == str(source.id):
             return task
+    key = f"fulltext-auto:{source.id}"
+    already = db.scalar(select(Task).where(Task.project_id == project.id, Task.idempotency_key == key))
+    if already is not None:  # asked before and finished or failed: no new request, so no new audit event
+        return already
     task = enqueue_task(
         db, project.id, task_type,
         payload={"project_id": str(project.id), "source_id": str(source.id), "requested_by": actor, "automatic": True},
         actor=actor,
-        idempotency_key=f"fulltext-auto:{source.id}",
+        idempotency_key=key,
     )
     audit.record(
         db, actor=actor, action="source.fulltext_automatically_requested", project_id=project.id,
@@ -800,13 +818,13 @@ def list_discussion(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """The discussion of a conflict, oldest first. Shown only to the reviewers who decided the source and to an owner
-    or supervisor who may have to rule; everyone else gets an empty list, so dual-screen blinding holds (X.225)."""
+    """The discussion of a conflict, oldest first. Shown only to the reviewers who decided the source and to an eligible
+    owner, supervisor, or reviewer-role arbiter; everyone else gets an empty list, so dual-screen blinding holds (X.225)."""
     stage = _check_stage(stage)
     source = live_source_or_404(db, project, source_id)
     rows = rows_for_stage(db, project, stage).get(source.id, [])
     actor = audit.user_actor(user)
-    if not (has_taken_part(rows, actor) or project_role(db, project, user) in APPROVE_ROLES):
+    if not (has_taken_part(rows, actor) or project_role(db, project, user) in ARBITER_ROLES):
         return []
     notes = _discussion_notes(db, source.id, stage)
     if dual_screen_status(rows)[0] not in ("conflict", "adjudicated") and not notes:
@@ -818,17 +836,17 @@ def list_discussion(
 @router.post("/decisions/adjudicate", response_model=DecisionRead, status_code=status.HTTP_201_CREATED)
 def adjudicate(
     payload: DecisionIn,
-    project: Project = Depends(project_access(APPROVE_ROLES)),
+    project: Project = Depends(project_access(ARBITER_ROLES)),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Rule on a reviewer conflict (owner or supervisor, M2.4.3). Only a source whose reviewers currently disagree
-    can be ruled on, and only under dual-screen. The ruling is a new row (`decided_by="arbiter"`); both reviewers'
-    rows stay as they are, so agreement and kappa still compare what the two of them decided. Someone who has a
-    decision of their own on this source cannot rule on it. A reviewer who changes or undoes their decision
-    afterwards reopens the conflict. Ruling again replaces an earlier ruling (the earlier row stays). The arbiter must
-    be independent (no decision of their own, even an undone one, and no discussion note) and must give a written
-    rationale; the reviewers must have documented their discussion first (`POST …/discussion`, X.225)."""
+    """Rule on a reviewer conflict (X.225). An owner, supervisor, or reviewer-role member may arbitrate, but only if
+    independent of this source: no decision of their own, even an undone one, and no discussion note. Only a source
+    whose reviewers currently disagree can be ruled on, and only under dual-screen. The ruling is a new row
+    (`decided_by="arbiter"`); both reviewers' rows stay as they are, so agreement and kappa still compare what they
+    decided. A reviewer who changes or undoes their decision afterwards reopens the conflict. Ruling again replaces an
+    earlier ruling (the earlier row stays). The arbiter must give a written rationale; the reviewers must have
+    documented their discussion first (`POST …/discussion`)."""
     if screening_locked(db, project):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
     if not project.dual_screen_enabled:
