@@ -192,6 +192,23 @@ def test_g3_approval_is_refused_while_an_excluded_record_has_no_valid_reason(pro
     assert response.json()["detail"]["exclusion_reasons_missing"] == 1
 
 
+def test_g3_accepts_a_typed_other_reason_for_a_full_text_exclusion(project):
+    owner, pid, _ = project
+    source_id = _criteria_and_sources(owner, pid, n=1)[0]
+    assert _decide(owner, pid, source_id, "include").status_code == 201
+    response = _decide(
+        owner, pid, source_id, "exclude", stage="full_text", reason_code="E_OTHER",
+        note="The stored PDF is image-only and its study data cannot be extracted reliably.",
+    )
+    assert response.status_code == 201
+    screening = flow(owner, pid)["screening"]
+    assert screening["full_text"]["excluded_by_reason"] == {"E_OTHER": 1}
+    assert screening["exclusion_reasons_missing"] == 0
+    assert owner.post(f"/api/projects/{pid}/gates/G1/approve").status_code == 200
+    assert owner.post(f"/api/projects/{pid}/gates/G2/approve").status_code == 200
+    assert owner.post(f"/api/projects/{pid}/gates/G3/approve").status_code == 200
+
+
 def _ai_exclude(pid, source_id, confidence):
     with SessionLocal() as db:
         db.add(ScreeningDecision(

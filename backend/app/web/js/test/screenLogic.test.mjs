@@ -1,7 +1,7 @@
 // Run with: node --test backend/app/web/js/test   (no packages; pytest does not run these)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { afterDecision, authorsText, confidenceText, countsText, fetchEntireQueue, keyAction, OTHER_EXCLUSION_REASON, runBulk, safeLink, SCREENING_STAGES, screeningStageLabel, typedReason } from "../steps/screenLogic.js";
+import { afterDecision, authorsText, confidenceText, countsText, fetchEntireQueue, keyAction, OTHER_EXCLUSION_REASON, runBulk, safeLink, SCREENING_STAGES, screeningStageLabel, typedReason, undoEntries } from "../steps/screenLogic.js";
 
 test("the typed any-other exclusion reason uses a distinct auditable code", () => {
   assert.equal(OTHER_EXCLUSION_REASON, "E_OTHER");
@@ -42,6 +42,16 @@ test("a decision raises its own count, lowers unscreened, floors at zero and lea
   assert.deepEqual(afterDecision(before, "exclude"), { include: 1, unscreened: 1, exclude: 1 });
   assert.deepEqual(before, { include: 1, unscreened: 2 });
   assert.equal(afterDecision({ unscreened: 0 }, "maybe").unscreened, 0);
+});
+
+test("saved screening decisions hydrate undo in decision order while already-undone records stay unavailable", () => {
+  const entries = undoEntries([
+    { source_id: "undone", decision: "undo" },
+    { source_id: "undone", decision: "include" },
+    { source_id: "newer", decision: "maybe" },
+    { source_id: "older", decision: "exclude" },
+  ]);
+  assert.deepEqual(entries, [{ sourceId: "older" }, { sourceId: "newer" }]);
 });
 
 test("J goes to the previous record and K to the next, in either case", () => {

@@ -31,6 +31,12 @@ export function aiExtractionPayload(sourceId, schemaName) {
   return { source_id: sourceId, schema_name: schemaName };
 }
 
+// A paper that cannot be extracted is still a human screening decision: preserve it as a full-text exclusion
+// with the typed reason rather than deleting the source or hiding it from the audit trail.
+export function extractionExclusionPayload(sourceId, note) {
+  return { source_id: sourceId, stage: "full_text", decision: "exclude", reason_code: "E_OTHER", note: note.trim() };
+}
+
 // -> { headers: [{ paper? | field? }], rows: [{ head: { paper? | field? }, cells: [{ paper, field, cell }] }] }
 export function tableLayout(matrix, orientation) {
   const entry = (paper, field) => ({ paper, field, cell: paper.cells[field.key] });

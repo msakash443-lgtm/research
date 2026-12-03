@@ -2,7 +2,7 @@ import { el, emptyCard, label, saveOnce, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
 import { coverageBadge } from "./common.js";
-import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
+import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
 import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";
 
@@ -117,6 +117,45 @@ async function watchExtraction(ctx, paper, schemaName, refresh, attempts = 0) {
     return;
   }
   setTimeout(() => watchExtraction(ctx, paper, schemaName, refresh, attempts + 1).catch((error) => toast(error.message)), 1500);
+}
+
+function exclusionDialog(ctx, root, paper) {
+  const dialog = el("dialog", { attrs: { "aria-labelledby": "exclude-unextractable-title" } });
+  const form = el("form", { attrs: { method: "dialog" } });
+  const reason = el("textarea", { attrs: {
+    name: "reason", required: "", maxlength: "2000", "aria-label": "Why this paper cannot be extracted",
+    placeholder: "For example: PDF is image-only or the relevant data cannot be extracted reliably.",
+  } });
+  const error = el("p", { className: "form-error", attrs: { role: "alert" } });
+  const cancel = el("button", { type: "button", className: "quiet-button", text: "Cancel" });
+  const submit = el("button", { type: "submit", text: "Exclude paper" });
+  cancel.addEventListener("click", () => dialog.close());
+  form.append(
+    el("h2", { text: "Exclude from the review", attrs: { id: "exclude-unextractable-title" } }),
+    el("p", { text: "This records a full-text exclusion. The source and its extraction history stay in the audit record; it is not deleted." }),
+    reason, error, el("div", { className: "dialog-actions", children: [cancel, submit] }),
+  );
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const note = reason.value.trim();
+    if (!note) { error.textContent = "Explain why this paper cannot be extracted."; reason.focus(); return; }
+    submit.disabled = true;
+    try {
+      await request(projectApi(ctx.project.id, "/screening/decisions"), {
+        method: "POST", body: JSON.stringify(extractionExclusionPayload(paper.source_id, note)),
+      });
+      dialog.close();
+      toast("Paper excluded at full-text screening. It remains in the audit record.");
+      await render(root, ctx);
+    } catch (cause) {
+      error.textContent = cause.message;
+      submit.disabled = false;
+    }
+  });
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 export async function uploadFulltext(ctx, paper, file) {
@@ -359,6 +398,12 @@ async function render(root, ctx) {
         render(root, ctx).catch((error) => toast(error.message));
       });
       title.append(manual);
+    }
+    if (ctx.canWrite) {
+      const exclude = el("button", { className: "quiet-button", text: "Exclude paper…" });
+      exclude.title = "Record a full-text exclusion when this paper cannot be extracted reliably.";
+      exclude.addEventListener("click", () => exclusionDialog(ctx, root, paper));
+      title.append(exclude);
     }
     if (paper.extracted_by === "ai") title.append(provenanceBadge({ producer: "AI extraction", model: paper.model_id,
       promptVersion: paper.prompt_version, date: paper.created_at,

@@ -5,6 +5,10 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** Enabled AI projects can now request evidence-linked gap and research-question drafts from Gaps & questions, review the proposals and copy one into the existing human-owned form; hypotheses remain human-authored.
+- **Fixed:** G3 now recognizes the required typed rationale for an “Any other” (`E_OTHER`) full-text exclusion, including exclusions made from the Evidence table.
+- **Added:** The Evidence table now lets a researcher exclude a paper that cannot be extracted reliably, with a required reason recorded as an audited full-text screening decision.
+- **Fixed:** The Screen step now restores its Undo action after a page refresh or return to the step, using only the signed-in reviewer's current saved decisions.
 - **Changed:** Local Docker development routes web and worker containers to the host `llama-server` OpenAI-compatible endpoint at `http://host.docker.internal:9931/v1` with model alias `local-model`.
 - **Changed:** AI extraction bounds PDF prompt text to 12,000 characters, sends evidence-bearing sections before page-order fallback, and caps structured output at 2,000 tokens to avoid CPU-model timeouts.
 

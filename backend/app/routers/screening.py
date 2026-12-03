@@ -513,6 +513,7 @@ def get_included(project: Project = Depends(project_access(READ_ROLES)), db: Ses
 def list_decisions(
     source_id: uuid.UUID | None = None,
     stage: str | None = Query(None),
+    mine: bool = False,
     limit: int = Query(200, ge=1, le=1000),
     project: Project = Depends(project_access(READ_ROLES)),
     user: User = Depends(current_user),
@@ -530,6 +531,11 @@ def list_decisions(
         query = query.where(ScreeningDecision.source_id == source_id)
     if stage:
         query = query.where(ScreeningDecision.stage == stage)
+    if mine:
+        query = query.where(
+            ScreeningDecision.decided_by == "human",
+            ScreeningDecision.decider == audit.user_actor(user),
+        )
     rows = list(db.scalars(query.order_by(ScreeningDecision.seq)))  # oldest first, for grouping
     if project.dual_screen_enabled:
         rows = visible_rows(rows, audit.user_actor(user))
