@@ -12,6 +12,65 @@ import {
 } from "../strategyLogic.js";
 import { takeGapPrefill } from "../comparisonLogic.js";
 
+const AI_GAP_DRAFT = "ai-gap-draft";
+const AI_QUESTION_DRAFT = "ai-question-draft";
+
+function takeDraft(key, projectId) {
+  const value = sessionStorage.getItem(`${key}:${projectId}`);
+  if (!value) return null;
+  sessionStorage.removeItem(`${key}:${projectId}`);
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function aiSuggestionPanel(ctx, { endpoint, title, draftKey, useDraft }) {
+  if (!ctx.canWrite || ctx.project.ai_involvement === "off") return null;
+  const box = el("div", { className: "panel" });
+  const run = el("button", { type: "button", text: title });
+  const output = el("div", { attrs: { "aria-live": "polite" } });
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    output.replaceChildren(el("p", { className: "muted small", text: "Preparing evidence-linked suggestions…" }));
+    try {
+      const result = await request(projectApi(ctx.project.id, endpoint), { method: "POST" });
+      const cards = result.proposals.map((proposal) => {
+        const card = el("article", { className: "gaps-item" });
+        const use = el("button", { type: "button", text: "Use as draft" });
+        use.addEventListener("click", async () => {
+          sessionStorage.setItem(`${draftKey}:${ctx.project.id}`, JSON.stringify(useDraft(proposal)));
+          toast("Draft copied. Review it and save it yourself.");
+          await ctx.refresh();
+        });
+        card.append(
+          el("h3", { text: proposal.text }),
+          el("p", { className: "muted small", text: `${label(proposal.type)} · Evidence: ${proposal.source_ids.join(", ")}` }),
+          el("p", { text: proposal.reason }),
+          use,
+        );
+        return card;
+      });
+      if (result.rejected.length) {
+        const rejected = el("ul", { className: "muted small" });
+        result.rejected.forEach((item) => rejected.append(el("li", { text: `Not offered: ${item.summary} — ${item.reason}` })));
+        cards.push(el("div", { children: [el("p", { text: "Rejected suggestions" }), rejected] }));
+      }
+      output.replaceChildren(
+        el("p", { className: "muted small", text: `AI proposal only · ${result.model_id} · prompt ${result.prompt_version}. Nothing is created until you review and save a draft.` }),
+        ...(cards.length ? cards : [emptyCard("No usable suggestions", "The model did not return a proposal that passed the evidence checks.")]),
+      );
+    } catch (error) {
+      output.replaceChildren(errorMessage(error));
+    } finally {
+      run.disabled = false;
+    }
+  });
+  box.append(el("h3", { text: "AI suggestions" }), el("p", { className: "muted small", text: "Suggestions are evidence-linked drafts. They never create or approve a research artifact." }), run, output);
+  return box;
+}
+
 function field(labelText, control) {
   const wrapper = el("label", { className: "strategy-field" });
   wrapper.append(el("span", { text: labelText }), control);
@@ -54,7 +113,7 @@ function createGapForm(ctx, sources) {
   if (!ctx.canWrite) return null;
   if (sources.length < 2) return emptyCard("Two active sources required", "Add at least two active project sources before recording a literature gap.");
 
-  const prefill = takeGapPrefill(sessionStorage, ctx.project.id);
+  const prefill = takeGapPrefill(sessionStorage, ctx.project.id) || takeDraft(AI_GAP_DRAFT, ctx.project.id);
   const box = el("div", { className: "panel" });
   box.append(el("h2", { text: "Record a gap" }));
   if (prefill) box.append(el("p", { className: "muted small", text: "Drafted from a comparison on the Evidence table. Read it, edit it and add the gap only if you agree; nothing is saved until you do." }));
@@ -147,9 +206,10 @@ function questionForm(ctx, gaps, question = null) {
   if (!ctx.canWrite) return null;
   const form = el("form", { className: "strategy-form question-form" });
   const text = el("textarea", { attrs: { required: "", maxlength: "20000", "aria-label": "Research question" } });
-  text.value = question?.text || "";
+  const draft = takeDraft(AI_QUESTION_DRAFT, ctx.project.id);
+  text.value = question?.text || draft?.text || "";
   const type = el("input", { type: "text", attrs: { required: "", maxlength: "30", placeholder: "e.g. explanatory", "aria-label": "Research question type" } });
-  type.value = question?.type || "";
+  type.value = question?.type || draft?.type || "";
   const gapLinks = selectedGapChecklist(gaps, question?.gap_ids || []);
   const save = el("button", { type: "submit", text: question ? "Save question" : "Add research question" });
   form.append(field("Research question", text), field("Question type", type), gapLinks, save);
@@ -293,6 +353,11 @@ async function render(root, ctx) {
     gaps.forEach((gap) => list.append(gapCard(ctx, gap, sources)));
     gapSection.append(list);
   }
+  const gapSuggestions = aiSuggestionPanel(ctx, {
+    endpoint: "/gaps/suggest", title: "Suggest gaps with AI", draftKey: AI_GAP_DRAFT,
+    useDraft: (proposal) => ({ type: proposal.type, statement: proposal.text, supportingPaperIds: proposal.source_ids }),
+  });
+  if (gapSuggestions) gapSection.append(gapSuggestions);
   if (sourceResult.status === "rejected") gapSection.append(errorMessage(sourceResult.reason));
   else {
     const addGap = createGapForm(ctx, sources);
@@ -310,11 +375,17 @@ async function render(root, ctx) {
     questions.forEach((question) => list.append(questionCard(ctx, question, gaps)));
     questionSection.append(list);
   }
+  const questionSuggestions = aiSuggestionPanel(ctx, {
+    endpoint: "/research-questions/suggest", title: "Suggest research questions with AI", draftKey: AI_QUESTION_DRAFT,
+    useDraft: (proposal) => ({ type: proposal.type, text: proposal.text }),
+  });
+  if (questionSuggestions) questionSection.append(questionSuggestions);
   if (ctx.canWrite) questionSection.append(questionForm(ctx, gaps));
   work.push(questionSection);
 
   const hypothesisSection = el("section", { className: "panel" });
   hypothesisSection.append(el("h2", { text: "Hypotheses" }));
+  hypothesisSection.append(el("p", { className: "muted small", text: "AI suggestions currently draft evidence-linked gaps and research questions. Hypotheses remain human-authored and must state their theoretical basis and empirical support." }));
   if (hypothesisResult.status === "rejected") hypothesisSection.append(errorMessage(hypothesisResult.reason));
   else if (!hypotheses.length) hypothesisSection.append(emptyCard("No hypotheses recorded", "When appropriate, connect a human-authored hypothesis to a research question, theory, and prior evidence."));
   else {

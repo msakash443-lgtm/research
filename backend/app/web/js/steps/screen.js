@@ -3,7 +3,7 @@ import { request, projectApi } from "../api.js";
 import { coverageBadge, errorCard } from "./common.js";
 import { suggestionPanel } from "../suggestion.js";
 import { discussionBlock } from "./screeningDiscussion.js";
-import { afterDecision, authorsText, confidenceText, completionMode, completionView, countsText, fetchEntireQueue, groupByPreprint, keyAction, OTHER_EXCLUSION_REASON, runBulk, safeLink, SCREENING_STAGES, typedReason } from "./screenLogic.js";
+import { afterDecision, authorsText, confidenceText, completionMode, completionView, countsText, fetchEntireQueue, groupByPreprint, keyAction, OTHER_EXCLUSION_REASON, runBulk, safeLink, SCREENING_STAGES, typedReason, undoEntries } from "./screenLogic.js";
 
 // Two-stage screening (M2.3.1), built from the approved wireframe docs/wireframes/screening-queue.html.
 // Every decision is a person's own: the AI suggestion is withheld until the person has decided the record
@@ -119,15 +119,19 @@ async function render(root, ctx, stage = "title_abstract", sort = "oldest") {
   // Every page of the waiting list, not just the first 200 (M2.3.4).
   const loadQueue = () => fetchEntireQueue((offset) => request(api(`/queue?stage=${stage}&limit=200&offset=${offset}&sort=${sort}`)));
   let queue;
+  let savedUndoEntries;
   try {
-    queue = await loadQueue();
+    [queue, savedUndoEntries] = await Promise.all([
+      loadQueue(),
+      request(api(`/decisions?stage=${stage}&mine=true&limit=1000`)),
+    ]);
   } catch (error) {
     root.replaceChildren(errorCard(error.message, ctx.refresh));
     return;
   }
   const criteria = ctx.summary.criteria?.criteria || [];
   const exclusions = criteria.filter((c) => c.kind === "exclude");
-  const state = { items: queue.items, counts: queue.counts, pending: queue.pending, index: 0, showAi: true, undoStack: [], busy: false, selected: new Set(), revealed: null };
+  const state = { items: queue.items, counts: queue.counts, pending: queue.pending, index: 0, showAi: true, undoStack: undoEntries(savedUndoEntries), busy: false, selected: new Set(), revealed: null };
   const canDecide = ctx.canWrite && !queue.locked;
   const stageSelect = el("select", { attrs: { "aria-label": "Screening stage" } });
   SCREENING_STAGES.forEach((option) => {

@@ -125,6 +125,20 @@ def test_undo_returns_the_source_to_the_queue_and_keeps_the_history(world):
     assert [h["decision"] for h in history] == ["undo", "include"]
 
 
+def test_my_decision_history_only_returns_the_signed_in_persons_human_rows(world):
+    p, s = world["pid"], world["ids"][0]
+    assert decide(world["owner"], p, s, "include").status_code == 201
+    history = world["co_author"].get(
+        f"/api/projects/{p}/screening/decisions", params={"mine": "true"}
+    )
+    assert history.status_code == 200
+    assert history.json() == []
+    own_history = world["owner"].get(
+        f"/api/projects/{p}/screening/decisions", params={"mine": "true"}
+    )
+    assert [row["source_id"] for row in own_history.json()] == [s]
+
+
 def test_undo_without_a_decision_is_refused(world):
     assert undo(world["owner"], world["pid"], world["ids"][0]).status_code == 409
 

@@ -85,8 +85,8 @@ def _screening_flow(db: Session, project: Project) -> dict[str, Any]:
     A source with no settled decision (unscreened, awaiting a second reviewer, or in dual-screen conflict) is
     counted as unscreened or conflicting, never as excluded. A single-reviewer source whose only decision is an AI
     auto-exclude that the policy currently honours (`screening.effective_ai_exclusion`) is counted as excluded, as the queue does.
-    `exclusion_reasons_missing` counts exclusions whose reason is absent or not one of the project's exclusion codes;
-    the included set is not ready to approve until it is 0.
+    `exclusion_reasons_missing` counts exclusions whose reason is absent or invalid; the typed rationale is part of
+    the valid `E_OTHER` reason contract. The included set is not ready to approve until it is 0.
     """
     settings = get_settings()
     threshold = autoexclude_threshold(project, settings.screening_ai_autoexclude_confidence_threshold)
@@ -119,7 +119,7 @@ def _screening_flow(db: Session, project: Project) -> dict[str, Any]:
                 block["included"] += 1
             elif decision.decision == "exclude":
                 block["excluded"] += 1
-                if check_reason("exclude", decision.reason_code, codes) is None:
+                if check_reason("exclude", decision.reason_code, codes, decision.note) is None:
                     excluded_by_reason[decision.reason_code] = excluded_by_reason.get(decision.reason_code, 0) + 1
                 else:
                     missing += 1

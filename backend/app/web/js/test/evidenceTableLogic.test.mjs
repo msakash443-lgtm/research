@@ -1,7 +1,7 @@
 // Run with: node --test backend/app/web/js/test   (no packages; pytest does not run these)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aiExtractionAction, aiExtractionPayload, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
+import { aiExtractionAction, aiExtractionPayload, extractionExclusionPayload, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
 
 const matrix = {
   fields: [{ key: "sample" }, { key: "measures" }],
@@ -49,6 +49,12 @@ test("AI extraction reports actionable manual-upload guidance when no stored PDF
 test("AI extraction payload preserves the selected schema instead of defaulting it", () => {
   assert.deepEqual(aiExtractionPayload("source-1", "custom@3"), {
     source_id: "source-1", schema_name: "custom@3",
+  });
+});
+
+test("an extraction exclusion remains an audited full-text decision with the researcher's typed reason", () => {
+  assert.deepEqual(extractionExclusionPayload("source-1", "  PDF is image-only and cannot be extracted  "), {
+    source_id: "source-1", stage: "full_text", decision: "exclude", reason_code: "E_OTHER", note: "PDF is image-only and cannot be extracted",
   });
 });
 

@@ -47,6 +47,19 @@ export function afterDecision(counts, decision) {
   return { ...counts, [decision]: (counts[decision] ?? 0) + 1, unscreened: Math.max(0, (counts.unscreened ?? 1) - 1) };
 }
 
+// The saved decision history is newest first. Keep one active decision per source, then reverse it so the
+// newest decision is at the end of the stack (the same position as a decision made in this screen session).
+export function undoEntries(history) {
+  const seen = new Set();
+  const current = [];
+  for (const row of history) {
+    if (seen.has(row.source_id)) continue;
+    seen.add(row.source_id);
+    if (row.decision !== "undo") current.push({ sourceId: row.source_id });
+  }
+  return current.reverse();
+}
+
 // Which action a key press means, or null. Nothing fires with Ctrl/Meta/Alt held, while typing in a form
 // field, or while a dialog is open (the dialog has its own keys).
 export function keyAction({ key, ctrlKey = false, metaKey = false, altKey = false, targetTag = "", dialogOpen = false }) {

@@ -62,3 +62,31 @@ test("read-only Gaps screen keeps critique visible and hides every mutation cont
   }
   assert.ok(!nodes.some((node) => node.tagName === "details"), "edit disclosures must be hidden from read-only roles");
 });
+
+test("enabled AI exposes evidence-linked gap and question draft actions without automating hypotheses", async () => {
+  const drafts = new Map();
+  globalThis.sessionStorage = {
+    getItem: (key) => drafts.get(key) || null,
+    removeItem: (key) => drafts.delete(key),
+    setItem: (key, value) => drafts.set(key, value),
+  };
+  globalThis.fetch = async (path) => {
+    if (path.endsWith("/gaps") || path.endsWith("/research-questions") || path.endsWith("/hypotheses")) return response([]);
+    if (path.endsWith("/sources")) return response([
+      { id: "source-1", title: "First source" }, { id: "source-2", title: "Second source" },
+    ]);
+    throw new Error(`unexpected fetch: ${path}`);
+  };
+
+  const root = new Node("main");
+  await gapsStep.render(root, {
+    project: { id: "project-1", ai_involvement: "suggestions_only" }, canWrite: true, role: "owner", cache: {}, refresh: async () => {},
+    summary: { gates: [], staleArtifacts: [], stage: { chain: [], next: [] } },
+  });
+  const nodes = descendants(root);
+  const text = nodes.map((node) => node.textContent || "").join(" ");
+  const buttons = nodes.filter((node) => node.tagName === "button").map((node) => node.textContent);
+  assert.ok(buttons.includes("Suggest gaps with AI"));
+  assert.ok(buttons.includes("Suggest research questions with AI"));
+  assert.match(text, /Hypotheses remain human-authored/);
+});
