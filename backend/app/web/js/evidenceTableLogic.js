@@ -51,3 +51,52 @@ export function tableLayout(matrix, orientation) {
     rows: matrix.papers.map((paper) => ({ head: { paper }, cells: matrix.fields.map((field) => entry(paper, field)) })),
   };
 }
+
+// Per-paper extraction task feedback (X.233.3). `task_status`/`task_error` come from the evidence matrix.
+const POLLED_TASK_STATUSES = new Set(["queued", "running"]);
+export const WATCH_LIMIT_MS = 20 * 60 * 1000; // the local model timeout is 10 minutes, plus queue time
+
+// Tasks that will finish by themselves: blocked (waiting for a gate) and paused tasks are not polled.
+export function isTaskPolled(status) {
+  return POLLED_TASK_STATUSES.has(status);
+}
+
+// True while any paper without an extraction has a queued or running task.
+export function matrixNeedsWatching(papers) {
+  return papers.some((paper) => !paper.extraction_id && isTaskPolled(paper.task_status));
+}
+
+// 1.5 s for the first minute, then every 5 s so a long local-model run does not hammer the API.
+export function pollDelayMs(elapsedMs) {
+  return elapsedMs < 60_000 ? 1500 : 5000;
+}
+
+export function extractionState(paper) {
+  if (paper.extraction_id) {
+    return paper.verified_by_human
+      ? { text: "Human verified", tone: "success" }
+      : { text: "Needs human review", tone: "warning" };
+  }
+  switch (paper.task_status) {
+    case "failed": return { text: "Extraction failed. You can retry it.", tone: "error" };
+    case "queued": return { text: "Extraction queued: waiting for a worker", tone: "info" };
+    case "running": return { text: "Extraction running: a local model can take several minutes", tone: "info" };
+    case "blocked": return { text: "Extraction blocked: waiting for a gate approval", tone: "warning" };
+    case "paused": return { text: "Extraction paused", tone: "warning" };
+    case "completed": return { text: "Extraction finished: refresh to see it", tone: "" };
+    default: return { text: "Not extracted", tone: "" };
+  }
+}
+
+export function startExtractionLabel(paper) {
+  return paper.task_status === "failed" ? "Retry AI extraction" : "Start AI extraction";
+}
+
+// The schema the researcher picked, remembered on the shared step container. It only applies to the project it was
+// picked in and only while that project still offers it; otherwise the default schema is used. Without this, a pick
+// such as "project:brief" made in one project is sent to the next project, where it does not exist, and the step fails.
+export function rememberedSchemaRef(dataset, projectId, schemas) {
+  const stored = dataset.schemaName;
+  if (!stored || dataset.schemaProject !== projectId) return "default";
+  return schemas.some((schema) => schema.ref === stored) ? stored : "default";
+}

@@ -37,6 +37,10 @@ DOUBLE_EXTRACTION_NAMESPACE = uuid.UUID("7530e807-6875-4c42-a727-590d2c8c15d9")
 class AiExtractionError(RuntimeError):
     """The model's result cannot be stored as an extraction."""
 
+class ExtractionOutputError(AiExtractionError):
+    """The model answered, but its output was rejected. Only this (not a pre-send limit) may trigger the fallback model."""
+
+
 
 @dataclass(frozen=True)
 class AiExtractionResult:
@@ -202,7 +206,7 @@ def extract_with_llm(llm, *, schema: ExtractionSchema, title: str, text: str, pr
     reply = llm.complete_json(system, user, extraction_reply_schema(schema), max_tokens=MAX_OUTPUT_TOKENS)
     leak = check_answer(str(reply), system_prompt=system, nonce=nonce)
     if leak or "<<<" in str(reply) or ">>>" in str(reply):
-        raise AiExtractionError(f"The model's extraction was rejected because it repeated {leak or 'a source marker'}.")
+        raise ExtractionOutputError(f"The model's extraction was rejected because it repeated {leak or 'a source marker'}.")
     fields: dict[str, Any] = {}
     evidence: dict[str, Any] = {}
     confidence: dict[str, float] = {}
@@ -212,17 +216,37 @@ def extract_with_llm(llm, *, schema: ExtractionSchema, title: str, text: str, pr
         confidence[spec.key] = float(item["confidence"])
         if value is None:
             if span is not None:
-                raise AiExtractionError(f"The model returned evidence for abstained field {spec.key!r}.")
+                raise ExtractionOutputError(f"The model returned evidence for abstained field {spec.key!r}.")
             fields[spec.key] = None
         else:
             if span is None:
-                raise AiExtractionError(f"The model returned {spec.key!r} without supporting evidence; the result was rejected.")
+                raise ExtractionOutputError(f"The model returned {spec.key!r} without supporting evidence; the result was rejected.")
             fields[spec.key] = value
             evidence[spec.key] = span
     problems = check_extraction(schema, fields, evidence)
     if problems:
-        raise AiExtractionError("The model returned an invalid evidence extraction: " + "; ".join(problems))
-    return fields, evidence, confidence, llm._model, flags
+        raise ExtractionOutputError("The model returned an invalid evidence extraction: " + "; ".join(problems))
+    return fields, evidence, confidence, llm.model, flags
+
+def _extraction_pass(llm, *, schema: ExtractionSchema, title: str, text: str, fulltext, span_message: str):
+    """One whole extraction attempt: model call, output checks and evidence-span check against the stored PDF.
+
+    If the model's output is rejected and `llm` offers a fallback model that this pass has not used, the whole pass
+    runs again on the fallback; the rejection stands if the fallback's output is rejected too. Errors raised before
+    anything is sent (prompt limits) are not output rejections and never trigger the fallback.
+    """
+    getattr(llm, "begin_pass", lambda: None)()
+    while True:
+        try:
+            fields, evidence, confidence, model_id, flags = extract_with_llm(llm, schema=schema, title=title, text=text)
+            problems = check_evidence_spans(fulltext, fields, evidence)
+            if problems:
+                raise ExtractionOutputError(span_message + "; ".join(problems))
+            return fields, evidence, confidence, model_id, flags
+        except ExtractionOutputError as exc:
+            fall_back = getattr(llm, "fall_back", None)
+            if fall_back is None or not fall_back(type(exc).__name__):
+                raise
 
 
 
@@ -255,26 +279,16 @@ def run_ai_extraction(
         pdf_bytes = store.get(source.fulltext_path)
         fulltext = extract_pdf_text(pdf_bytes, max_pages=max_pages)
         text, flags = _page_text(fulltext, MAX_PROMPT_TEXT_CHARS)
-        fields, evidence, confidence, model_id, prompt_flags = extract_with_llm(
-            llm, schema=schema, title=source.title, text=text
+        fields, evidence, confidence, model_id, prompt_flags = _extraction_pass(
+            llm, schema=schema, title=source.title, text=text, fulltext=fulltext,
+            span_message="The model returned evidence that does not match the stored PDF: ",
         )
-        span_problems = check_evidence_spans(fulltext, fields, evidence)
-        if span_problems:
-            raise AiExtractionError(
-                "The model returned evidence that does not match the stored PDF: "
-                + "; ".join(span_problems)
-            )
         agreement = None
         if selected_for_double_extraction(project.id, version, extraction_id):
-            second_fields, second_evidence, second_confidence, second_model_id, second_flags = extract_with_llm(
-                llm, schema=schema, title=source.title, text=text
+            second_fields, second_evidence, second_confidence, second_model_id, second_flags = _extraction_pass(
+                llm, schema=schema, title=source.title, text=text, fulltext=fulltext,
+                span_message="The second extraction contains evidence that does not match the stored PDF: ",
             )
-            second_problems = check_evidence_spans(fulltext, second_fields, second_evidence)
-            if second_problems:
-                raise AiExtractionError(
-                    "The second extraction contains evidence that does not match the stored PDF: "
-                    + "; ".join(second_problems)
-                )
             agreement = {
                 "fields": compare_extractions(fields, second_fields),
                 "second_fields": second_fields,
@@ -331,3 +345,18 @@ def run_ai_extraction(
     db.commit()
     return AiExtractionResult(str(row.id), row.schema_version, tuple(k for k, v in fields.items() if v is not None),
                               tuple(k for k, v in fields.items() if v is None), flags)
+
+
+def record_failed_attempt(db: Session, project: Project, source: Source, *, task_id, schema_name: str, actor: str, llm, exc: Exception) -> None:
+    """Audit a model call that produced no extraction, with the fallback's part in it (plan rule 22: failures stay on record).
+
+    Called after the rollback for `LLMResponseError` (the model was unavailable or answered nothing usable) and
+    `ExtractionOutputError` (its output was rejected); errors raised before anything was sent are not recorded here.
+    The caller commits.
+    """
+    audit.record(
+        db, actor=AI_EXTRACTOR, action="extraction.ai_failed", project_id=project.id,
+        payload={"task_id": str(task_id), "source_id": str(source.id), "schema_name": schema_name, "requested_by": actor,
+                 "error": type(exc).__name__, "fallback": getattr(llm, "fallback_provenance", None)},
+        model_id=getattr(llm, "model", None), prompt_version=AI_EXTRACTION_PROMPT[0] + "@" + str(AI_EXTRACTION_PROMPT[1]),
+    )

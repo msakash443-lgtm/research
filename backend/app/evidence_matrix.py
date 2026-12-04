@@ -65,9 +65,19 @@ def build(db: Session, project: Project, name: str = "default") -> dict:
         ) if previous is not None else None
         if previous is None or rank > previous_rank:
             tasks_by_source[key] = task
-    task_for = lambda source_id, has_pdf: tasks_by_source.get(
-        (str(source_id), name if has_pdf else None)
-    ) or tasks_by_source.get((str(source_id), None))
+    active = {TaskStatus.queued, TaskStatus.running, TaskStatus.blocked, TaskStatus.paused}
+
+    def task_for(source_id, has_pdf):
+        """The extraction task for this schema; failing that the PDF fetch, but only while it is still working or
+        when there is no stored PDF. A finished or failed fetch says nothing about extraction once a PDF is stored
+        (a manual upload after a failed OA fetch must not show the fetch error as an extraction failure)."""
+        extraction = tasks_by_source.get((str(source_id), name)) if has_pdf else None
+        if extraction is not None:
+            return extraction
+        fetch = tasks_by_source.get((str(source_id), None))
+        if has_pdf and fetch is not None and fetch.status not in active:
+            return None
+        return fetch
     same_schema = Extraction.schema_version.startswith(name + "@", autoescape=True)
     screening_rows = rows_for_stage(db, project, "title_abstract")
     screening_rows.update(rows_for_stage(db, project, "full_text"))

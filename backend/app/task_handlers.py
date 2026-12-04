@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app import audit, own_paper
 from app.agent.executor import execute_research_run
-from app.ai_extraction import AiExtractionError, run_ai_extraction
+from app.ai_extraction import AiExtractionError, ExtractionOutputError, record_failed_attempt, run_ai_extraction
 from app import extraction_suggestions  # noqa: F401  (registers the extraction suggestion handler)
 from app import figure_suggestions  # noqa: F401  (registers the figure suggestion handler)
 from app.llm_usage import ProjectMeter
@@ -43,6 +43,7 @@ from app.snowball import SnowballError, SnowballFailed, run_snowball
 from app.query_alerts import QUERY_ALERT, _aware, latest_search, record_alert_run
 from app.zotero import ZoteroError, build_zotero_client, sync_pull, sync_push
 from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost, register
+from app.task_keys import retry_aware_key
 from app.task_queue import enqueue_task
 from app.similarity_task import run_similarity_check
 from app.section_draft_task import run_section_draft, scrub_draft_payload
@@ -344,7 +345,7 @@ def handle_fulltext_fetch(task: ClaimedTask) -> None:
                 payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": schema_name,
                          "requested_by": str(payload.get("requested_by") or audit.SYSTEM_WORKER)},
                 actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-                idempotency_key=f"ai-extraction:{source.id}:{schema_name}",
+                idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{schema_name}"),
             )
             audit.record(
                 db, actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
@@ -376,15 +377,21 @@ def handle_ai_extraction(task: ClaimedTask) -> None:
             raise PermanentTaskError("The source for this extraction no longer exists in the project.")
         if source.id not in {included.id for included in included_sources(db, project)}:
             raise PermanentTaskError("Only sources included at full text may be extracted.")
+        llm = None
         try:
+            llm = extraction_llm_for_project(settings, project)
             run_ai_extraction(
                 db, project, source, schema_name=schema_name, task_id=task.id,
                 actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER), store=get_object_store(settings),
-                llm=extraction_llm_for_project(settings, project),
-                max_pages=settings.fulltext_max_pages, ensure_owned=task.ensure_owned,
+                llm=llm, max_pages=settings.fulltext_max_pages, ensure_owned=task.ensure_owned,
             )
         except (AIOffError, AiExtractionError, LLMConfigurationError, LLMResponseError, ObjectStorageError) as exc:
             db.rollback()
+            if isinstance(exc, (LLMResponseError, ExtractionOutputError)):
+                task.ensure_owned(db)
+                record_failed_attempt(db, project, source, task_id=task.id, schema_name=schema_name,
+                                      actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER), llm=llm, exc=exc)
+                db.commit()
             raise PermanentTaskError(str(exc)) from exc
     finally:
         db.close()

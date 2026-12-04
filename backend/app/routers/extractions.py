@@ -33,6 +33,7 @@ from app.models import Artifact, Extraction, Gate, GateCode, GateStatus, Project
 from app.object_storage import ObjectStorageError, get_object_store
 from app.screening import included_sources
 from app.task_handlers import AI_EXTRACTION, FULLTEXT_FETCH
+from app.task_keys import retry_aware_key
 from app.task_queue import enqueue_task
 
 router = APIRouter(prefix="/projects/{project_id}/extractions", tags=["extractions"])
@@ -317,12 +318,14 @@ def request_auto_extractions(
     require_ai_on(project)
     try:
         schema = project_schemas.resolve(db, project.id, payload.schema_name)
-        version = schema_version(schema)
     except SchemaError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    # Same rule as the evidence matrix (`evidence_matrix.build`): an extraction made under an older version of this
+    # schema still counts, so the matrix never shows a paper as extracted while this route queues it again.
     extracted_ids = {
         row.source_id for row in db.scalars(select(Extraction).where(
-            Extraction.project_id == project.id, Extraction.schema_version == version,
+            Extraction.project_id == project.id,
+            Extraction.schema_version.startswith(f"{schema.name}@", autoescape=True),
         ))
     }
     actor = audit.user_actor(user)
@@ -354,7 +357,7 @@ def request_auto_extractions(
                 payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": payload.schema_name,
                          "requested_by": actor},
                 actor=actor,
-                idempotency_key=f"ai-extraction:{source.id}:{payload.schema_name}",
+                idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{payload.schema_name}"),
             )
             outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="queued", task_id=task.id))
             continue
@@ -366,7 +369,7 @@ def request_auto_extractions(
             payload={"project_id": str(project.id), "source_id": str(source.id), "requested_by": actor,
                      "auto_extract": True, "schema_name": payload.schema_name},
             actor=actor,
-            idempotency_key=f"fulltext-auto:{source.id}:{payload.schema_name}",
+            idempotency_key=retry_aware_key(db, project.id, f"fulltext-auto:{source.id}:{payload.schema_name}"),
         )
         outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="fetch_queued", task_id=task.id))
     if outcomes:

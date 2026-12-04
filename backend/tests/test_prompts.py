@@ -34,6 +34,7 @@ PUBLISHED_CHECKSUMS = {
     "figure_correction.v1.toml": "2c9986004b4164f7f4afe86cb8f46c265500be5574454010e0be85c668319588",
     "workspace_find_evidence.v1.toml": "ac78ecc5cad03ddd7e291e924c48a5726936f587afae6e7b1395a955634ade12",
     "stage_coach.v1.toml": "808e30e9f399bb6f9abbf0c6755991046d5bc2c71156803c0a0d1f18918bd071",
+    "stage_coach.v2.toml": "ce499c6d7e27282599d2552f126ed1b1153326bab30828ecbd23eb143883720c",
     "research_assistant.v1.toml": "8094d9de2c0af6bfc0e0421ced826a62cfddc535b5e6be4318bf19d7c5d97d16",
     "research_assistant_refine.v1.toml": "e42a127f1da517e0401781a5dc74d28147732a6fbad041ad7be851cfeee6b806",
     "section_draft.v1.toml": "b6f71b13824d34588dafac6f31b0d44617e05935c2a38fd6e2e484b002b418d1",

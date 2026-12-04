@@ -1,0 +1,159 @@
+// Drives the real Evidence step (steps/evidence.js) against a fake DOM and a fake API, so a request that drops or
+// replaces the researcher's selected schema fails here (X.233.2) and a schema picked in one project cannot leak
+// into another (X.233.1).
+import test from "node:test";
+import assert from "node:assert/strict";
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag;
+    this.children = [];
+    this.dataset = {};
+    this.className = "";
+    this.textContent = "";
+    this.listeners = {};
+    this.classList = { add() {}, remove() {} };
+  }
+  get isConnected() { return true; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  addEventListener(type, handler) { this.listeners[type] = handler; }
+  setAttribute(name, value) { this[name] = value; }
+  querySelector() { return null; }
+  scrollIntoView() {}
+}
+
+globalThis.document = {
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => Object.assign(new FakeNode("#text"), { textContent: text }),
+  querySelector: () => new FakeNode("toast"),
+};
+globalThis.window = { setTimeout: () => 0 };
+
+const { default: evidence } = await import("../steps/evidence.js");
+
+const walk = (node) => [node, ...node.children.filter((child) => child instanceof FakeNode).flatMap(walk)];
+const textOf = (node) => walk(node).map((item) => item.textContent).join(" ");
+const button = (root, text) => walk(root).find((node) => node.tagName === "button" && node.textContent === text);
+
+const SCHEMAS = {
+  built_in: [{ ref: "default", label: "Default", schema_version: "default@1" }],
+  project: [{ ref: "project:brief", label: "Brief", schema_version: "project:brief@1" }],
+};
+const PAPER = {
+  source_id: "source-1", title: "A paper", extraction_id: null, verified_by_human: false, task_status: null,
+  coverage: { level: "full_text" }, cells: { research_question: { status: "not_extracted", value: null } },
+};
+
+// A fake API for one project. `schemas` is what that project offers; `papers` the matrix rows.
+function installApi({ schemas = SCHEMAS, papers = [PAPER], fields = [{ key: "research_question", description: "d" }] } = {}) {
+  const calls = [];
+  globalThis.fetch = async (path, options = {}) => {
+    calls.push({ path, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null });
+    const reply = (body, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+    if (path.endsWith("/extraction-schemas")) return reply(schemas);
+    if (path.includes("/evidence-matrix/contradictions")) return reply({ groups: [], conflicts: [], agreements: [] });
+    if (path.includes("/evidence-matrix")) return reply({ fields, papers });
+    if (path.endsWith("/extractions/verification-queue")) return reply([]);
+    if (path.endsWith("/extractions/ai")) return reply({ task_id: "t1", source_id: "source-1", status: "queued" }, 202);
+    if (path.endsWith("/extractions/ai/auto")) return reply({ outcomes: [] }, 202);
+    if (path.includes("/source-text/")) return reply({ title: "A paper", page: [1], section: "Abstract", sha256: "a".repeat(64), text: "We ask why", highlight_start: 0, highlight_end: 2 });
+    throw new Error(`unexpected request ${path}`);
+  };
+  return calls;
+}
+
+const ctxFor = (id) => ({ project: { id }, canWrite: true, summary: { stage: { suggestions: [] } }, navigate() {}, refresh() {} });
+const matrixCalls = (calls) => calls.filter((call) => call.method === "GET" && /\/evidence-matrix\?/.test(call.path));
+
+test("Start AI extraction and the bulk request both send the selected non-default schema", async () => {
+  const calls = installApi();
+  const root = new FakeNode("div");
+  root.dataset.schemaName = "project:brief";
+  root.dataset.schemaProject = "p1";
+  await evidence.render(root, ctxFor("p1"));
+  assert.match(matrixCalls(calls)[0].path, /schema_name=project%3Abrief/);
+
+  await button(root, "Start AI extraction").listeners.click();
+  const single = calls.find((call) => call.method === "POST" && call.path.endsWith("/extractions/ai"));
+  assert.equal(single.body.schema_name, "project:brief");
+  assert.equal(single.body.source_id, "source-1");
+
+  await button(root, "Fetch OA PDFs and extract included papers").listeners.click();
+  const bulk = calls.find((call) => call.method === "POST" && call.path.endsWith("/extractions/ai/auto"));
+  assert.equal(bulk.body.schema_name, "project:brief");
+});
+
+test("a schema picked in another project is not applied here, even when this project offers one with the same name", async () => {
+  const calls = installApi();
+  const root = new FakeNode("div");
+  root.dataset.schemaName = "project:brief"; // picked earlier in project p1
+  root.dataset.schemaProject = "p1";
+  await evidence.render(root, ctxFor("p2"));
+  assert.match(matrixCalls(calls)[0].path, /schema_name=default$/);
+  assert.equal(calls.some((call) => call.path.includes("project%3Abrief")), false);
+});
+
+test("a remembered schema the project no longer offers falls back to the default", async () => {
+  const calls = installApi({ schemas: { built_in: SCHEMAS.built_in, project: [] } });
+  const root = new FakeNode("div");
+  root.dataset.schemaName = "project:brief";
+  root.dataset.schemaProject = "p1";
+  await evidence.render(root, ctxFor("p1"));
+  assert.match(matrixCalls(calls)[0].path, /schema_name=default$/);
+});
+
+test("with no final-included papers the step explains the path to extraction and offers no per-paper actions", async () => {
+  installApi({ papers: [] });
+  const root = new FakeNode("div");
+  await evidence.render(root, ctxFor("p1"));
+  const text = textOf(root);
+  assert.match(text, /No papers are ready for this schema/);
+  assert.match(text, /store its PDF, run extraction/);
+  assert.equal(button(root, "Start AI extraction"), undefined);
+});
+
+const FIELDS = [{ key: "research_question", description: "d", critical: true }, { key: "sample_size", description: "n" }];
+const cellFor = (key) => ({ status: "checked", value: key, source_text_url: `/api/source-text/${key}` });
+const CELL_PAPER = { ...PAPER, extraction_id: "e1", verified_by_human: true, cells: { research_question: cellFor("rq"), sample_size: cellFor("n") } };
+
+test("with papers as columns each row is headed by the readable field name, as the column headers are", async () => {
+  installApi({ fields: FIELDS, papers: [CELL_PAPER] });
+  const root = new FakeNode("div");
+  root.dataset.orientation = "fields";
+  await evidence.render(root, ctxFor("p1"));
+  const text = textOf(root);
+  assert.match(text, /Research Question \*/);
+  assert.match(text, /Sample Size/);
+  assert.doesNotMatch(text, /research_question|sample_size/);
+});
+
+test("clicking a cell marks it, moves focus to the source panel and names the field; another cell takes over the mark", async () => {
+  installApi({ fields: FIELDS, papers: [CELL_PAPER] });
+  const root = new FakeNode("div");
+  await evidence.render(root, ctxFor("p1"));
+  const panel = walk(root).find((node) => node.tagName === "aside" && /evidence-source/.test(node.className));
+  const seen = [];
+  panel.scrollIntoView = () => seen.push("scroll");
+  panel.focus = () => seen.push("focus");
+  const [first, second] = walk(root).filter((node) => node.tagName === "button" && /evidence-cell/.test(node.className));
+  await first.listeners.click();
+  assert.deepEqual(seen, ["scroll", "focus"]);
+  assert.match(textOf(panel), /Field: Research Question/);
+  assert.match(textOf(panel), /Page 1 · Abstract/);
+  assert.match(first.className, /evidence-cell-selected/);
+  assert.equal(first["aria-pressed"], "true");
+  await second.listeners.click();
+  assert.doesNotMatch(first.className, /evidence-cell-selected/);
+  assert.equal(first["aria-pressed"], "false");
+  assert.match(second.className, /evidence-cell-selected/);
+});
+
+test("a queued or running extraction gets the informational chip, a failed one the error chip", async () => {
+  for (const [task_status, chip] of [["running", "status-chip-info"], ["queued", "status-chip-info"], ["failed", "status-chip-error"]]) {
+    installApi({ papers: [{ ...PAPER, task_status }] });
+    const root = new FakeNode("div");
+    await evidence.render(root, ctxFor("p1"));
+    assert.ok(walk(root).some((node) => node.tagName === "p" && node.className === `status-chip ${chip}`), `${task_status} chip`);
+  }
+});

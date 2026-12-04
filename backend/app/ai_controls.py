@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import HTTPException, status
 
-from app.agent.llm import OpenAICompatibleLLM
+from app.agent.llm import LLMResponseError, OpenAICompatibleLLM
 from app.config import Settings
 from app.llm_usage import ProjectMeter
 from app.models import AiInvolvement, AiModelRoute, Project
@@ -27,37 +27,58 @@ class AIOffError(RuntimeError):
 
 
 class ExtractionLLM:
-    """Use the dedicated extraction model; retry the whole model attempt on a validated fallback only."""
+    """The dedicated extraction model with one validated fallback, decided per extraction pass.
+
+    A pass is one whole extraction attempt (`begin_pass`; double extraction runs two). It starts on the primary
+    model and moves to the fallback only when the primary is unavailable or its answer is empty or invalid:
+    either the call fails (`complete_json`) or the caller rejects the answer (`fall_back`). The fallback then runs
+    the whole pass again, never part of it. Each pass records which model answered, so a double extraction says
+    which of its two passes used the fallback.
+
+    A quota refusal (`LLMQuotaError`) counts as the primary being unavailable and does fall back.
+    """
 
     def __init__(self, primary: OpenAICompatibleLLM, fallback: OpenAICompatibleLLM | None = None):
         self.primary = primary
         self.fallback = fallback
-        self.fallback_used = False
-        self.fallback_error: str | None = None
+        self.passes: list[dict[str, object]] = []
         self._active = primary
 
+    def begin_pass(self) -> None:
+        self._active = self.primary
+        self.passes.append({"pass": len(self.passes) + 1, "fallback": False, "reason": None})
+
     @property
-    def _model(self) -> str:
+    def model(self) -> str:
+        """The model that supplied the latest reply."""
         return self._active.model
 
+    def fall_back(self, reason: str) -> bool:
+        """Move the current pass to the fallback model. False when there is none or the pass is already on it."""
+        if self.fallback is None or self._active is self.fallback:
+            return False
+        self._active = self.fallback
+        self.passes[-1].update(fallback=True, reason=reason)
+        return True
+
     @property
-    def fallback_provenance(self) -> dict[str, str] | None:
-        if not self.fallback_used or self.fallback is None:
+    def fallback_provenance(self) -> dict[str, object] | None:
+        """None when every pass stayed on the primary; otherwise the models and what happened in each pass."""
+        if self.fallback is None or not any(entry["fallback"] for entry in self.passes):
             return None
-        return {"primary_model_id": self.primary.model, "fallback_model_id": self.fallback.model,
-                "reason": self.fallback_error or "primary_failed"}
+        return {
+            "primary_model_id": self.primary.model, "fallback_model_id": self.fallback.model,
+            "passes": [{**entry, "model_id": (self.fallback if entry["fallback"] else self.primary).model} for entry in self.passes],
+        }
 
     def complete_json(self, *args, **kwargs):
+        if not self.passes:
+            self.begin_pass()
         try:
-            self._active = self.primary
-            return self.primary.complete_json(*args, **kwargs)
-        except Exception as exc:
-            from app.agent.llm import LLMSchemaError, LLMResponseError
-            if self.fallback is None or not isinstance(exc, (LLMResponseError, LLMSchemaError)):
+            return self._active.complete_json(*args, **kwargs)
+        except LLMResponseError as exc:
+            if not self.fall_back(type(exc).__name__):
                 raise
-            self.fallback_used = True
-            self.fallback_error = type(exc).__name__
-            self._active = self.fallback
             return self.fallback.complete_json(*args, **kwargs)
 
 

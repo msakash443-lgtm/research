@@ -1,7 +1,7 @@
 import { el, label } from "../dom.js";
 import { request } from "../api.js";
 import { STAGES, STEPS, GATE_NAMES, stepStatus, loadGuide, stageLabel } from "../workflow.js";
-import { errorCard } from "./common.js";
+import { aiCoachControl, errorCard } from "./common.js";
 import { renderFrame, LEVEL_LABEL } from "./frame.js";
 
 const CHECKLIST_IDS = ["scope", "criteria", "search", "results", "sources", "ask"];
@@ -105,6 +105,11 @@ async function render(root, ctx) {
   sections.push(el("p", { className: "muted", text: progressLine(ctx) }));
   sections.push(await whereYouAre(ctx));
   sections.push(suggestedSteps(ctx));
+  const coach = el("div", { className: "panel" });
+  coach.append(el("h2", { text: "How to proceed" }),
+    el("p", { className: "muted", text: "Optional. The AI explains this stage's conditions, gates and failed tasks in plain words; only an authorized person can approve gates or verify evidence." }),
+    aiCoachControl(ctx));
+  sections.push(coach);
 
   const options = ctx.summary.stage?.next || [];
 
