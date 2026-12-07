@@ -5,8 +5,8 @@ services:
   web:
     environment:
       LOCAL_LLM_API_BASE_URL: http://host.docker.internal:9931/v1
-      LOCAL_LLM_MODEL: unsloth/Qwen3.5-2B-GGUF:Q4_K_XL
-      EXTRACTION_LOCAL_LLM_MODEL: Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M
+      LOCAL_LLM_MODEL: Qwen3.5-2B-UD-Q4_K_XL
+      EXTRACTION_LOCAL_LLM_MODEL: Qwen3.5-2B-UD-Q4_K_XL
       LOCAL_LLM_TIMEOUT_SECONDS: "600"
       TASK_LEASE_SECONDS: "1800"
       LOCAL_LLM_ALLOW_HTTP: "true"
@@ -14,8 +14,8 @@ services:
   worker:
     environment:
       LOCAL_LLM_API_BASE_URL: http://host.docker.internal:9931/v1
-      LOCAL_LLM_MODEL: unsloth/Qwen3.5-2B-GGUF:Q4_K_XL
-      EXTRACTION_LOCAL_LLM_MODEL: Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M
+      LOCAL_LLM_MODEL: Qwen3.5-2B-UD-Q4_K_XL
+      EXTRACTION_LOCAL_LLM_MODEL: Qwen3.5-2B-UD-Q4_K_XL
       LOCAL_LLM_TIMEOUT_SECONDS: "600"
       TASK_LEASE_SECONDS: "1800"
       LOCAL_LLM_ALLOW_HTTP: "true"
