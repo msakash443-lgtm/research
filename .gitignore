@@ -40,3 +40,6 @@ local-e2e-cookies.txt
 /*.tmp
 local-cookies.txt
 test_localsystem.txt
+
+# Local session cookie jar (secret)
+extraction.cookies

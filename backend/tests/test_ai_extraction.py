@@ -2,6 +2,7 @@ import json
 import uuid
 
 import pytest
+import httpx
 import jsonschema
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -553,3 +554,162 @@ def test_auto_extraction_keeps_the_selected_non_default_schema_on_both_queued_pa
         for source_id in (stored, unstored):
             task = db.get(Task, uuid.UUID(by_source[source_id]["task_id"]))
             assert task.payload["schema_name"] == "project:brief"
+
+
+def test_auto_extraction_can_be_asked_again_after_its_task_failed_and_keeps_the_failed_record():
+    from app.models import TaskStatus
+    from tests.api_helpers import create_included_source, create_project, sign_in
+
+    client = sign_in(f"auto-retry-{uuid.uuid4().hex}@example.com")
+    project_id = create_project(client)
+    stored = create_included_source(client, project_id, doi="10.5555/auto-retry-stored")
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(stored)).fulltext_path = fulltext_key(uuid.UUID(project_id), uuid.UUID(stored), "pdf")
+        db.commit()
+    url = f"/api/projects/{project_id}/extractions/ai/auto"
+
+    first = client.post(url, json={"schema_name": "default"}).json()["outcomes"][0]
+    assert first["status"] == "queued"
+    again = client.post(url, json={"schema_name": "default"}).json()["outcomes"][0]
+    assert again["status"] == "already_queued" and again["task_id"] == first["task_id"]
+
+    with SessionLocal() as db:
+        failed = db.get(Task, uuid.UUID(first["task_id"]))
+        failed.status = TaskStatus.failed
+        failed.error = "model unavailable"
+        db.commit()
+
+    retried = client.post(url, json={"schema_name": "default"}).json()["outcomes"][0]
+    assert retried["status"] == "queued" and retried["task_id"] != first["task_id"]
+    with SessionLocal() as db:
+        assert db.get(Task, uuid.UUID(first["task_id"])).status == TaskStatus.failed
+        assert db.get(Task, uuid.UUID(retried["task_id"])).status == TaskStatus.queued
+
+
+def test_auto_extraction_treats_an_extraction_under_an_older_schema_version_as_already_extracted():
+    from tests.api_helpers import create_included_source, create_project, sign_in
+
+    client = sign_in(f"auto-oldver-{uuid.uuid4().hex}@example.com")
+    project_id = create_project(client)
+    source = create_included_source(client, project_id, doi="10.5555/auto-oldver")
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(source)).fulltext_path = fulltext_key(uuid.UUID(project_id), uuid.UUID(source), "pdf")
+        db.add(Extraction(project_id=uuid.UUID(project_id), source_id=uuid.UUID(source), schema_version="default@0",
+                          fields_json={}, evidence_spans={}, extracted_by="human", extractor="tester"))
+        db.commit()
+
+    outcome = client.post(f"/api/projects/{project_id}/extractions/ai/auto", json={"schema_name": "default"}).json()["outcomes"][0]
+
+    assert outcome["status"] == "completed" and outcome["task_id"] is None
+    with SessionLocal() as db:
+        assert db.scalars(select(Task).where(Task.project_id == uuid.UUID(project_id), Task.type == "ai_extraction")).first() is None
+
+
+GOOD = {"quote": "We study burnout among nurses.", "page": 1, "section": "Abstract"}
+
+
+def _fallback_run(fake_llm, monkeypatch, handler, *, double=False):
+    """A local-route project with a primary and a fallback extraction model; returns (project_id, task_id) after one worker run."""
+    from pydantic import SecretStr
+
+    from app import ai_extraction, task_handlers
+
+    settings = get_settings()
+    for name, value in (("local_llm_api_base_url", "http://llm.test/v1"), ("local_llm_model", "local-model"),
+                        ("local_llm_api_key", SecretStr("k")), ("extraction_local_llm_model", "primary-x"),
+                        ("extraction_local_llm_fallback_model", "fallback-x")):
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(ai_extraction, "selected_for_double_extraction", lambda *args: double)
+    fake_llm.handler = lambda request: handler(json.loads(request.content)["model"], request)
+    client = TestClient(app)
+    user_id = client.post("/api/auth/development/login", json={"email": f"fb-{uuid.uuid4().hex}@example.com", "display_name": "R"}).json()["id"]
+    project_id = client.post("/api/projects", json={"title": "Fallback"}).json()["id"]
+    source_id = client.post(f"/api/projects/{project_id}/sources", json={"title": "A paper"}).json()["id"]
+    for stage in ("title_abstract", "full_text"):
+        assert client.post(f"/api/projects/{project_id}/screening/decisions", json={"source_id": source_id, "stage": stage, "decision": "include"}).status_code == 201
+    pdf = make_pdf([["Abstract", "We study burnout among nurses."]])
+    monkeypatch.setattr(task_handlers, "get_object_store", lambda settings: type("S", (), {"get": lambda self, key: pdf})())
+    with SessionLocal() as db:
+        db.get(Project, uuid.UUID(project_id)).ai_model_route = AiModelRoute.local
+        db.get(Source, uuid.UUID(source_id)).fulltext_path = fulltext_key(uuid.UUID(project_id), uuid.UUID(source_id), "pdf")
+        db.add(ProjectExtractionSchema(
+            project_id=uuid.UUID(project_id), name="brief", version=1, label="Brief", description="",
+            fields=[{"key": "research_question", "type": "string", "description": "The stated question.", "critical": False}],
+            based_on="default@1", created_by=uuid.UUID(user_id),
+        ))
+        db.commit()
+    queued = client.post(f"/api/projects/{project_id}/extractions/ai", json={"source_id": source_id, "schema_name": "project:brief"})
+    assert queued.status_code == 202, queued.text
+    task_id = uuid.UUID(queued.json()["task_id"])
+    run_one_task(task_id=task_id)
+    return project_id, task_id
+
+
+def _events(project_id: str, action: str):
+    with SessionLocal() as db:
+        return list(db.scalars(select(AuditEvent).where(AuditEvent.project_id == uuid.UUID(project_id), AuditEvent.action == action)))
+
+
+def test_a_rejected_primary_output_reruns_the_whole_pass_on_the_fallback_and_records_both(fake_llm, monkeypatch):
+    def handler(model, request):
+        if model == "primary-x":
+            return _reply("Invented", {"quote": "Not in the PDF", "page": 1, "section": "Abstract"})
+        return _reply("We study burnout among nurses.", GOOD)
+
+    project_id, task_id = _fallback_run(fake_llm, monkeypatch, handler)
+
+    with SessionLocal() as db:
+        assert db.get(Task, task_id).status == TaskStatus.completed
+        extraction = db.scalar(select(Extraction).where(Extraction.task_id == task_id))
+        assert extraction.model_id == "fallback-x" and extraction.verified_by_human is False
+    [event] = _events(project_id, "extraction.ai_created")
+    assert event.model_id == "fallback-x"
+    fallback = event.payload_json["fallback"]
+    assert fallback["primary_model_id"] == "primary-x" and fallback["fallback_model_id"] == "fallback-x"
+    assert fallback["passes"] == [{"pass": 1, "fallback": True, "reason": "ExtractionOutputError", "model_id": "fallback-x"}]
+    assert [json.loads(r.content)["model"] for r in fake_llm.requests] == ["primary-x", "fallback-x"]
+
+
+def test_when_the_fallback_is_rejected_too_the_task_fails_and_the_attempt_stays_on_record(fake_llm, monkeypatch):
+    bad = lambda model, request: _reply("Invented", {"quote": f"Not in the PDF ({model})", "page": 1, "section": "Abstract"})
+
+    project_id, task_id = _fallback_run(fake_llm, monkeypatch, bad)
+
+    with SessionLocal() as db:
+        assert db.get(Task, task_id).status == TaskStatus.failed
+        assert db.scalar(select(Extraction).where(Extraction.task_id == task_id)) is None
+    assert _events(project_id, "extraction.ai_created") == []
+    [event] = _events(project_id, "extraction.ai_failed")
+    assert event.payload_json["error"] == "ExtractionOutputError"
+    assert event.payload_json["fallback"]["passes"][0]["fallback"] is True
+    assert event.model_id == "fallback-x" and event.prompt_version == "evidence_extraction@1"
+    assert [json.loads(r.content)["model"] for r in fake_llm.requests] == ["primary-x", "fallback-x"]  # one fallback attempt, not a loop
+
+
+def test_a_double_extraction_says_which_of_its_two_passes_used_the_fallback(fake_llm, monkeypatch):
+    calls = {"primary": 0}
+
+    def handler(model, request):
+        if model == "primary-x":
+            calls["primary"] += 1
+            if calls["primary"] >= 2:  # from the second pass on the primary does not answer (the adapter retries too)
+                return httpx.Response(500, json={"error": "down"})
+        return _reply("We study burnout among nurses.", GOOD)
+
+    project_id, task_id = _fallback_run(fake_llm, monkeypatch, handler, double=True)
+
+    with SessionLocal() as db:
+        extraction = db.scalar(select(Extraction).where(Extraction.task_id == task_id))
+        assert extraction.model_id == "primary-x" and extraction.agreement_json["second_model_id"] == "fallback-x"
+    [event] = _events(project_id, "extraction.ai_created")
+    assert [(p["pass"], p["fallback"]) for p in event.payload_json["fallback"]["passes"]] == [(1, False), (2, True)]
+
+
+def test_a_model_call_that_fails_on_both_models_is_audited(fake_llm, monkeypatch):
+    project_id, task_id = _fallback_run(fake_llm, monkeypatch, lambda model, request: httpx.Response(500, json={"error": "down"}))
+
+    with SessionLocal() as db:
+        assert db.get(Task, task_id).status == TaskStatus.failed
+    [event] = _events(project_id, "extraction.ai_failed")
+    assert event.payload_json["error"] == "LLMResponseError"
+    assert event.payload_json["fallback"]["passes"][0]["fallback"] is True  # the fallback was tried, and failed too

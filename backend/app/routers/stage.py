@@ -34,7 +34,7 @@ from app.schemas import (
 from app import audit
 from app.ai_controls import AIOffError, llm_for_project, require_ai_on
 from app.agent.llm import LLMConfigurationError, LLMResponseError
-from app.stage_coach import StageCoachError, coach
+from app.stage_coach import PROMPT as COACH_PROMPT, StageCoachError, coach, context_digest, project_state
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["stage"])
 
@@ -201,17 +201,30 @@ def stage_coach(
         "next": [{"stage": option.stage.value, "gate": option.gate.value if option.gate else None, "ready": option.ready}
                  for option, _ in evaluated],
         "conditions": [_condition_payload(condition) for _, conditions in evaluated for condition in conditions],
+        **project_state(db, project.id),
     }
+    condition_ids = [item["id"] for item in context["conditions"]]
+    llm = None
     try:
-        result = coach(llm_for_project(get_settings(), project, purpose="stage_coach"), context)
+        llm = llm_for_project(get_settings(), project, purpose="stage_coach")
+        result = coach(llm, context)
     except (AIOffError, LLMConfigurationError) as exc:
+        # Nothing was sent to a model, so there is nothing to audit.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (LLMResponseError, StageCoachError) as exc:
+        # The model was called: keep the failed attempt on record (plan rule 22), then refuse.
+        audit.record(
+            db, actor=audit.user_actor(user), action="stage.coach_failed", project_id=project.id,
+            payload={"stage": project.stage.value, "error": type(exc).__name__, "condition_ids": condition_ids,
+                     "input_sha256": context_digest(context)},
+            model_id=llm.model if llm is not None else None, prompt_version=f"{COACH_PROMPT[0]}@{COACH_PROMPT[1]}",
+        )
+        db.commit()
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     audit.record(
         db, actor=audit.user_actor(user), action="stage.coach_generated", project_id=project.id,
-        payload={"stage": project.stage.value, "condition_count": len(context["conditions"]),
-                 "action_count": len(result.actions)},
+        payload={"stage": project.stage.value, "condition_count": len(condition_ids), "action_count": len(result.actions),
+                 "condition_ids": condition_ids, "input_sha256": result.input_sha256},
         model_id=result.model_id, prompt_version=result.prompt_version,
     )
     db.commit()

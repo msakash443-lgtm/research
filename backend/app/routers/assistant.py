@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit, exit_conditions as ec, stage_machine
-from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access, project_role
+from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access, project_role, refuse_if_archived
 from app.database import get_db
 from app.config import get_settings
 from app.gates import GATE_APPROVER_ROLES, GATE_STAGES
@@ -130,17 +130,24 @@ def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, pr
     conversation = _guard_conversation(db, project, conversation_id)
     question = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="user", content=payload.content, status="completed")
     db.add(question)
-    db.flush()
+    # Commit the question on its own: it is kept whatever happens next (a retry refers to it by id), and the answer
+    # gets a later transaction timestamp, so the turn's order is the same whenever it is read back.
+    db.commit()
     context = _context(db, project, user)
     nonce = secrets.token_hex(8)
     selected_notes = _selected_note_context(db, project, user, payload.note_ids, nonce)
     context["context_ids"].extend(note["id"] for note in selected_notes)
-    history = db.scalars(select(AssistantMessage).where(
+    # Earlier turns only: answered question/answer pairs. Never the question just saved (it is sent as the question),
+    # never a failed attempt's error text, nor the question it failed to answer, nor capture sources. Each message is
+    # cleaned and the block is fenced as untrusted data.
+    recent = db.scalars(select(AssistantMessage).where(
         AssistantMessage.conversation_id == conversation.id, AssistantMessage.status != "capture_source",
-    ).order_by(AssistantMessage.created_at.desc()).limit(12)).all()
+    ).order_by(AssistantMessage.created_at.desc()).limit(HISTORY_WINDOW)).all()
+    history = _answered_turns(list(reversed(recent)))
     prompt = load_prompt(*PROMPT)
     note_context = "\n".join(f"Note {note['id']}: {note['body']}" for note in selected_notes)
-    user_text = prompt.render_user(context=_safe_context(context), question=payload.content, history="\n".join(f"{m.role}: {m.content}" for m in reversed(history)) + ("\nSelected notes:\n" + note_context if note_context else ""))
+    user_text = prompt.render_user(context=_safe_context(context), question=payload.content, history=_history_block(history, nonce) + ("\nSelected notes:\n" + note_context if note_context else ""))
+    llm = None
     try:
         llm = llm_for_project(get_settings(), project, purpose="research_assistant")
         result = llm.complete_json(prompt.system, user_text, ANSWER_SCHEMA, max_tokens=2200)
@@ -149,8 +156,12 @@ def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, pr
             raise LLMResponseError(f"The assistant's answer was rejected because it repeated {leaked}.")
         answer = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="assistant", content=result["answer"], status="completed", model_id=llm.model, prompt_version=prompt.ref, context_ids=context["context_ids"])
     except (AIOffError, LLMConfigurationError, LLMResponseError) as exc:
-        answer = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="assistant", content=str(exc), status="failed", context_ids=context["context_ids"])
+        # A response error means the model was called: keep its model and prompt with the failed message and the audit
+        # event. Off and configuration errors sent nothing, so they name neither.
+        called = isinstance(exc, LLMResponseError) and llm is not None
+        answer = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="assistant", content=str(exc), status="failed", model_id=llm.model if called else None, prompt_version=prompt.ref if called else None, context_ids=context["context_ids"])
         db.add(answer)
+        audit.record(db, actor=audit.user_actor(user), action="assistant.message_failed", project_id=project.id, payload={"status": "failed", "conversation_id": str(conversation.id), "error": type(exc).__name__}, model_id=answer.model_id, prompt_version=answer.prompt_version)
         db.commit()
         raise HTTPException(status_code=503, detail={"message": str(exc), "retryable": True, "question_id": str(question.id)}) from exc
     db.add(answer)
@@ -158,6 +169,31 @@ def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, pr
     db.commit()
     db.refresh(answer)
     return answer
+
+
+HISTORY_WINDOW = 40
+MAX_HISTORY_CHARS = 1500
+MAX_HISTORY_MESSAGES = 12
+
+
+def _answered_turns(messages: list[AssistantMessage]) -> list[AssistantMessage]:
+    """Oldest first in, newest first out: completed assistant messages and the user message each one answered."""
+    kept = []
+    for index, message in enumerate(messages):
+        if message.role == "assistant":
+            if message.status == "completed":
+                kept.append(message)
+        elif index + 1 < len(messages) and messages[index + 1].role == "assistant" and messages[index + 1].status == "completed":
+            kept.append(message)
+    return list(reversed(kept[-MAX_HISTORY_MESSAGES:]))
+
+
+def _history_block(messages: list[AssistantMessage], nonce: str) -> str:
+    """Earlier turns, oldest first, cleaned and fenced with the request's nonce (their text is untrusted data)."""
+    if not messages:
+        return "(no earlier messages)"
+    lines = [f"{m.role}: {clean_untrusted(m.content, MAX_HISTORY_CHARS).text}" for m in reversed(messages)]
+    return f"<<<history {nonce}>>>\n" + "\n".join(lines) + f"\n<<<end history {nonce}>>>"
 
 
 def _capture_message(db: Session, project: Project, payload: AssistantCaptureCreate) -> AssistantMessage:
@@ -212,6 +248,7 @@ def capture_idea(payload: AssistantCaptureCreate, project: Project = Depends(pro
         captured_stage=payload.stage, text_origin=payload.text_origin,
     )
     db.add(item)
+    db.flush()  # the id is generated on flush; the audit payload must carry it
     audit.record(db, actor=audit.user_actor(user), action="assistant.idea_saved", project_id=project.id, payload={"item_id": str(item.id), "message_id": str(message.id)})
     db.commit()
     db.refresh(item)
@@ -221,7 +258,9 @@ def capture_idea(payload: AssistantCaptureCreate, project: Project = Depends(pro
 @router.post("/capture/note", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
 def capture_note(payload: AssistantCaptureCreate, project: Project = Depends(project_access(WRITE_ROLES)), user: User = Depends(current_user), db: Session = Depends(get_db)):
     if payload.message_id is None:
-        message = AssistantMessage(conversation_id=payload.conversation_id, actor_id=user.id, role="user", content=payload.content, status="capture_source")
+        # Same project-scoping as every other capture path: the conversation must belong to this project.
+        conversation = _guard_conversation(db, project, payload.conversation_id)
+        message = AssistantMessage(conversation_id=conversation.id, actor_id=user.id, role="user", content=payload.content, status="capture_source")
         db.add(message)
         db.flush()
     else:
@@ -229,8 +268,10 @@ def capture_note(payload: AssistantCaptureCreate, project: Project = Depends(pro
     target_project = project
     if payload.destination_project_id is not None and payload.destination_project_id != project.id:
         target_project = db.get(Project, payload.destination_project_id)
-        if target_project is None or project_role(db, target_project, user) is None:
+        # Filing a note needs a write role in the destination, as `notes.file_note` requires; otherwise it looks absent.
+        if target_project is None or project_role(db, target_project, user) not in WRITE_ROLES:
             raise HTTPException(status_code=404, detail="Destination project not found")
+        refuse_if_archived(target_project)
     note = Note(
         owner_id=user.id, project_id=target_project.id, client_id=f"assistant-{uuid.uuid4()}",
         kind=NoteKind.typed, title=payload.title, body=payload.content, ai_locked=False, revision=1,

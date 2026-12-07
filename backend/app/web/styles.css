@@ -165,6 +165,7 @@ mark { background:var(--color-warning-bg); color:var(--color-text); }
 .status-chip { display:inline-block; padding:2px 8px; border-radius:var(--radius-pill); background:var(--color-surface-alt); color:var(--color-text-muted); font-size:var(--font-size-xs); font-weight:700; }
 .status-chip-warning { color:var(--color-warning-fg); }
 .status-chip-success { color:var(--color-success-fg); }
+.status-chip-info { color:var(--color-info-fg); background:var(--color-info-bg); }
 .status-chip-error { color:var(--color-danger-fg); background:var(--color-danger-bg); }
 .provenance-badge { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:3px 12px; margin:10px 0 0; padding:9px 11px; border:1px solid var(--color-border); border-radius:var(--radius-sm); background:var(--color-surface-alt); font-size:var(--font-size-sm); }
 .provenance-badge dt { color:var(--color-text-muted); font-weight:650; }
@@ -330,6 +331,8 @@ mark { background:var(--color-warning-bg); color:var(--color-text); }
 .evidence-table th,.evidence-table td { min-width:150px; vertical-align:top; }
 .evidence-cell { width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; }
 .evidence-cell small { display:block; margin-top:4px; }
+.evidence-cell-selected { outline:2px solid var(--color-accent); outline-offset:1px; }
+.evidence-source:focus { outline:2px solid var(--color-accent); }
 .evidence-passage { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; }
 .verification-pdf { width:100%; min-height:650px; border:1px solid var(--color-border); }
 .verification-field { padding:12px 0; border-top:1px solid var(--color-border); }

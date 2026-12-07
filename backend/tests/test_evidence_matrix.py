@@ -191,3 +191,80 @@ def test_a_verified_older_schema_finding_is_counted_unstructured_by_the_contradi
     body = client.get(f"/api/projects/{project}/evidence-matrix/contradictions").json()
     assert body["unstructured_findings"] == 1
     assert body["conflicts"] == body["inconsistent"] == body["agreements"] == []
+
+
+def _store_pdf(source: str) -> None:
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(source)).fulltext_path = f"stored/{source}.pdf"
+        db.commit()
+
+
+def _task(project: str, source: str, task_type: str, status: TaskStatus, schema: str | None = None, error: str | None = None) -> None:
+    payload = {"source_id": source, **({"schema_name": schema} if schema else {})}
+    with SessionLocal() as db:
+        db.add(Task(project_id=uuid.UUID(project), type=task_type, payload=payload, status=status, error=error))
+        db.commit()
+
+
+def _paper(client, project: str, schema: str = "default") -> dict:
+    return client.get(f"/api/projects/{project}/evidence-matrix?schema_name={schema}").json()["papers"][0]
+
+
+def test_a_failed_fetch_is_not_shown_as_an_extraction_failure_once_a_pdf_is_stored():
+    client, project, source = _world()
+    _task(project, source, "fulltext_fetch", TaskStatus.failed, error="OA provider returned nothing")
+    _store_pdf(source)  # uploaded manually after the failed fetch
+    paper = _paper(client, project)
+    assert paper["task_status"] is None and paper["task_error"] is None
+
+
+def test_an_active_fetch_is_still_reported_when_a_pdf_is_stored():
+    client, project, source = _world()
+    _store_pdf(source)
+    _task(project, source, "fulltext_fetch", TaskStatus.running)
+    assert _paper(client, project)["task_status"] == "running"
+
+
+def test_the_matrix_shows_only_the_selected_schemas_extraction_task():
+    client, project, source = _world()
+    _store_pdf(source)
+    _task(project, source, "ai_extraction", TaskStatus.failed, schema="other", error="other schema failed")
+    _task(project, source, "ai_extraction", TaskStatus.running, schema="default")
+    assert _paper(client, project)["task_status"] == "running"
+    assert _paper(client, project)["task_error"] is None
+
+
+def test_a_running_extraction_task_outranks_an_older_failed_one():
+    client, project, source = _world()
+    _store_pdf(source)
+    _task(project, source, "ai_extraction", TaskStatus.failed, schema="default", error="first try failed")
+    assert _paper(client, project)["task_status"] == "failed"
+    _task(project, source, "ai_extraction", TaskStatus.queued, schema="default")
+    assert _paper(client, project)["task_status"] == "queued"
+
+
+def test_csv_export_carries_each_cells_value_status_quote_page_and_section_and_the_review_state():
+    client, project, source = _world()
+    with SessionLocal() as db:
+        db.add(Extraction(project_id=uuid.UUID(project), source_id=uuid.UUID(source), schema_version="default@2",
+                          fields_json={"research_question": "Why?"},
+                          evidence_spans={"research_question": {"quote": "We ask why", "page": 3, "section": "Introduction"}},
+                          verified_by_human=True, verified_by="tester", verified_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+                          extracted_by="human", extractor="tester"))
+        db.commit()
+    response = client.get(f"/api/projects/{project}/evidence-matrix/export.csv")
+    rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source_id"] == source and row["title"] == "One paper"
+    assert row["schema_version"] == "default@2" and row["verified_by_human"] == "true"
+    assert (row["research_question_value"], row["research_question_quote"], row["research_question_page"],
+            row["research_question_section"]) == ("Why?", "We ask why", "3", "Introduction")
+    assert row["research_question_status"] == "checked"
+
+
+def test_csv_export_marks_an_unextracted_paper_and_keeps_its_cells_empty():
+    client, project, source = _world()
+    rows = list(csv.DictReader(io.StringIO(client.get(f"/api/projects/{project}/evidence-matrix/export.csv").content.decode("utf-8-sig"))))
+    assert rows[0]["extraction_id"] == "" and rows[0]["verified_by_human"] == "false"
+    assert rows[0]["research_question_status"] == "not_extracted" and rows[0]["research_question_quote"] == ""

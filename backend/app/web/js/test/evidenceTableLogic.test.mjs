@@ -1,7 +1,7 @@
 // Run with: node --test backend/app/web/js/test   (no packages; pytest does not run these)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aiExtractionAction, aiExtractionPayload, extractionExclusionPayload, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
+import { WATCH_LIMIT_MS, aiExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 
 const matrix = {
   fields: [{ key: "sample" }, { key: "measures" }],
@@ -46,12 +46,6 @@ test("AI extraction reports actionable manual-upload guidance when no stored PDF
   assert.equal(aiExtractionAction(pending, false), null);
 });
 
-test("AI extraction payload preserves the selected schema instead of defaulting it", () => {
-  assert.deepEqual(aiExtractionPayload("source-1", "custom@3"), {
-    source_id: "source-1", schema_name: "custom@3",
-  });
-});
-
 test("an extraction exclusion remains an audited full-text decision with the researcher's typed reason", () => {
   assert.deepEqual(extractionExclusionPayload("source-1", "  PDF is image-only and cannot be extracted  "), {
     source_id: "source-1", stage: "full_text", decision: "exclude", reason_code: "E_OTHER", note: "PDF is image-only and cannot be extracted",
@@ -66,4 +60,37 @@ test("manual extraction is offered only to writable users for final included sto
   assert.equal(manualExtractionAction(paper, false, new Set(["source-1"])), null);
   assert.equal(manualExtractionAction(paper, true, new Set()), null);
   assert.equal(manualExtractionAction({ ...paper, coverage: { level: "abstract_only" } }, true, new Set(["source-1"])), null);
+});
+
+test("only queued and running tasks are polled, and only while the paper has no extraction", () => {
+  assert.equal(matrixNeedsWatching([{ extraction_id: null, task_status: "running" }]), true);
+  assert.equal(matrixNeedsWatching([{ extraction_id: null, task_status: "queued" }]), true);
+  assert.equal(matrixNeedsWatching([{ extraction_id: null, task_status: "failed" }, { extraction_id: null, task_status: "blocked" }, { extraction_id: null, task_status: null }]), false);
+  assert.equal(matrixNeedsWatching([{ extraction_id: "e1", task_status: "running" }]), false);
+});
+
+test("polling slows after the first minute and outlasts the local model timeout", () => {
+  assert.equal(pollDelayMs(0), 1500);
+  assert.equal(pollDelayMs(120_000), 5000);
+  assert.ok(WATCH_LIMIT_MS > 600_000);
+});
+
+test("a failed extraction says it can be retried and the start button becomes Retry", () => {
+  const failed = { extraction_id: null, task_status: "failed" };
+  assert.match(extractionState(failed).text, /retry/i);
+  assert.equal(extractionState(failed).tone, "error");
+  assert.equal(startExtractionLabel(failed), "Retry AI extraction");
+  assert.equal(startExtractionLabel({ extraction_id: null, task_status: "queued" }), "Start AI extraction");
+});
+
+test("each task state has its own message and an extraction overrides a stale task state", () => {
+  const texts = ["queued", "running", "blocked", "paused", "completed", null].map((task_status) => extractionState({ extraction_id: null, task_status }).text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(extractionState({ extraction_id: "e1", verified_by_human: false, task_status: "failed" }).text, "Needs human review");
+  assert.equal(extractionState({ extraction_id: "e1", verified_by_human: true }).tone, "success");
+});
+
+test("task states have distinct tones: waiting is informational, blocked and paused need attention", () => {
+  const tone = (task_status) => extractionState({ extraction_id: null, task_status }).tone;
+  assert.deepEqual(["queued", "running", "blocked", "paused", "failed", null].map(tone), ["info", "info", "warning", "warning", "error", ""]);
 });

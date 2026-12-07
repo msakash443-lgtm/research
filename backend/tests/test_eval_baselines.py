@@ -218,7 +218,7 @@ EXTRACTION_GOLD = {"topic": "test", "supplied_by": "test fixture", "papers": [
 class FakeExtractionLLM:
     """Stands in for the model's complete_json: returns the next queued reply, or raises it."""
 
-    _model = "fake-model"
+    model = "fake-model"
 
     def __init__(self, replies):
         self.replies = list(replies)

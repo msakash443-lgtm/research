@@ -1,8 +1,8 @@
 import { el, emptyCard, label, saveOnce, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
-import { coverageBadge } from "./common.js";
-import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, manualExtractionAction, normalizeOrientation, tableLayout } from "../evidenceTableLogic.js";
+import { aiCoachControl, coverageBadge } from "./common.js";
+import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, WATCH_LIMIT_MS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, rememberedSchemaRef, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";
 
@@ -11,8 +11,9 @@ function display(value) {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
-function sourcePanel(panel, data) {
+function sourcePanel(panel, data, fieldText = "") {
   panel.replaceChildren(el("h2", { text: data.title }),
+    ...(fieldText ? [el("p", { className: "small", text: fieldText })] : []),
     el("p", { className: "muted small", text: `Page ${data.page.join(", ")}${data.section ? ` · ${data.section}` : ""} · PDF ${data.sha256.slice(0, 12)}…` }));
   const passage = el("p", { className: "evidence-passage" });
   passage.append(document.createTextNode(data.text.slice(0, data.highlight_start)));
@@ -100,23 +101,35 @@ async function requestExtraction(ctx, paper, button, schemaName, refresh) {
       body: JSON.stringify(aiExtractionPayload(paper.source_id, schemaName)),
     });
     toast(`Extraction requested for ${paper.title}. Task ${queued.status}.`);
-    await refresh();
-    watchExtraction(ctx, paper, schemaName, refresh).catch((error) => toast(error.message));
+    await refresh(); // the render starts polling while a task is queued or running
   } catch (error) {
     toast(error.message);
     button.disabled = false;
   }
 }
 
-async function watchExtraction(ctx, paper, schemaName, refresh, attempts = 0) {
-  if (attempts >= 30) return;
-  const matrix = await request(`${projectApi(ctx.project.id, "/evidence-matrix")}?schema_name=${encodeURIComponent(schemaName)}`);
-  const current = matrix.papers.find((item) => item.source_id === paper.source_id);
-  if (!current || current.extraction_id || !["queued", "running", "blocked", "paused"].includes(current.task_status)) {
-    await refresh();
-    return;
-  }
-  setTimeout(() => watchExtraction(ctx, paper, schemaName, refresh, attempts + 1).catch((error) => toast(error.message)), 1500);
+// Polls while any extraction is queued or running, then re-renders once. It stops quietly when the table it was
+// started for is gone (another step, schema or project was shown) and says so when it gives up after WATCH_LIMIT_MS.
+function watchMatrix(root, ctx, selected, marker, startedAt = Date.now()) {
+  setTimeout(async () => {
+    if (!marker.isConnected) return;
+    try {
+      const matrix = await request(`${projectApi(ctx.project.id, "/evidence-matrix")}?schema_name=${encodeURIComponent(selected)}`);
+      if (!marker.isConnected) return;
+      if (!matrixNeedsWatching(matrix.papers)) {
+        await render(root, ctx);
+        return;
+      }
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    if (Date.now() - startedAt >= WATCH_LIMIT_MS) {
+      toast("An extraction is still running. Reopen the Evidence step to check again.");
+      return;
+    }
+    watchMatrix(root, ctx, selected, marker, startedAt);
+  }, pollDelayMs(Date.now() - startedAt));
 }
 
 function exclusionDialog(ctx, root, paper) {
@@ -238,23 +251,10 @@ function manualExtractionForm(ctx, root, paper, schema) {
 
 function stageGuidance(ctx) {
   const panel = el("section", { className: "panel evidence-guidance" });
-  const explanation = el("div", { attrs: { "aria-live": "polite" } });
-  const ask = el("button", { className: "quiet-button", text: "Explain with AI" });
-  ask.addEventListener("click", async () => {
-    ask.disabled = true;
-    try {
-      const result = await request(projectApi(ctx.project.id, "/stage/coach"), { method: "POST", body: JSON.stringify({}) });
-      explanation.replaceChildren(el("p", { text: result.explanation }),
-        ...(result.actions || []).map((action) => el("p", { className: "muted small", text: `${action.condition_id}: ${action.text}` })));
-    } catch (error) {
-      explanation.replaceChildren(el("p", { className: "form-error", attrs: { role: "alert" }, text: error.message }));
-    } finally {
-      ask.disabled = false;
-    }
-  });
+  const coachControl = aiCoachControl(ctx);
   panel.append(el("h2", { text: "How to proceed" }),
     el("p", { className: "muted", text: "These suggestions come from the project's current stage and exit conditions. They explain the next action; only an authorized person can approve gates or verify evidence." }),
-    ask, explanation);
+    coachControl);
   const suggestions = ctx.summary.stage?.suggestions || [];
   if (!suggestions.length) {
     panel.append(el("p", { text: "No stage-level blocker is reported. Complete the evidence checks above, then open Verify extraction when a paper has an unverified extraction." }));
@@ -279,7 +279,7 @@ function stageGuidance(ctx) {
 async function render(root, ctx) {
   const base = projectApi(ctx.project.id, "/evidence-matrix");
   const schemas = await request(projectApi(ctx.project.id, "/extraction-schemas"));
-  const selected = root.dataset.schemaName || "default";
+  const selected = rememberedSchemaRef(root.dataset, ctx.project.id, [...schemas.built_in, ...schemas.project]);
   const orientation = normalizeOrientation(root.dataset.orientation);
   const matrix = await request(`${base}?schema_name=${encodeURIComponent(selected)}`);
   const includedSourceIds = ctx.canWrite
@@ -300,7 +300,11 @@ async function render(root, ctx) {
     option.selected = schema.ref === selected;
     select.append(option);
   });
-  select.addEventListener("change", () => { root.dataset.schemaName = select.value; render(root, ctx).catch((error) => toast(error.message)); });
+  select.addEventListener("change", () => {
+    root.dataset.schemaName = select.value;
+    root.dataset.schemaProject = ctx.project.id;
+    render(root, ctx).catch((error) => toast(error.message));
+  });
   controls.append(select);
   const flip = el("button", { className: "quiet-button", text: orientation === PAPERS_AS_ROWS ? "Show papers as columns" : "Show papers as rows" });
   flip.addEventListener("click", () => {
@@ -338,18 +342,14 @@ async function render(root, ctx) {
   header.append(el("th", { text: orientation === PAPERS_AS_COLUMNS ? "Field" : "Paper" }));
   layout.headers.forEach((item) => header.append(headerLabel(item)));
   table.append(header);
-  const panel = el("aside", { className: "panel evidence-source", attrs: { "aria-live": "polite" } });
+  const panel = el("aside", { className: "panel evidence-source", attrs: { "aria-live": "polite", tabindex: "-1" } });
   panel.append(el("h2", { text: "Source text" }), el("p", { text: "Select a populated cell to inspect its quote in the stored PDF text." }));
   const paperHead = (paper) => {
     const title = el("td");
-    const state = !paper.extraction_id
-      ? paper.task_status === "failed" ? "Extraction failed" : paper.task_status ? `Extraction ${paper.task_status}` : "Not extracted"
-      : paper.verified_by_human ? "Human verified" : "Needs human review";
-    const stateClass = paper.task_status === "failed" ? "status-chip status-chip-error"
-      : paper.verified_by_human ? "status-chip status-chip-success"
-      : paper.extraction_id ? "status-chip status-chip-warning" : "status-chip";
-    title.append(el("strong", { text: paper.title }), coverageBadge(paper.coverage), el("p", { className: stateClass, text: state }));
-    if (paper.task_status === "failed" && paper.task_error) {
+    const state = extractionState(paper);
+    const stateClass = state.tone ? `status-chip status-chip-${state.tone}` : "status-chip";
+    title.append(el("strong", { text: paper.title }), coverageBadge(paper.coverage), el("p", { className: stateClass, text: state.text }));
+    if (!paper.extraction_id && paper.task_status === "failed" && paper.task_error) {
       title.append(el("p", { className: "form-error", attrs: { role: "alert" }, text: paper.task_error }));
     }
     if (paper.extraction_id && !paper.verified_by_human) {
@@ -379,7 +379,7 @@ async function render(root, ctx) {
         uploadWrap.append(file, upload);
         title.append(uploadWrap);
       }
-      const extract = el("button", { className: "quiet-button", text: "Start AI extraction" });
+      const extract = el("button", { className: "quiet-button", text: startExtractionLabel(paper) });
       extract.disabled = !action.enabled;
       extract.title = action.message;
       if (action.enabled) {
@@ -415,20 +415,16 @@ async function render(root, ctx) {
     if (item.head.paper) row.append(paperHead(item.head.paper));
     else {
       const head = el("td");
-      head.append(el("strong", { text: `${item.head.field.key}${item.head.field.critical ? " *" : ""}` }),
+      head.append(el("strong", { text: `${label(item.head.field.key)}${item.head.field.critical ? " *" : ""}` }),
         el("p", { className: "muted small", text: item.head.field.description }));
       row.append(head);
     }
-    for (const { cell } of item.cells) {
+    for (const { field, cell } of item.cells) {
       const td = el("td");
       if (cell.source_text_url) {
-        const button = el("button", { className: "evidence-cell", text: display(cell.value) });
+        const button = el("button", { className: "evidence-cell", text: display(cell.value), attrs: { "aria-pressed": "false" } });
         button.append(el("small", { text: cell.status === "checked" ? "Checked" : "Matched · review needed" }));
-        button.addEventListener("click", async () => {
-          panel.replaceChildren(el("p", { text: "Loading source text…" }));
-          try { sourcePanel(panel, await request(cell.source_text_url)); }
-          catch (error) { panel.replaceChildren(el("p", { text: error.message })); }
-        });
+        button.addEventListener("click", () => showSource(cell.source_text_url, button, `Field: ${label(field.key)}`));
         td.append(button);
       } else td.append(el("span", { className: "muted", text: cell.status === "not_extracted" ? "Not extracted" : "Not reported" }));
       const origin = el("p", { className: "muted small" });
@@ -442,14 +438,22 @@ async function render(root, ctx) {
   }
   scroll.append(table);
   workspace.append(scroll, panel);
-  const showSource = async (url) => {
+  // The one place a quote is shown: the clicked cell stays marked, the panel is scrolled into view and takes focus
+  // (so a keyboard or screen-reader user lands on the quote), and it names the field and paper it belongs to.
+  let selectedCell = null;
+  const showSource = async (url, cellButton = null, fieldText = "") => {
+    if (selectedCell) { selectedCell.className = "evidence-cell"; selectedCell.setAttribute("aria-pressed", "false"); }
+    selectedCell = cellButton;
+    if (cellButton) { cellButton.className = "evidence-cell evidence-cell-selected"; cellButton.setAttribute("aria-pressed", "true"); }
     panel.replaceChildren(el("p", { text: "Loading source text…" }));
     panel.scrollIntoView?.({ block: "nearest" });
-    try { sourcePanel(panel, await request(url)); }
+    panel.focus?.({ preventScroll: true });
+    try { sourcePanel(panel, await request(url), fieldText); }
     catch (error) { panel.replaceChildren(el("p", { text: error.message })); }
   };
   root.append(workspace, el("p", { className: "muted small", text: "* Critical field. Export includes values, review status, quotes, pages and sections." }));
   root.append(await comparisonPanel(ctx, base, selected, showSource));
+  if (heading.isConnected && matrixNeedsWatching(matrix.papers)) watchMatrix(root, ctx, selected, heading);
 }
 
 export default { render };

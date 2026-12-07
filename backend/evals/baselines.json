@@ -65,7 +65,7 @@
     "eval": "none",
     "reason": "Assistant idea refinement is a proposal for researcher review; no gold dataset exists and replies are schema-checked."
   },
-  "stage_coach@1": {
+  "stage_coach@2": {
     "eval": "none",
     "reason": "Stage coaching explains authoritative workflow state; no gold dataset exists and it cannot mutate project state."
   },

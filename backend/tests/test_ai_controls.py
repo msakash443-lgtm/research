@@ -37,25 +37,87 @@ def _set_local_model(monkeypatch):
 
 
 
-def test_extraction_fallback_retries_the_whole_model_attempt_and_records_actual_model():
-    from app.agent.llm import LLMResponseError
+def _models(primary_error=None):
+    from app.agent.llm import LLMResponseError  # noqa: F401  (callers pass the error class they want raised)
 
     class Primary:
         model = "primary"
+        calls = 0
         def complete_json(self, *args, **kwargs):
-            raise LLMResponseError("empty answer")
+            Primary.calls += 1
+            if primary_error is not None:
+                raise primary_error
+            return {"from": "primary"}
 
     class Fallback:
         model = "fallback"
+        calls = 0
         def complete_json(self, *args, **kwargs):
-            return {"field": "value"}
+            Fallback.calls += 1
+            return {"from": "fallback"}
 
+    return Primary, Fallback
+
+
+def test_extraction_fallback_retries_the_whole_pass_and_records_the_actual_model():
+    from app.agent.llm import LLMResponseError
+
+    Primary, Fallback = _models(LLMResponseError("empty answer"))
     llm = ExtractionLLM(Primary(), Fallback())
-    assert llm.complete_json("system", "user", {}) == {"field": "value"}
-    assert llm._model == "fallback"
+    llm.begin_pass()
+    assert llm.complete_json("system", "user", {}) == {"from": "fallback"}
+    assert llm.model == "fallback"
     assert llm.fallback_provenance == {
-        "primary_model_id": "primary", "fallback_model_id": "fallback", "reason": "LLMResponseError",
+        "primary_model_id": "primary", "fallback_model_id": "fallback",
+        "passes": [{"pass": 1, "fallback": True, "reason": "LLMResponseError", "model_id": "fallback"}],
     }
+
+
+def test_each_pass_starts_on_the_primary_and_provenance_names_the_pass_that_fell_back():
+    from app.agent.llm import LLMResponseError
+
+    Primary, Fallback = _models()
+    llm = ExtractionLLM(Primary(), Fallback())
+    llm.begin_pass()
+    assert llm.complete_json("s", "u", {}) == {"from": "primary"}
+    assert llm.fallback_provenance is None  # nothing fell back, so nothing to report
+    llm.begin_pass()
+    assert llm.fall_back("ExtractionOutputError") is True
+    assert llm.fall_back("again") is False  # one fallback per pass
+    assert llm.complete_json("s", "u", {}) == {"from": "fallback"}
+    llm.begin_pass()
+    assert llm.model == "primary" and llm.complete_json("s", "u", {}) == {"from": "primary"}
+    assert [(p["pass"], p["fallback"]) for p in llm.fallback_provenance["passes"]] == [(1, False), (2, True), (3, False)]
+
+
+def test_a_configuration_error_never_falls_back_and_a_failing_fallback_is_not_retried():
+    import pytest
+    from app.agent.llm import LLMConfigurationError, LLMResponseError
+
+    Primary, Fallback = _models(LLMConfigurationError("no local model"))
+    with pytest.raises(LLMConfigurationError):
+        ExtractionLLM(Primary(), Fallback()).complete_json("s", "u", {})
+    assert Fallback.calls == 0
+
+    class Failing:
+        model = "fallback"
+        def complete_json(self, *args, **kwargs):
+            raise LLMResponseError("also down")
+
+    Primary, _ = _models(LLMResponseError("down"))
+    with pytest.raises(LLMResponseError, match="also down"):
+        ExtractionLLM(Primary(), Failing()).complete_json("s", "u", {})
+
+
+def test_a_quota_refusal_counts_as_the_primary_being_unavailable():
+    from app.agent.llm import LLMQuotaError
+
+    Primary, Fallback = _models(LLMQuotaError("out of credit"))
+    llm = ExtractionLLM(Primary(), Fallback())
+    assert llm.complete_json("s", "u", {}) == {"from": "fallback"}
+    assert llm.fallback_provenance["passes"][0]["reason"] == "LLMQuotaError"
+
+
 def test_new_projects_default_to_suggestions_only_on_the_standard_model():
     client, pid = _setup("ai-default@example.com")
     body = client.get(f"/api/projects/{pid}/ai-settings").json()
