@@ -1,0 +1,16 @@
+{
+  "project": "aace0deb-dd9f-42b9-9585-4524f293815c",
+  "source": "eeec2ced-8e35-4bb8-89a8-548fc98aa927",
+  "model": "Qwen2.5-7B-Instruct-Q4_K_M",
+  "endpoint": "http://host.docker.internal:9933/v1",
+  "result": {
+    "me": {
+      "status": 200,
+      "body": "{\"id\":\"9aa163e6-4d66-4436-8a22-edad033dbad8\",\"email\":\"researcher@example.com\",\"display_name\":\"Researcher\"}"
+    },
+    "queue": {
+      "status": 202,
+      "body": "{\"task_id\":\"34564768-9a5c-4a33-a5f6-0e756ba53d66\",\"source_id\":\"eeec2ced-8e35-4bb8-89a8-548fc98aa927\",\"status\":\"queued\"}"
+    }
+  }
+}

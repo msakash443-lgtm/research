@@ -1,0 +1,144 @@
+{
+  "base": "http://127.0.0.1:8000",
+  "project": "aace0deb-dd9f-42b9-9585-4524f293815c",
+  "viewportDesktop": {
+    "width": 1440,
+    "height": 1000
+  },
+  "viewportMobile": {
+    "width": 390,
+    "height": 844
+  },
+  "routes": [
+    {
+      "route": "overview",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/overview",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nProject\n\nOverview\n\nWhere this project stands and what to do next.\n\n?\n\nStage 1 of 19 · Idea\n\nWHERE YOU ARE\n\nIdea\n\nYou have a topic or a hunch, not yet a question that can be answered from evidence.\n\nWhat is advisable: Write one focused research question and 1-3 objectives. Note the population, the phenomenon or intervention, and the outcome you care about. A narrow, answerable question saves weeks later.\n\nSee t"
+    },
+    {
+      "route": "scope",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/scope",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nPlan\n\nScope\n\nWrite the research question, objectives and key decisions; pick the discipline profile.\n\n?\nIdea brief\nProblem\nWhy it matters\nRisks and constraints\nSelected idea\nChoose an idea (optional)\nFeasibility — your assessment\nData availability\nOk\nConcern\nBlocker\nUnsure\nData availability note\nMethod fit\nOk\nConcern\nBlocker\nUnsure\nMethod fit note\nEthics risk\nOk\nConcern\nBlocker\nUnsure\nEthics risk note\nTime and"
+    },
+    {
+      "route": "criteria",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/criteria",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nPlan\n\nCriteria & seeds\n\nSet inclusion/exclusion criteria (PICO, PICOC, SPIDER or custom) and add known seed papers.\n\n?\nCriteria · Pico\nLocked — G2 approved\nNo criterion yet for: intervention, comparison, outcome.\nInclude\nI1\nOfficial government documents\nPopulation\nExclude\nE1\nState government budgets\nPopulation\nSeed papers\nAdd seed paper\nNo seed papers yet\n\nAdd papers you know should be found by the search, to "
+    },
+    {
+      "route": "search",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/search",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nGather\n\nSearch\n\nBuild Boolean searches from concept blocks and choose databases.\n\n?\nDatabases\nOpenAlex\nOfficial API\nOff on this server\nCrossref\nOfficial API\nOff on this server\nSemantic Scholar\nOfficial API\nOff on this server\narXiv\nOfficial API\nOff on this server\nUnpaywall\nOfficial API\nReady\nPubMed / Europe PMC\nOfficial API\nOff on this server\nCORE\nOfficial API\nOff on this server\n\nNeeds a (free) CORE API key.\n\nO"
+    },
+    {
+      "route": "results",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/results",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nGather\n\nResults check\n\nCheck PRISMA counts and whether your seed papers were found.\n\n?\nPRISMA counts\n\nIdentified: 5 · Duplicates removed: 0 · After duplicates removed: 5\n\nDatabase\tv\tIdentified\tCapped\tKind\nOpenalex\t1\t0\t\tExact\nOpenalex\t1\t0\t\tExact\nOpenalex\t1\t5\tCapped\tApproximate\nopenalex search 1 stopped at its result cap; its numbers are a lower bound\n\nScreening counts appear once screening is built.\n\nSeed recal"
+    },
+    {
+      "route": "sources",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/sources",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nGather\n\nSources\n\nReview evidence; check metadata automatically or confirm it yourself; merge duplicates.\n\n?\nSources\nAll\nUnverified\nVerified\nSort by citations\nAdd source\nMerge selected (0)\n\n0 hidden below the citation threshold · 0 unknown citation count\n\nARTICLE · 2025· AUTO-RETRIEVED\nA decade of subnational gender budgeting and its effects in India: A difference-in-differences analysis\n\nMetadata verified by a"
+    },
+    {
+      "route": "screen",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/screen",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nGather\n\nScreening\n\nScreen titles and abstracts one record at a time: include, exclude with a reason, or maybe.\n\n?\nScreening stage:\nTitle & abstract\nFull text\nOrder:\nOldest first\nQuestion match\n\nTo screen: 0 · Included: 4 · Excluded: 1 · Maybe: 0\n\nScreening is locked because G3 is approved. Reopen G3 on Approvals to change a decision.\n\nTitle and abstract screening is complete for you\n\nEvery record at this stage"
+    },
+    {
+      "route": "evidence",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/evidence",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nSynthesize\n\nEvidence table\n\nCompare extracted fields across papers and inspect every populated cell against stored source text.\n\n?\nEvidence table\n\nOne extraction per paper for the selected schema version. Checked means a person verified it; matched means the quote was checked against the stored PDF but awaits human review.\n\nDefault extraction schema (default@2)\nShow papers as columns\nFetch OA PDFs and extract "
+    },
+    {
+      "route": "verification",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/verification",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nSynthesize\n\nVerify extraction\n\nCompare each extraction with its stored PDF and confirm every critical field.\n\n?\nVerify extraction\n\nCheck critical values, including sample size, measures and reported effects, against the stored PDF before G4 approval.\n\nPaper\nA decade of subnational gender budgeting and its effects in India: A difference-in-differences analysis · Verified\nStored PDF · A decade of subnational gen"
+    },
+    {
+      "route": "gaps",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/gaps",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nSynthesize\n\nGaps & questions\n\nCurate evidence-backed literature gaps, draft research questions, and review advisory FINER criteria.\n\n?\nGaps & questions\n\nCurate evidence-backed gaps, connect them to human-authored research questions, and review FINER criteria. The critique is advisory; it does not approve a gate or replace scholarly judgment.\n\nG5 and G6 remain separate human approval gates.\n\nLiterature gaps\nthe"
+    },
+    {
+      "route": "ask",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/ask",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nSynthesize\n\nAsk\n\nAsk a research question answered from saved context and sources.\n\n?\nAsk a research question\n\nThe agent uses this project's saved context and sources. Answers may cite only verified sources; a run that cites an unverified source fails.\n\nQuestion\nUse automated web/scholar retrieval for this run\nAdds unverified sources to this project\n\nResearch can take a moment. You can safely keep working while"
+    },
+    {
+      "route": "approvals",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/approvals",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nProject\n\nApprovals\n\nApprove or reject gates, move the project forward, or go back a stage.\n\n?\nDecision needed now\n\nWaiting for your decision. Only a person can approve a gate.\n\nG4\nExtraction\nPending\nApprove\nReject\nReview screening approval (G3)\n\nInspect the included set before you decide. Approving stays your decision, made with the G3 button below.\n\n1 record is included at full text. G3 is approved; reopen it"
+    },
+    {
+      "route": "activity",
+      "url": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/activity",
+      "title": "Research AI",
+      "bodyPreview": "Research AI\nTrend analysis of Gender Budgeting In India\nTheme\nDense\nModern\nScholarly\nDark mode\nOwner\nAI: suggestions only\nInbox\nPrivacy\nNotes\nCapture\nResearch Assistant\nStage help\nMemory\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nStage 1 of 19 · Idea\n\nOverview\nResearch path\n\nPLAN\n\n✓ Scope\n✓ Criteria & seeds\n\nGATHER\n\n✓ Search\n✓ Results check\n✓ Sources\nScreening\n\nSYNTHESIZE\n\nEvidence table\nVerify extraction\nGaps & questions\n○ Ask\nWrite\n\nPROJECT\n\nApprovals\nTeam\nActivity\nLater stages · not built yet\n\nYour projects are private to your account.\n\nProject\n\nActivity\n\nThe append-only audit trail of every change.\n\n?\nAI in this project\n\nAI: suggestions only\n\nAI may comment, challenge, find evidence and check structure, but never supplies manuscript words.\n\nModel: Local model only\n\nAI off\nAI: suggestions only\nAI: full\nStandard model\nLocal model only\nSave\nModel usage\nTokens used\n23500\nBudget\nNo limit\nPurpose\tCalls\tTokens\nextraction\t6\t23500\nSave\n\nLeave blank t"
+    }
+  ],
+  "mobileRoutes": [
+    {
+      "route": "overview",
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      }
+    },
+    {
+      "route": "sources",
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      }
+    },
+    {
+      "route": "screen",
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      }
+    },
+    {
+      "route": "evidence",
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      }
+    },
+    {
+      "route": "approvals",
+      "overflow": {
+        "scrollWidth": 390,
+        "clientWidth": 390
+      }
+    }
+  ],
+  "consoleErrors": [
+    {
+      "route": "http://127.0.0.1:8000/",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    }
+  ],
+  "failedRequests": [
+    {
+      "route": "http://127.0.0.1:8000/#/p/aace0deb-dd9f-42b9-9585-4524f293815c/verification",
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/extractions/e2caf786-14ba-4679-9a4c-bc2dd1b91888/pdf",
+      "error": "net::ERR_ABORTED"
+    }
+  ],
+  "httpErrors": [],
+  "routeErrors": []
+}

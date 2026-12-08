@@ -1,0 +1,71 @@
+{
+  "url": "http://127.0.0.1:8000",
+  "title": "Research AI",
+  "bodyPreview": "Research AI\nTheme\nDense\nModern\nScholarly\nDark mode\nInbox\nPrivacy\nNotes\nCapture\nResearcher\nSign out\nMY RESEARCH\n+\nTrend analysis of Gender Budgeting In India\nADHD\n\nYour projects are private to your account.\n\nSTART HERE\n\nCreate your first research project.\n\nUse projects to keep questions, literature, data, analysis, and evidence in one place.\n\nCreate a project\nDevelopment account ready.",
+  "visibleButtons": [
+    "Dark mode",
+    "Notes",
+    "Capture",
+    "Sign out",
+    "+",
+    "?"
+  ],
+  "links": [
+    "Research AI",
+    "Inbox",
+    "Privacy",
+    "Trend analysis of Gender Budgeting In India",
+    "ADHD"
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "failedRequests": [
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/stage",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/seeds",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/sources",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/research-runs",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/members",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/known-items",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/prisma",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/artifacts?status=stale",
+      "error": "net::ERR_ABORTED"
+    },
+    {
+      "url": "http://127.0.0.1:8000/api/projects/aace0deb-dd9f-42b9-9585-4524f293815c/objectives",
+      "error": "net::ERR_ABORTED"
+    }
+  ],
+  "httpErrors": [
+    {
+      "url": "http://127.0.0.1:8000/api/auth/me",
+      "status": 401
+    }
+  ],
+  "mobile": {
+    "scrollWidth": 390,
+    "clientWidth": 390
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "checks": [
+    {
+      "route": "scope",
+      "patterns": [
+        {
+          "pattern": "Save research type",
+          "found": false
+        },
+        {
+          "pattern": "Move to Scoped",
+          "found": true
+        }
+      ],
+      "disabledButtons": []
+    },
+    {
+      "route": "sources",
+      "patterns": [
+        {
+          "pattern": "Ask",
+          "found": true
+        },
+        {
+          "pattern": "Sources",
+          "found": true
+        }
+      ],
+      "disabledButtons": [
+        "Merge selected (0)"
+      ]
+    },
+    {
+      "route": "screen",
+      "patterns": [
+        {
+          "pattern": "Screening",
+          "found": true
+        },
+        {
+          "pattern": "discussion",
+          "found": false
+        }
+      ],
+      "disabledButtons": [
+        "Undo (U)"
+      ]
+    },
+    {
+      "route": "evidence",
+      "patterns": [
+        {
+          "pattern": "Evidence table",
+          "found": true
+        },
+        {
+          "pattern": "conflict",
+          "found": true
+        },
+        {
+          "pattern": "human verification",
+          "found": false
+        }
+      ],
+      "disabledButtons": []
+    },
+    {
+      "route": "approvals",
+      "patterns": [
+        {
+          "pattern": "Approvals",
+          "found": true
+        },
+        {
+          "pattern": "gate",
+          "found": true
+        }
+      ],
+      "disabledButtons": []
+    }
+  ]
+}
