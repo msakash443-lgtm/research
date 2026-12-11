@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app import audit
 from app.agent.embeddings import OpenAICompatibleEmbeddings
 from app.agent.llm import LLMConfigurationError, LLMResponseError
-from app.ai_controls import require_ai_on
+from app.ai_controls import AIOffError, embedder_for_project, require_ai_on
 from app.ai_item_locks import CONTEXT_ITEM_KIND, locked_ids, locked_uuids
 from app.artifacts import register_artifact
 from app.config import Settings, get_settings
@@ -33,7 +33,6 @@ from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_acce
 from app.idea_clustering import Idea, cluster_ideas, extract_contexts
 from app.idea_scoping import FEASIBILITY_ITEMS, Reference, feasibility_gaps, novelty
 from app.landscape_scan import dedupe_records, summarise
-from app.llm_usage import ProjectMeter
 from app.models import ContextKind, IdeaBrief, LandscapeScanRun, Project, ProjectStage, ResearchContextItem, Source, User
 from app.semantic_novelty import VectorError, semantic_novelty
 from app.thematic_clusters import source_text
@@ -240,10 +239,10 @@ class SemanticNoveltyRead(BaseModel):
 def get_embedder(
     settings: Settings = Depends(get_settings), project: Project = Depends(project_access(READ_ROLES))
 ) -> OpenAICompatibleEmbeddings:
-    return OpenAICompatibleEmbeddings(
-        settings,
-        meter=ProjectMeter(project.id, settings, purpose="semantic_novelty", budget_override=project.token_budget_override),
-    )
+    try:
+        return embedder_for_project(settings, project, purpose="semantic_novelty")
+    except AIOffError as exc:  # the same 409 `require_ai_on` gives in the route body
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
 def _embed_all(embedder, texts: list[str], batch_size: int) -> list[list[float]]:

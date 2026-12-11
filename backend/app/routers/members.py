@@ -70,6 +70,9 @@ def remove_member(
     actor: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    # Serialize with other membership changes: the last-owner check below reads a count, so two owners
+    # removing each other at once must not both pass it.
+    db.refresh(project, with_for_update=True)
     member = db.scalar(
         select(ProjectMember).where(ProjectMember.project_id == project.id, ProjectMember.user_id == user_id)
     )

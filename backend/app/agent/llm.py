@@ -139,6 +139,23 @@ def _retry_delay(exc: Exception, attempt: int) -> float:
     return BACKOFF_SECONDS * 2 ** (attempt - 1)
 
 
+def failure_outcome(exc: BaseException) -> str:
+    """How a failed call ended, for its provenance record (X.281): the kind of failure, never its text."""
+    if isinstance(exc, LLMQuotaError):
+        return "quota"
+    if isinstance(exc, LLMConfigurationError):
+        return "refused"  # includes a project that has used its token budget
+    if isinstance(exc, LLMResponseError):
+        cause = exc.__cause__
+        if isinstance(cause, HTTPStatusError):
+            return "http_error"
+        if isinstance(cause, httpx.HTTPError):
+            return "unreachable"
+        if isinstance(cause, ValueError):
+            return "invalid_json"
+    return "error"
+
+
 _UNSET = object()
 
 
@@ -174,6 +191,7 @@ class OpenAICompatibleLLM:
         )
         self._meter = meter  # optional: .before_call() may refuse, .after_call(model, response) records usage
         self._last_model = self._model
+        self._last_call_id = None  # the `ai_calls` row of the latest call, so a schema verdict can point at it
 
     @classmethod
     def for_participant_data(cls, settings: Settings, *, meter: Any = None) -> "OpenAICompatibleLLM":
@@ -242,11 +260,13 @@ class OpenAICompatibleLLM:
             fallback = self.local(self.settings, meter=self._meter)
             answer = fallback.complete(system_prompt, user_prompt, max_tokens=max_tokens)
             self._last_model = fallback.model
+            self._last_call_id = fallback._last_call_id
             return answer
 
     def _complete(self, system_prompt: str, user_prompt: str, *, max_tokens: int) -> str:
         self.validate_configuration()
         self._last_model = self._model
+        self._last_call_id = None
 
         base_url = self._api_base_url.rstrip("/")
         url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
@@ -259,11 +279,24 @@ class OpenAICompatibleLLM:
             "temperature": 0.1,
             "max_tokens": max_tokens,
         }
-        ticket = self._meter.before_call(max_tokens) if self._meter is not None else None
+        ticket = usage_id = None
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key.get_secret_value()}"
+
+        def record(outcome: str, *, error: BaseException | None = None, answer: str | None = None) -> None:
+            """One provenance row per call (X.281): what ran and how it ended, never the text itself."""
+            if self._meter is not None:
+                self._last_call_id = self._meter.record_call(
+                    kind="chat", endpoint=url, model=self._model,
+                    parameters={"temperature": payload["temperature"], "max_tokens": max_tokens},
+                    system_prompt=system_prompt, input_text=user_prompt, output_text=answer,
+                    outcome=outcome, error=error,
+                    usage_id=usage_id if outcome in ("success", "unexpected_response", "empty_answer") else None,
+                )
+
         try:
+            ticket = self._meter.before_call(max_tokens) if self._meter is not None else None
             for attempt in range(1, TRANSIENT_ATTEMPTS + 1):
                 try:
                     with httpx.Client(timeout=self._timeout_seconds, follow_redirects=False) as client:
@@ -282,20 +315,24 @@ class OpenAICompatibleLLM:
                     raise LLMResponseError("The configured LLM service could not be reached.") from exc
                 except ValueError as exc:
                     raise LLMResponseError("The configured LLM service returned invalid JSON.") from exc
-        except BaseException:
+        except BaseException as exc:
             # No usage to record: give the reservation back so the budget is not held by a call that never answered.
             if self._meter is not None:
                 self._meter.abort_call(ticket)
+                record(failure_outcome(exc), error=exc)
             raise
 
         if self._meter is not None:
-            self._meter.after_call(self._model, data, ticket)
+            usage_id = self._meter.after_call(self._model, data, ticket)
         try:
             answer = _message_text(data["choices"][0]["message"]["content"])
         except (KeyError, IndexError, TypeError) as exc:
+            record("unexpected_response")
             raise LLMResponseError("The configured LLM service returned an unexpected response.") from exc
         if not answer:
+            record("empty_answer")
             raise LLMResponseError("The configured LLM service returned an empty answer.")
+        record("success", answer=answer)
         return answer
 
     def validate_configuration(self) -> None:
@@ -303,6 +340,13 @@ class OpenAICompatibleLLM:
         if (self._require_api_key and not self._api_key) or not self._api_base_url or not self._model:
             raise LLMConfigurationError(
                 "The agent is not connected to an LLM yet. Configure LLM_API_KEY, LLM_API_BASE_URL, and LLM_MODEL."
+            )
+
+    def _record_validation(self, output: str, *, accepted: bool) -> None:
+        """Say whether the latest answer passed schema validation, as a row pointing at that call (X.281)."""
+        if self._meter is not None and self._last_call_id is not None:
+            self._meter.record_validation(
+                call_id=self._last_call_id, model=self._last_model, output_text=output, accepted=accepted
             )
 
     def complete_json(
@@ -328,6 +372,7 @@ class OpenAICompatibleLLM:
         prompt = user_prompt
         reason = ""
         for _ in range(attempts):
+            self._last_call_id = None
             # Keep the original call shape for adapters/test doubles when using the existing default.
             output = (
                 self.complete(system_prompt, prompt)
@@ -335,6 +380,7 @@ class OpenAICompatibleLLM:
                 else self.complete(system_prompt, prompt, max_tokens=max_tokens)
             )
             value, reason = _violation(output, schema)
+            self._record_validation(output, accepted=reason is None)
             if reason is None:
                 return value
             prompt = (

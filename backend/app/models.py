@@ -1855,6 +1855,43 @@ class LlmUsage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AiCall(Base):
+    """One model or embedding call and how it ended (X.281): provenance, never the text that was sent or received.
+
+    Append-only (`ledger_guard`): a row is never changed, so something learned after the call, such as whether its
+    answer passed schema validation, is a second row of `kind` "validation" whose `parent_id` is the call it judges.
+    The texts are represented by SHA-256 digests, so an output can be matched to the exact input and a stored
+    answer can be checked against what the model returned, without this table holding project content.
+    `prompt_candidates` lists every versioned prompt whose system text produced `system_prompt_sha256`: one entry
+    means the call used that exact prompt version; none means an inline prompt that is not in the registry.
+    `outcome` of a call is one of success, quota, http_error, unreachable, invalid_json, unexpected_response,
+    empty_answer, refused (budget or configuration) or error; of a validation, schema_accepted or schema_rejected.
+    `actor` is the user id or agent name the call ran for and `task_id` the worker task, when there was one.
+    Plain ids rather than foreign keys, like `llm_usage`: the history outlives a project.
+    """
+
+    __tablename__ = "ai_calls"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    usage_id: Mapped[uuid.UUID | None] = mapped_column()  # the `llm_usage` row of an answered call
+    run_id: Mapped[uuid.UUID | None] = mapped_column()
+    purpose: Mapped[str] = mapped_column(String(50))
+    kind: Mapped[str] = mapped_column(String(20))  # chat | embedding
+    provider: Mapped[str] = mapped_column(String(255))  # host of the endpoint that was called
+    model: Mapped[str] = mapped_column(String(255))
+    prompt_candidates: Mapped[list] = mapped_column(JSON, default=list)
+    system_prompt_sha256: Mapped[str | None] = mapped_column(String(64))
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    parameters: Mapped[dict] = mapped_column(JSON, default=dict)
+    outcome: Mapped[str] = mapped_column(String(30))
+    error_type: Mapped[str | None] = mapped_column(String(100))
+    actor: Mapped[str | None] = mapped_column(String(100))
+    task_id: Mapped[uuid.UUID | None] = mapped_column()
+    parent_id: Mapped[uuid.UUID | None] = mapped_column()  # the call a `validation` row judges
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class SourceEmbedding(Base):
     """One source's embedding (M3.8.1). Kept per (model, text hash), so changed text or a new model re-embeds.
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from sqlalchemy import DDL, event
 
 from app.models import (
+    AiCall,
     AuthorshipEvent,
     DocumentVersion,
     FigureCheck,
@@ -29,6 +30,7 @@ SIMILARITY_MESSAGE = "similarity_checks is append-only: rows cannot be updated o
 PROVENANCE_MESSAGE = "provenance_reports is append-only: rows cannot be updated or deleted"
 OWN_PAPER_LOOKUPS_MESSAGE = "own_paper_lookups is append-only: rows cannot be updated or deleted"
 SECTION_APPROVALS_MESSAGE = "section_approvals is append-only: rows cannot be updated or deleted"
+AI_CALLS_MESSAGE = "ai_calls is append-only: rows cannot be updated or deleted"
 INTERPRETATION_FINDINGS_MESSAGE = "interpretation_findings is append-only: rows cannot be updated or deleted"
 INTERPRETATION_REVIEWS_MESSAGE = "interpretation_reviews is append-only: rows cannot be updated or deleted"
 FIGURE_VERSIONS_MESSAGE = "figure_versions is append-only: rows cannot be updated or deleted"
@@ -63,6 +65,7 @@ APPEND_ONLY_TABLES = {
     "section_approvals": (SectionApproval, SECTION_APPROVALS_MESSAGE),
     "figure_versions": (FigureVersion, FIGURE_VERSIONS_MESSAGE),
     "figure_checks": (FigureCheck, FIGURE_CHECKS_MESSAGE),
+    "ai_calls": (AiCall, AI_CALLS_MESSAGE),
     "interpretation_findings": (InterpretationFinding, INTERPRETATION_FINDINGS_MESSAGE),
     "interpretation_reviews": (InterpretationReview, INTERPRETATION_REVIEWS_MESSAGE),
 }

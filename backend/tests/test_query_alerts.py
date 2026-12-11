@@ -392,3 +392,26 @@ def test_delete_removes_the_subscription(world):
     with SessionLocal() as db:
         events = {e.action for e in db.scalars(select(AuditEvent).where(AuditEvent.project_id == uuid.UUID(world['pid']))).all()}
     assert "query_alert.deleted" in events
+
+
+def test_an_alert_refusal_during_a_rerun_fails_the_task_permanently_on_the_first_attempt(world, monkeypatch):
+    """`handle_query_alert` caught `AlertError` without importing it, so a real refusal raised NameError and
+    the task was retried with backoff instead of failing with the plain-language reason."""
+    from app.query_alerts import AlertError
+
+    def refuse(*args, **kwargs):
+        raise AlertError("The alert was refused.")
+
+    run_search_v1(world)
+    make_alert_due(world)
+    monkeypatch.setattr("app.task_handlers.record_alert_run", refuse)
+    with SessionLocal() as db:
+        assert sweep_due_alerts(db) == 1
+        db.commit()
+    run_all()
+
+    with SessionLocal() as db:
+        task = db.scalar(select(Task).where(Task.project_id == uuid.UUID(world["pid"])).where(Task.type == "query_alert"))
+        db.expunge(task)
+    assert task.status == TaskStatus.failed
+    assert "could not be done" in (task.error or "") and "The alert was refused." in task.error

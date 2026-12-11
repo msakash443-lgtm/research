@@ -16,10 +16,11 @@ from sqlalchemy.exc import DBAPIError
 from app import audit_guard, excerpt_guard, note_guard
 from app.database import SessionLocal, engine as app_engine
 from app.models import (
-    AuditEvent, Gate, GateCode, GateStatus, Note, NoteKind, NoteRevision, Project, Source, SourceExcerpt, User,
-    excerpt_hash,
+    AuditEvent, Gate, GateCode, GateStatus, Note, NoteKind, NoteRevision, Project, ProjectMember, ProjectRole, Source,
+    SourceExcerpt, User, excerpt_hash,
 )
 from app.routers.gates import decide_gate, reopen_gate
+from app.routers.members import remove_member
 from app.schemas import GateReopen
 
 pytestmark = pytest.mark.real_db  # raw SQL on separate connections: commits must really happen
@@ -257,3 +258,35 @@ def test_two_concurrent_approvals_of_one_gate_give_one_winner_and_one_409(gated)
     with Session() as db:
         events = [e.action for e in db.scalars(select(AuditEvent).where(AuditEvent.project_id == project_id))]
     assert events.count("gate.approved") == 1  # the loser wrote no audit row
+
+
+# --- remove_member project row lock (X.266) ---------------------------------------------------------
+
+
+def test_remove_member_waits_for_the_project_row_lock(pg):
+    _, Session = pg
+    owner_id, project_id = _user_and_project(Session)
+    with Session() as db:
+        member = User(email=f"pg-{uuid.uuid4().hex}@example.test")
+        db.add(member)
+        db.flush()
+        db.add(ProjectMember(project_id=project_id, user_id=member.id, role=ProjectRole.co_author))
+        db.commit()
+        member_id = member.id
+
+    def remove(Session, actor_id, project_id):
+        with Session() as db:
+            return remove_member(member_id, db.get(Project, project_id), db.get(User, actor_id), db)
+
+    with Session() as holder:
+        holder.refresh(holder.get(Project, project_id), with_for_update=True)  # another membership change holds the lock
+
+        thread, outcome = _run_in_thread(remove, Session, owner_id, project_id)
+        _wait_until_a_backend_waits_on_a_lock(Session)
+        assert thread.is_alive() and not outcome  # blocked on the lock, not racing past the last-owner check
+
+        holder.commit()  # release
+    thread.join(timeout=30)
+    assert not thread.is_alive() and [kind for kind, _ in outcome] == ["ok"]
+    with Session() as db:
+        assert db.scalar(select(ProjectMember).where(ProjectMember.project_id == project_id)) is None

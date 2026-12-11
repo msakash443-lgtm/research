@@ -5,6 +5,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import ai_context
 from app.config import get_settings
 from app.database import get_db
 from app.models import Project, ProjectMember, ProjectRole, User
@@ -40,6 +41,7 @@ def current_user(
     had_session = bool(request.session.get("user_id"))
     user = session_user(request, db)
     if user is not None:
+        ai_context.set_actor(str(user.id))
         return user
 
     # This makes API clients easy to test locally, but is deliberately unavailable in production.
@@ -47,6 +49,7 @@ def current_user(
     if development and x_user_id is not None:
         user = db.get(User, x_user_id)
         if user is not None and user.erased_at is None:
+            ai_context.set_actor(str(user.id))
             return user
 
     if had_session:

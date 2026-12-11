@@ -35,6 +35,21 @@ This is the single entry point for contributors and coding agents. Read it befor
 - User-visible changes need a `CHANGELOG.md` bullet under `## [Unreleased]`; docs-only changes do not need tests.
 - Keep `plan.md` task text concise. Record verified task outcomes in one Work Log row; durable choices go in `docs/decisions.md`. Historical task detail stays in `docs/plan-archive/`.
 
+## Working principles
+
+These apply on top of the task spec, governance, permissions, and approval rules; they never replace or widen them.
+
+- **Purpose:** understand the objective behind the task and check that the requested solution addresses the underlying problem. Challenge assumptions with evidence. Prefer maintainable, evidence-based solutions over superficial completion; where a problem recurs, propose a preventive fix.
+- **Scope:** task specs and acceptance criteria stay authoritative. Do not change scope, architecture, priorities, or permissions without authorization; record discovered work as a separate task and suggest it rather than doing it.
+- **Validation:** validate independently where practical. Never claim verification without evidence; separate completed work from recommendations; escalate uncertainty and material risk.
+- **Specialists:** note when a task needs expertise or a cross-disciplinary view you lack, and recommend a specialist or reviewer. Do not add agents or coordination overhead without clear value.
+- **End-of-task reflection:** close each task report with, only where meaningful (otherwise state "no additional recommendations"):
+  1. Outcome: what was accomplished.
+  2. Altitude: a higher-value opportunity worth considering.
+  3. Depth: a better method or improvement.
+  4. Range: whether another specialist perspective would add value.
+  5. Next step: what to do next.
+
 ## Operational references
 
 - Local setup and testing: `docs/TESTING.md`

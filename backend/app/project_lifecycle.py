@@ -170,9 +170,9 @@ def _delete_indirect_children(db: Session, project_id: uuid.UUID) -> None:
 
 
 # `audit_events` keeps its audit trail even for a deleted project (its `project_id` is a plain
-# indexed column, not an FK, exactly so this can survive); `llm_usage` outlives a project the same
-# way it outlives an erased user. Neither is cascaded here.
-_EXCLUDED_FROM_CASCADE = {"audit_events", "llm_usage", "projects"}
+# indexed column, not an FK, exactly so this can survive); `llm_usage` and `ai_calls` (hashes and outcomes
+# only, no content) outlive a project the same way it outlives an erased user. None is cascaded here.
+_EXCLUDED_FROM_CASCADE = {"audit_events", "llm_usage", "ai_calls", "projects"}
 
 
 def delete_project(db: Session, project: Project, user: User) -> None:
