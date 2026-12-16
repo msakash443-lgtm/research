@@ -1,7 +1,8 @@
 import { el, emptyCard, label, saveOnce, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
-import { aiCoachControl, coverageBadge } from "./common.js";
+import { coverageBadge } from "./common.js";
+import { aiCoachControl } from "./frame.js";
 import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, WATCH_LIMIT_MS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, rememberedSchemaRef, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";

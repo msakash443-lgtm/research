@@ -1,8 +1,8 @@
 import { el, label } from "../dom.js";
 import { request } from "../api.js";
 import { STAGES, STEPS, GATE_NAMES, stepStatus, loadGuide, stageLabel } from "../workflow.js";
-import { aiCoachControl, errorCard } from "./common.js";
-import { renderFrame, LEVEL_LABEL } from "./frame.js";
+import { errorCard } from "./common.js";
+import { aiCoachControl, renderFrame, LEVEL_LABEL } from "./frame.js";
 
 const CHECKLIST_IDS = ["scope", "criteria", "search", "results", "sources", "ask"];
 const STATUS_LABEL = { done: "Done", attention: "Needs attention", todo: "Not started", info: "" };
