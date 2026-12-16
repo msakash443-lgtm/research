@@ -331,8 +331,8 @@ MATRIX = [
     ("GET", "/api/projects/{p}/brief", ALL, 200),
     ("PUT", "/api/projects/{p}/brief", WRITE, 200),
     ("GET", "/api/projects/{p}/idea-brief", ALL, 200),
-    ("GET", "/api/projects/{p}/idea-brief/semantic-novelty", ALL, 200),
-    ("GET", "/api/projects/{p}/idea-brief/landscape-scan", ALL, 200),  # no query in the matrix: empty scan, no search
+    ("GET", "/api/projects/{p}/idea-brief/semantic-novelty", WRITE, 200),
+    ("GET", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 200),  # no query in the matrix: empty scan, no search
     ("POST", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 201),  # the search is stubbed in `world`, so no network call
     ("PUT", "/api/projects/{p}/idea-brief", WRITE, 200),
     ("GET", "/api/projects/{p}/brief/query", ALL, 200),

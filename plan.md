@@ -454,6 +454,8 @@ Acceptance with `fake_llm`: valid reply → one pending suggestion with model/pr
 - [x] **X.262** Security audit remediation: dependency CVEs, AI-lock bypass, DOCX zip bomb, secret logging, OAuth/session/CSRF hardening, integration allow-lists, URL… — `P1` — done; detail: `docs/plan-archive/tasks-done.md`
 - [?] **X.263** Consent-based project invitations — independent review pending.
 - [ ] **X.264** Read-role GETs that spend budget or call external services (`routers/idea_brief.py:257` semantic novelty, `:389` landscape scan) → WRITE_ROLES/POST; update `test_role_matrix.py` — `P3`
+- [ ] **X.263** Member invites need invitee consent; the invite response must not reveal whether an email has an account (`routers/members.py:47-64`; needs `ProjectMember.accepted_at` migration + accept route) — `P3`
+- [?] **X.264** Budget-consuming semantic and landscape scans require write access — independent review pending.
 - [x] **X.265** `/artifacts` reveals dual-screen reviewer activity to non-owners (`routers/stage.py:100-108`); blind screening artifacts like `audit._project_events` — `P3` — done; detail: `docs/plan-archive/tasks-done.md`
 - [ ] **X.266** `remove_member` race: take `db.refresh(project, with_for_update=True)` first (`routers/members.py:67-105`) — `P3`
 - [x] **X.267** Figure accuracy/correction prompts put element labels and the draft spec outside the nonce fence without `clean_untrusted` (`figure_accuracy_task.py:78`,… — `P2` — done; detail: `docs/plan-archive/tasks-done.md`
@@ -660,3 +662,4 @@ Required before any participant data is processed (Q4; applies to M4.5, M5.1, M5
 | 2026-12-16 07:30Z | @codex | X.250 | Added scripts/traceability_check.py with fixture-driven duplicate, missing-ID, unknown-task, dead-test and derived-status checks. 3 focused tests passed. |
 | 2026-12-16 10:05Z | @codex | X.250 | Added `--fix-snapshot` and snapshot helper. Fixture checker suite: 4 passed. Live audit reports 114 missing IDs, 127 unknown task references and 6 dead test references; backfill X.249/X.253 remains required. |
 | 2026-12-16 07:33Z | @codex | X.263 | Invitation creation returns generic 202 and does not reveal account existence; authenticated invitee acceptance is explicit and one-time. 12 focused PostgreSQL tests passed, including migration-chain validation. |
+| 2026-12-16 07:33Z | @codex | X.264 | Changed read-role dependencies to WRITE_ROLES and role matrix coverage passed. |

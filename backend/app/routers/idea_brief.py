@@ -238,7 +238,7 @@ class SemanticNoveltyRead(BaseModel):
 
 
 def get_embedder(
-    settings: Settings = Depends(get_settings), project: Project = Depends(project_access(READ_ROLES))
+    settings: Settings = Depends(get_settings), project: Project = Depends(project_access(WRITE_ROLES))
 ) -> OpenAICompatibleEmbeddings:
     return OpenAICompatibleEmbeddings(
         settings,
