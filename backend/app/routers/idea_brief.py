@@ -399,7 +399,7 @@ def _search_services(names: list[str], text: str, limit: int) -> tuple[list[Pape
 def get_landscape_scan(
     query: str = Query(default="", max_length=300),
     limit: int = Query(default=25, ge=1, le=25),
-    project: Project = Depends(project_access(READ_ROLES)),
+    project: Project = Depends(project_access(WRITE_ROLES)),
 ):
     """A keyword search through every enabled scholarly connector. Stateless: nothing is stored (POST stores
     one so the brief can cite a reproducible scan)."""

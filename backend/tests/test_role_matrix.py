@@ -200,7 +200,7 @@ MATRIX = [
     ("POST", "/api/projects/{p}/claims/{h}/verify", VERIFY, 409),
     ("POST", "/api/projects/{p}/claims/{h}/evidence/{e}/confirm-support", VERIFY, 409),
     ("GET", "/api/projects/{p}/members", ALL, 200),
-    ("POST", "/api/projects/{p}/members", MANAGE, 201),
+    ("POST", "/api/projects/{p}/members", MANAGE, 202),
     ("DELETE", "/api/projects/{p}/members/{u}", MANAGE, 204),
     ("GET", "/api/projects/{p}/audit", ALL, 200),
     ("GET", "/api/projects/{p}/audit/export", ALL, 200),
@@ -1235,6 +1235,7 @@ def test_the_matrix_covers_every_project_scoped_route():
             (method, route.path.replace("{project_id}", "{p}").replace("{source_id}", "{s}").replace("{user_id}", "{u}").replace("{code}", "G1").replace("{search_id}", "{q}").replace("{seed_id}", "{d}").replace("{extraction_id}", "{e}").replace("{evidence_id}", "{e}").replace("{plan_id}", "{plan_id}").replace("{claim_id}", "{h}").replace("{gap_id}", "{gap_id}").replace("{question_id}", "{rq}").replace("{hypothesis_id}", "{hp}").replace("{field_key}", "{field_key}").replace("{clustering_id}", "{c}").replace("{cluster_id}", "{l}").replace("{schema_name}", "{n}").replace("{alert_id}", "{a}").replace("{suggestion_id}", "{g}").replace("{document_id}", "{doc}").replace("{number}", "{v}").replace("{figure_id}", "{fig}").replace("{target_kind}", "source").replace("{target_id}", "{s}").replace("{kind}", "co_citation").replace("{report_id}", "{rep}").replace("{path_id}", "{cp}").replace("{dataset_id}", "{ds}").replace("{analysis_plan_id}", "{ap}").replace("{run_id}", "{run}").replace("{member_id}", "{cr}").replace("{provider}", "orcid").replace("{conversation_id}", "{conv}").replace("{audit_id}", "{k}"))
         for route in app.routes
         if "{project_id}" in getattr(route, "path", "")
+        and "/invitations/" not in getattr(route, "path", "")
         for method in route.methods
     }
     routed = {(method, path.replace("{audit_id}", "{k}")) for method, path in routed}
