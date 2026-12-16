@@ -277,6 +277,9 @@ MATRIX = [
     ("POST", "/api/projects/{p}/datasets/google-forms", WRITE, 503),  # M5.2: no token in the test env; role gate runs first
     ("POST", "/api/projects/{p}/datasets/{ds}/quality", ALL, 200),  # M5.2: read-only flags, nothing stored
     ("POST", "/api/projects/{p}/transcripts/anonymise", WRITE, 200),  # M5.7.3: stateless redaction
+    ("GET", "/api/projects/{p}/analysis-preregistration", ALL, 404),
+    ("POST", "/api/projects/{p}/analysis-preregistration", MANAGE, 409),
+    ("POST", "/api/projects/{p}/datasets/{ds}/bind-preregistration", MANAGE, 409),
     ("POST", "/api/projects/{p}/datasets/{ds}/analysis-plans", WRITE, 201),  # M5.3.1: plans are written by owner and co-author
     ("GET", "/api/projects/{p}/analysis-plans", ALL, 200),
     ("GET", "/api/projects/{p}/analysis-plans/{ap}", ALL, 200),
@@ -425,6 +428,7 @@ BODIES = {
     ("POST", "/api/projects/{p}/datasets/{ds}/exclusion-rules"): {"column": "a", "op": "equals", "value": "9"},
     ("POST", "/api/projects/{p}/transcripts/anonymise"): {"text": "Ann met Bo.", "terms": ["Ann"]},
     ("POST", "/api/projects/{p}/datasets/{ds}/analysis-plans"): {"tests": ["descriptives"], "variables": ["a"], "seed": 1},
+    ("POST", "/api/projects/{p}/analysis-preregistration"): {"tests": ["descriptives"], "variables": ["a"], "seed": 1},
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/runs/{run}/robustness"): {"kind": "rerun_identity"},
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/deviation-logs"): {"actual_run_id": "00000000-0000-0000-0000-000000000000", "reasons": {}},
     ("POST", "/api/projects/{p}/research-questions"): {"text": "How does trust affect collaboration?", "type": "relational", "gap_ids": []},

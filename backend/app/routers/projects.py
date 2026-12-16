@@ -10,7 +10,7 @@ from app.ai_item_locks import CONTEXT_ITEM_KIND, locked_ids
 from app.database import get_db
 from app.gates import new_gates
 from app.dependencies import MANAGE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access
-from app.models import AiItemLock, ContextKind, Gate, GateStatus, IdeaBrief, Project, ProjectMember, ProjectRole, ResearchContextItem, ProjectStage, User, utcnow
+from app.models import AiItemLock, ContextKind, Gate, GateStatus, IdeaBrief, PreregisteredAnalysis, Project, ProjectMember, ProjectRole, ResearchContextItem, ProjectStage, User, utcnow
 from app.object_storage import ObjectStorageError
 from app.schemas import ContextItemCreate, ContextItemRead, ContextItemUpdate, ProjectCreate, ProjectRead, ResearchTypeRead, ResearchTypeUpdate
 
@@ -29,6 +29,9 @@ def update_research_type(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    db.refresh(project, with_for_update=True)
+    if db.get(PreregisteredAnalysis, project.id) is not None:
+        raise HTTPException(409, "Research type cannot change after analysis preregistration")
     if project.stage != ProjectStage.idea:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Research type can only change at the idea stage")
     if db.scalar(select(Gate.id).where(Gate.project_id == project.id, Gate.status == GateStatus.approved)) is not None:

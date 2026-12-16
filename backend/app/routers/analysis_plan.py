@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import analysis_plan as rules
+from app import analysis_plan as rules, analysis_preregistration as prereg
 from app import analysis_runner, audit, datasets, deviation_log, journal_tables, notebook_export, robustness
 from app import robustness_suite as suite
 from app.config import get_settings
@@ -23,7 +23,7 @@ from app.database import get_db
 from app.dependencies import MANAGE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.gates import gate_is_approved
 from app.models import AnalysisPlan, AnalysisRun, DatasetVersion, DeviationLog, GateCode, Project, RobustnessCheck, User
-from app.models import utcnow
+from app.models import PreregisteredAnalysis, utcnow
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["analysis-plans"])
 
@@ -69,6 +69,80 @@ def _read(row: AnalysisPlan, dataset: DatasetVersion) -> dict[str, Any]:
         "locked_by": row.locked_by,
         "created_by": row.created_by,
     }
+
+
+def _registration_read(row: PreregisteredAnalysis) -> dict:
+    return {"project_id": row.project_id, "spec": row.spec_json, "spec_sha256": row.spec_sha256,
+            "locked_by": row.locked_by, "locked_at": row.locked_at, "bound_plan_id": row.bound_plan_id,
+            "intact": prereg.intact(row)}
+
+
+@router.get("/analysis-preregistration")
+def read_registration(project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
+    row = db.get(PreregisteredAnalysis, project.id)
+    if row is None:
+        raise HTTPException(404, "No pre-collection analysis plan is locked.")
+    return _registration_read(row)
+
+
+@router.post("/analysis-preregistration", status_code=201)
+def preregister_analysis(
+    body: PlanIn, project: Project = Depends(project_access(MANAGE_ROLES)),
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    """Freeze declared variables and tests without requiring or inventing participant data."""
+    db.refresh(project, with_for_update=True)
+    if not prereg.required(project) or gate_is_approved(db, project.id, GateCode.G8):
+        raise HTTPException(409, "This project cannot lock a pre-collection plan at this point.")
+    if db.get(PreregisteredAnalysis, project.id) is not None:
+        raise HTTPException(409, "A pre-collection plan is already locked.")
+    if db.scalar(select(DatasetVersion.id).where(DatasetVersion.project_id == project.id).limit(1)):
+        raise HTTPException(409, "Data already exists; a plan cannot be backdated.")
+    if any(not name.strip() or name.strip() != name for name in body.variables):
+        raise HTTPException(422, "Declare nonempty column names without surrounding whitespace.")
+    try:
+        spec = rules.validate(body.model_dump(), body.variables)
+    except rules.PlanError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    row = PreregisteredAnalysis(project_id=project.id, spec_json=spec, spec_sha256=prereg.digest(spec),
+                                locked_by=audit.user_actor(user))
+    db.add(row)
+    audit.record(db, actor=row.locked_by, action="analysis_plan.preregistered", project_id=project.id,
+                 payload={"spec_sha256": row.spec_sha256})
+    db.commit()
+    return _registration_read(row)
+
+
+@router.post("/datasets/{dataset_id}/bind-preregistration", status_code=201)
+def bind_registration(
+    dataset_id: uuid.UUID, project: Project = Depends(project_access(MANAGE_ROLES)),
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    """Bind the immutable, approved specification once. No replacement specification is accepted."""
+    db.refresh(project, with_for_update=True)
+    row = db.get(PreregisteredAnalysis, project.id)
+    if not prereg.required(project) or not gate_is_approved(db, project.id, GateCode.G8) or not prereg.intact(row):
+        raise HTTPException(409, "An intact pre-collection lock and human G8 approval are required.")
+    if row.bound_plan_id is not None:
+        raise HTTPException(409, "The pre-collection plan is already bound.")
+    dataset = _dataset(db, project, dataset_id)
+    if dataset.created_at < row.locked_at or datasets.sha256_hex(dataset.content) != dataset.sha256:
+        raise HTTPException(409, "The dataset predates the lock or fails its integrity check.")
+    try:
+        spec = rules.validate(row.spec_json, dataset.column_names)
+    except rules.PlanError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    plan = AnalysisPlan(project_id=project.id, dataset_id=dataset.id, spec_json=spec,
+                        plan_sha256=rules.plan_hash(spec, dataset.sha256), environment_sha256=rules.environment_hash(),
+                        locked_at=row.locked_at, locked_by=row.locked_by, created_by=str(user.id))
+    db.add(plan)
+    db.flush()
+    row.bound_plan_id = plan.id
+    audit.record(db, actor=audit.user_actor(user), action="analysis_plan.bound", project_id=project.id,
+                 payload={"spec_sha256": row.spec_sha256, "plan_id": str(plan.id), "plan_sha256": plan.plan_sha256,
+                          "dataset_id": str(dataset.id), "dataset_sha256": dataset.sha256})
+    db.commit()
+    return _read(plan, dataset)
 
 
 @router.post("/datasets/{dataset_id}/analysis-plans", status_code=status.HTTP_201_CREATED)

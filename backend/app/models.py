@@ -962,6 +962,18 @@ class DatasetVersion(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
 
 
+class PreregisteredAnalysis(Base):
+    """Owner-frozen specification. Dataset binding adds a reference, never changes the agreed spec."""
+
+    __tablename__ = "preregistered_analyses"
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    spec_json: Mapped[dict] = mapped_column(JSON)
+    spec_sha256: Mapped[str] = mapped_column(String(64))
+    locked_by: Mapped[str] = mapped_column(String(100))
+    locked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
+    bound_plan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("analysis_plans.id"))
+
+
 class AnalysisPlan(Timestamped, Base):
     """A human-chosen analysis plan for one dataset version (M5.3.1, spec 5.9). Once locked it is frozen: the plan
     hash covers the spec, the dataset's SHA-256 and the pinned environment, and nothing edits the row afterwards."""
