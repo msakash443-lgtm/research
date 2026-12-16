@@ -37,16 +37,20 @@ def validate_project_evidence(db: Session, project: Project, paper_ids: Sequence
             raise ValueError("supporting papers must be active sources in this project")
     if cell_ids:
         papers = papers_for_project(db, project)
-        valid: set[str] = set()
-        dimensions = list(DIMENSIONS)
-        for rows, cols in ((dimensions[0], dimensions[1]), (dimensions[0], dimensions[2]), (dimensions[1], dimensions[2])):
-            for layer in (None, ({d for d in dimensions} - {rows, cols}).pop()):
-                matrix = build_matrix(papers, rows, cols, layer)
-                for item in matrix["matrices"]:
-                    valid.update(c["cell_id"] for c in item["cells"])
-                    valid.update(c["cell_id"] for c in item["empty_cells"])
-        if set(cell_ids) - valid:
+        if set(cell_ids) - coverage_cell_ids(papers):
             raise ValueError("matrix evidence must identify a real cell in this project's coverage matrix")
+
+
+def coverage_cell_ids(papers: list[Paper]) -> set[str]:
+    valid: set[str] = set()
+    dimensions = list(DIMENSIONS)
+    for rows, cols in ((dimensions[0], dimensions[1]), (dimensions[0], dimensions[2]), (dimensions[1], dimensions[2])):
+        for layer in (None, ({d for d in dimensions} - {rows, cols}).pop()):
+            matrix = build_matrix(papers, rows, cols, layer)
+            for item in matrix["matrices"]:
+                valid.update(c["cell_id"] for c in item["cells"])
+                valid.update(c["cell_id"] for c in item["empty_cells"])
+    return valid
 
 
 MAX_CANDIDATES = 50
