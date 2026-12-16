@@ -68,6 +68,19 @@ function selectAssistantTab(tabName) {
   ["chat", "ideas", "notes"].forEach((tab) => { $(`#assistant-${tab}-tab`).hidden = tab !== tabName; });
 }
 
+function clearAssistantDrafts() {
+  $("#assistant-form").reset();
+  $("#assistant-note-form").reset();
+  $("#assistant-idea-text").value = "";
+  $("#assistant-note-choices").replaceChildren();
+  assistantIdeaMessageId = null;
+  assistantIdeaOrigin = "human";
+}
+
+function sameAssistantSession(projectId, conversationId) {
+  return state.activeProject?.id === projectId && assistantProjectId === projectId && assistantConversationId === conversationId;
+}
+
 function resetAssistant() {
   assistantLoadToken += 1;
   assistantProjectId = null;
@@ -76,7 +89,11 @@ function resetAssistant() {
   assistantContextData = null;
   assistantMessages = [];
   assistantNotes = [];
-  assistantIdeaMessageId = null;
+  clearAssistantDrafts();
+  for (const id of ["messages", "conversation", "project-context", "idea-list", "note-destination", "suggestions", "gate"]) {
+    $(`#assistant-${id}`).replaceChildren();
+  }
+  selectAssistantTab("chat");
   $("#assistant-panel").classList.remove("is-open");
   $("#assistant-panel").hidden = true;
   $("#assistant-button").setAttribute("aria-expanded", "false");
@@ -192,7 +209,9 @@ function renderAssistantSession(session) {
   assistantConversationList = session.conversations;
   assistantMessages = session.messages;
   assistantNotes = session.notes;
-  assistantIdeaMessageId = [...assistantMessages].reverse().find((message) => message.role === "assistant" && message.status === "completed")?.id || null;
+  if (!$("#assistant-idea-text").value) {
+    assistantIdeaMessageId = [...assistantMessages].reverse().find((message) => message.role === "assistant" && message.status === "completed")?.id || null;
+  }
   const writable = assistantWritable();
   $("#assistant-idea-write-controls").hidden = !writable;
   $("#assistant-idea-readonly").hidden = writable;
@@ -208,6 +227,11 @@ function renderAssistantSession(session) {
 
 async function loadAssistantSession(projectId, conversationId = null) {
   const token = ++assistantLoadToken;
+  if (conversationId !== assistantConversationId) {
+    clearAssistantDrafts();
+    assistantConversationId = null;
+    $("#assistant-messages").replaceChildren();
+  }
   $("#assistant-status").textContent = "Loading project context and conversation…";
   try {
     const session = await assistantClient.load(projectId, conversationId);
@@ -263,7 +287,7 @@ async function saveAssistantIdea(content, messageId, origin) {
       renderAssistantIdeas();
     }
     toast("Idea saved to project memory.");
-    return true;
+    return sameAssistantSession(projectId, conversationId);
   } catch (error) {
     toast(error.message);
     return false;
@@ -282,7 +306,7 @@ async function saveAssistantNote() {
       stage: assistantStage(), text_origin: "human", destination_project_id: destinationProjectId,
     });
     toast(`Note saved to ${state.projects.find((project) => project.id === note.project_id)?.title || "the selected project"}.`);
-    if (assistantProjectId === projectId && state.activeProject?.id === projectId) {
+    if (sameAssistantSession(projectId, conversationId)) {
       $("#assistant-note-form").reset();
       $("#assistant-note-destination").value = projectId;
       await loadAssistantSession(projectId, conversationId);
@@ -971,14 +995,15 @@ $("#assistant-form").addEventListener("submit", async (event) => {
     const noteIds = $$("input[name=assistant-note-id]:checked", $("#assistant-note-choices")).map((input) => input.value);
     try {
       await assistantClient.send(projectId, conversationId, content, noteIds);
-      if (assistantProjectId === projectId && state.activeProject?.id === projectId) {
-        form.reset();
+      if (sameAssistantSession(projectId, conversationId)) {
+        if (form.elements.content.value.trim() === content) form.reset();
         await loadAssistantSession(projectId, conversationId);
       }
     } catch (error) {
-      if (assistantProjectId === projectId) $("#assistant-status").textContent = `Message failed: ${error.message}`;
+      if (!sameAssistantSession(projectId, conversationId)) return;
+      $("#assistant-status").textContent = `Message failed: ${error.message}`;
       toast(error.message);
-      if (assistantProjectId === projectId && state.activeProject?.id === projectId) await loadAssistantSession(projectId, conversationId);
+      await loadAssistantSession(projectId, conversationId);
     }
   });
 });
@@ -998,7 +1023,9 @@ $("#assistant-refine-idea").addEventListener("click", async (event) => {
     const result = await assistantClient.refine(projectId, {
       content, conversation_id: conversationId, message_id: messageId, stage: assistantStage(),
     });
-    if (assistantProjectId !== projectId || state.activeProject?.id !== projectId) return;
+    if (!sameAssistantSession(projectId, conversationId) || assistantIdeaMessageId !== messageId ||
+        $("#assistant-idea-text").value.trim() !== content) return;
+    assistantIdeaMessageId = result.message_id;
     $("#assistant-idea-text").value = result.proposal;
     assistantIdeaOrigin = "ai";
     toast(`Idea refined with ${result.model_id}. Review it before saving.`);

@@ -5,6 +5,12 @@ import { assistantApi, createAssistantClient } from "../assistantClient.js";
 const projectId = "project/one";
 const conversationId = "conversation-1";
 
+test("a missing conversation never silently redirects a draft to the most recent conversation", async () => {
+  const request = makeRequest((path) => path.endsWith("/conversations") ? [{ id: "unrelated" }] : []);
+  await assert.rejects(createAssistantClient(request).load(projectId, conversationId), /no longer available/);
+  assert.ok(!request.calls.some(({ path }) => path.endsWith("/unrelated")));
+});
+
 function makeRequest(handler) {
   const calls = [];
   const request = async (path, options) => {
