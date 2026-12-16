@@ -664,3 +664,4 @@ Required before any participant data is processed (Q4; applies to M4.5, M5.1, M5
 | 2026-12-16 07:33Z | @codex | X.263 | Invitation creation returns generic 202 and does not reveal account existence; authenticated invitee acceptance is explicit and one-time. 12 focused PostgreSQL tests passed, including migration-chain validation. |
 | 2026-12-16 07:33Z | @codex | X.264 | Changed read-role dependencies to WRITE_ROLES and role matrix coverage passed. |
 | 2026-12-16 07:33Z | @codex | X.266 | 7 focused member tests passed on disposable PostgreSQL. |
+| 2026-12-16 07:04Z | @codex | X.233.7 | Owner confirmed project AI setting plus explicit request, not a second toggle. Stage coach tests passed on disposable PostgreSQL. Provider-switch policy remains under review. |
