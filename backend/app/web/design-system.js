@@ -19,11 +19,11 @@ function renderStage(theme, mode) {
   const list = document.getElementById("tokens");
   list.replaceChildren();
   const style = getComputedStyle(root);
-  const names = [];
+  const names = new Set();
   for (const sheet of document.styleSheets) {
     for (const rule of sheet.cssRules) {
-      if (!rule.selectorText || !rule.selectorText.startsWith('[data-theme="' + theme + '"]')) continue;
-      for (const prop of rule.style) if (prop.startsWith("--") && !names.includes(prop)) names.push(prop);
+      if (rule.selectorText !== ":root" && !rule.selectorText?.startsWith('[data-theme="' + theme + '"]')) continue;
+      for (const prop of rule.style) if (prop.startsWith("--")) names.add(prop);
     }
   }
   for (const name of names) {

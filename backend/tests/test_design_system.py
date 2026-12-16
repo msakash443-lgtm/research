@@ -154,6 +154,14 @@ def test_the_reference_page_offers_every_registered_theme_and_both_modes():
     assert set(listed_in_html) <= set(registered_themes()) | {"light", "dark"}
 
 
+def test_reference_stylesheets_supply_all_primitive_token_values():
+    html = (WEB / "design-system.html").read_text(encoding="utf-8")
+    linked = re.findall(r'<link rel="stylesheet" href="/assets/([^"]+)"', html)
+    available = {key for path in linked for key, _ in DECLARATION.findall((WEB / path).read_text(encoding="utf-8"))}
+    required = {key for key, _ in DECLARATION.findall(PRIMITIVES.read_text(encoding="utf-8"))}
+    assert required <= available
+
+
 def test_the_app_page_and_the_offline_shell_link_every_registered_theme_file():
     index = (WEB / "index.html").read_text(encoding="utf-8")
     shell = (WEB / "sw.js").read_text(encoding="utf-8")
