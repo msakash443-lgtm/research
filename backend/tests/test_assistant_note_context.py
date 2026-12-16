@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Note, NoteKind, utcnow
 from app.prompt_registry import load_prompt
-from tests.api_helpers import sign_in_user
+from tests.api_helpers import insert_source, sign_in_user
 
 
 def _note(owner_id: str, project_id: str, body: str) -> str:
@@ -32,6 +32,32 @@ def _ask(fake_llm, monkeypatch, note_ids_by_user: list[str], asker, project_id: 
                       json={"content": "What next?", "note_ids": note_ids_by_user})
     assert sent.status_code == 200, sent.text
     return fake_llm.requests[-1].content.decode()
+
+
+def test_assistant_checks_next_gate_and_excludes_locked_evidence(fake_llm, monkeypatch):
+    owner, _ = sign_in_user("asst-locked-evidence@example.com")
+    pid = owner.post("/api/projects", json={"title": "Privacy"}).json()["id"]
+    hidden = insert_source(pid, title="PRIVATE-TITLE", metadata_verified=True)
+    insert_source(pid, title="VISIBLE-TITLE", metadata_verified=True)
+    assert owner.put(f"/api/projects/{pid}/ai-locks/source/{hidden}").is_success
+    context = owner.get(f"/api/projects/{pid}/assistant/context").json()
+    assert context["pending_gate"] == "G1"
+    assert "EC-1.1" in {item["id"] for item in context["blockers"]}
+    assert hidden not in context["context_ids"]
+    prompt = _ask(fake_llm, monkeypatch, [], owner, pid)
+    assert "VISIBLE-TITLE" in prompt and "PRIVATE-TITLE" not in prompt and hidden not in prompt
+
+
+def test_interleaved_assistant_turns_keep_explicit_pairs_and_skip_refinements():
+    from app.models import AssistantMessage
+    from app.routers.assistant import _answered_turns
+
+    a, b = [AssistantMessage(id=uuid.uuid4(), role="user", status="completed", content=text) for text in ("A", "B")]
+    answers = [AssistantMessage(role="assistant", status="completed", context_ids=[f"question:{q.id}"],
+                                content=f"reply {q.content}") for q in (a, b)]
+    refinement = AssistantMessage(role="assistant", status="completed", context_ids=[], content="unpaired")
+    history = _answered_turns([a, b, *answers, refinement])
+    assert [item.content for item in reversed(history)] == ["A", "reply A", "B", "reply B"]
 
 
 def test_another_members_private_note_is_never_put_in_the_prompt(fake_llm, monkeypatch):
