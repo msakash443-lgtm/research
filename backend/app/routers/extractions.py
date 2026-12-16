@@ -174,10 +174,11 @@ def list_extractions(
 
 @router.get("/verification-queue")
 def verification_queue(
+    schema_name: str | None = None,
     project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db),
 ) -> list[dict]:
     items = []
-    for source, row in current_rows(db, project):
+    for source, row in current_rows(db, project, schema_name=schema_name):
         stale = False
         critical = []
         if row:
@@ -244,7 +245,8 @@ def verify_extraction(
     row = _extraction_or_404(db, project, extraction_id)
     if row.verified_by_human:
         return row
-    if row.id not in {current.id for _, current in current_rows(db, project) if current is not None}:
+    schema_name = row.schema_version.rpartition("@")[0]
+    if row.id not in {current.id for _, current in current_rows(db, project, schema_name=schema_name) if current is not None}:
         raise HTTPException(status.HTTP_409_CONFLICT, "This extraction is no longer the current one for its paper")
     try:
         schema = schema_for_row(db, project, row)

@@ -360,7 +360,13 @@ async function render(root, ctx, poll = null) {
     }
     if (paper.extraction_id && !paper.verified_by_human) {
       const verify = el("button", { className: "quiet-button", text: "Verify extraction" });
-      verify.addEventListener("click", () => { root.dataset.sourceId = paper.source_id; ctx.navigate("verification"); });
+      verify.addEventListener("click", () => {
+        root.dataset.sourceId = paper.source_id;
+        root.dataset.reviewExtraction = paper.extraction_id;
+        root.dataset.reviewProject = ctx.project.id;
+        root.dataset.reviewSchema = selected;
+        ctx.navigate("verification");
+      });
       title.append(verify);
     }
     const action = aiExtractionAction(paper, ctx.canWrite);

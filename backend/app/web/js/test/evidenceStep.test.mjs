@@ -66,6 +66,24 @@ function installApi({ schemas = SCHEMAS, papers = [PAPER], fields = [{ key: "res
 const ctxFor = (id) => ({ project: { id }, canWrite: true, summary: { stage: { suggestions: [] } }, navigate() {}, refresh() {} });
 const matrixCalls = (calls) => calls.filter((call) => call.method === "GET" && /\/evidence-matrix\?/.test(call.path));
 
+test("verification refuses a different extraction even when the paper matches", async () => {
+  const { default: verification } = await import("../steps/verification.js");
+  installApi({ papers: [{ ...PAPER, extraction_id: "selected" }] });
+  const root = new FakeNode("div");
+  const ctx = ctxFor("p1");
+  root.dataset.schemaName = "project:brief";
+  root.dataset.schemaProject = "p1";
+  await evidence.render(root, ctx);
+  button(root, "Verify extraction").listeners.click();
+  globalThis.fetch = async (path) => {
+    assert.match(path, /verification-queue\?schema_name=project%3Abrief$/);
+    return { ok: true, status: 200, text: async () => JSON.stringify([{ source_id: PAPER.source_id, extraction_id: "replacement" }]) };
+  };
+  await verification.render(root, ctx);
+  assert.match(textOf(root), /Extraction changed/);
+  assert.equal(button(root, "Verify critical fields"), undefined);
+});
+
 test("Start AI extraction and the bulk request both send the selected non-default schema", async () => {
   const calls = installApi();
   const root = new FakeNode("div");
