@@ -233,6 +233,7 @@ def test_g3_approval_locks_screening_until_it_is_reopened(world):
         gate.status = GateStatus.approved
         db.commit()
     assert queue(world["owner"], p)["locked"] is True
+    assert set_dual_screen(world["owner"], p, enabled=True).status_code == 409
     assert decide(world["owner"], p, world["ids"][1], "include").status_code == 409
     assert undo(world["owner"], p, s).status_code == 409
     assert queue(world["owner"], p)["counts"]["include"] == 1  # nothing changed
@@ -1166,6 +1167,38 @@ def test_under_dual_screening_the_fetch_waits_for_agreement_then_for_a_ruling(wo
     assert discuss(world["owner"], p, s, stage="full_text").status_code == 201
     assert adjudicate(world["supervisor"], p, s, "include", stage="full_text").status_code == 201
     assert len(_fetch_tasks(p)) == 1
+
+
+def test_switching_to_single_review_queues_only_newly_settled_full_text_includes(world, monkeypatch):
+    _enable_unpaywall(monkeypatch)
+    owner, p, s = world["owner"], world["pid"], world["ids"][0]
+    _give_doi(s)
+    set_dual_screen(owner, p)
+    for reviewer in (owner, world["co_author"]):
+        assert decide(reviewer, p, s, "include").status_code == 201
+    assert decide(owner, p, s, "include", stage="full_text").status_code == 201
+    assert _fetch_tasks(p) == []
+    assert set_dual_screen(owner, p, enabled=False).status_code == 200
+    assert [task.payload["source_id"] for task in _fetch_tasks(p)] == [s]
+
+
+def test_undoing_a_dissenting_vote_queues_the_now_agreed_full_text_include(world, monkeypatch):
+    _enable_unpaywall(monkeypatch)
+    owner, other, p, s = world["owner"], world["co_author"], world["pid"], world["ids"][0]
+    third, uid = sign_in_user(f"third-screen-{uuid.uuid4()}@example.com")
+    with SessionLocal() as db:
+        db.add(ProjectMember(project_id=uuid.UUID(p), user_id=uuid.UUID(uid), role=ProjectRole.co_author))
+        db.commit()
+    _give_doi(s)
+    set_dual_screen(owner, p)
+    for reviewer in (owner, other):
+        assert decide(reviewer, p, s, "include").status_code == 201
+    assert decide(owner, p, s, "include", stage="full_text").status_code == 201
+    assert decide(other, p, s, "exclude", reason_code="E1", stage="full_text").status_code == 201
+    assert decide(third, p, s, "include", stage="full_text").status_code == 201
+    assert _fetch_tasks(p) == []
+    assert undo(other, p, s, stage="full_text").status_code == 201
+    assert [task.payload["source_id"] for task in _fetch_tasks(p)] == [s]
 
 
 def test_a_finished_auto_fetch_is_not_requested_or_audited_again_by_a_later_include(world, monkeypatch):

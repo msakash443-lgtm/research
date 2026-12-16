@@ -5,6 +5,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** Licence-checked PDF retrieval also starts when a voting change or undo settles full-text inclusion. Approved screening must be reopened before switching review modes.
 - **Fixed:** Saving an Assistant note to another project now requires a write role there (reviewers and supervisors are refused) and refuses archived destinations; a note capture can no longer attach to a conversation from another project; captured ideas now record their id in the audit event.
 - **Fixed:** In the Evidence table, papers-as-columns rows now show readable field names, queued and running extractions have their own colour, and selecting a cell marks it and moves focus to the source quote panel, which names the field.
 - **Fixed:** AI extraction now switches to the configured fallback model when the primary model's answer is rejected (for example evidence that is not in the PDF), not only when the primary is unreachable, says in the audit record which pass of a double extraction used it, and records an audit entry when an extraction fails on both models.

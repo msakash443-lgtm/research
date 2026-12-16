@@ -221,7 +221,23 @@ def set_dual_screen(
     """Turn dual-screen mode on or off (owner only). Existing decisions are never rewritten; this only
     changes how new and still-incomplete items are read (M2.4.1)."""
     before = project.dual_screen_enabled
-    project.dual_screen_enabled = payload.enabled
+    if before != payload.enabled:
+        if screening_locked(db, project):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+        decisions = rows_for_stage(db, project, "full_text")
+        newly_included = []
+        for source_id, rows in decisions.items():
+            single = final_decision(rows)
+            _, dual = dual_screen_status(rows)
+            previous, current = (dual, single) if before else (single, dual)
+            if current and current.decision == "include" and (not previous or previous.decision != "include"):
+                newly_included.append(source_id)
+        project.dual_screen_enabled = payload.enabled
+        if newly_included:
+            for source in db.scalars(select(Source).where(
+                Source.project_id == project.id, Source.id.in_(newly_included), Source.merged_into.is_(None),
+            )):
+                _queue_included_fulltext_fetch(db, project, source, audit.user_actor(user))
     project.touch()
     audit.record(
         db, actor=audit.user_actor(user), action="screening.dual_screen_changed", project_id=project.id,
@@ -736,6 +752,9 @@ def undo(
         db, actor=audit.user_actor(user), action="screening.undone", project_id=project.id,
         payload={"source_id": str(source.id), "stage": payload.stage, "decided_by": "human"},
     )
+    if project.dual_screen_enabled and payload.stage == "full_text":
+        db.flush()
+        _queue_fulltext_fetch_if_finally_included(db, project, source, audit.user_actor(user))
     _commit(db)
     db.refresh(row)
     return row
