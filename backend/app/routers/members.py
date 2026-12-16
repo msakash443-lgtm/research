@@ -94,8 +94,9 @@ def remove_member(
     actor: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    db.refresh(project, with_for_update=True)
     member = db.scalar(
-        select(ProjectMember).where(ProjectMember.project_id == project.id, ProjectMember.user_id == user_id)
+        select(ProjectMember).where(ProjectMember.project_id == project.id, ProjectMember.user_id == user_id).with_for_update()
     )
     if member is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
