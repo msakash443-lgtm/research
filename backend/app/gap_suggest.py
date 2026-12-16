@@ -9,6 +9,7 @@ a person accepts through `POST …/gaps` / `POST …/research-questions`.
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from dataclasses import dataclass
 from typing import Any
@@ -88,6 +89,8 @@ class Proposals:
     rejected: list[Rejected]
     model_id: str
     prompt_version: str
+    input_hash: str
+    input_chars: int
 
 
 def _clean(text: str, limit: int) -> str:
@@ -125,7 +128,7 @@ def _validate_ids(raw: list[str], shown: set[str], minimum: int) -> tuple[tuple[
 
 
 def _call(llm: OpenAICompatibleLLM, prompt: Prompt, schema: dict, key: str, question: str | None,
-          candidates: list[dict[str, Any]], sources: list[SourceView]) -> tuple[list[dict], str, str]:
+          candidates: list[dict[str, Any]], sources: list[SourceView]) -> tuple[list[dict], str]:
     nonce = secrets.token_hex(8)
     user = prompt.render_user(
         question=_clean(question or "(not given)", 500), candidates=render_candidates(candidates),
@@ -137,13 +140,14 @@ def _call(llm: OpenAICompatibleLLM, prompt: Prompt, schema: dict, key: str, ques
     leaked = check_answer(text, system_prompt=prompt.system, nonce=nonce)
     if leaked:
         raise SuggestionError(f"The model's suggestions were rejected because they repeated {leaked}.")
-    return items, llm._model, prompt.ref
+    return items, user
 
 
 def suggest_gaps(llm: OpenAICompatibleLLM, question: str | None, candidates: list[dict[str, Any]],
                  sources: list[SourceView]) -> Proposals:
     """Raises an `LLM*Error` or `SuggestionError`; never returns made-up output."""
-    items, model_id, ref = _call(llm, load_prompt(*GAP_PROMPT), GAP_SCHEMA, "gaps", question, candidates, sources)
+    prompt = load_prompt(*GAP_PROMPT)
+    items, user = _call(llm, prompt, GAP_SCHEMA, "gaps", question, candidates, sources)
     shown = {s.id for s in sources[:MAX_SOURCES]}
     kept: list[GapProposal] = []
     rejected: list[Rejected] = []
@@ -159,12 +163,13 @@ def suggest_gaps(llm: OpenAICompatibleLLM, question: str | None, candidates: lis
             rejected.append(Rejected(statement[:200] or "(empty statement)", problem))
         elif len(kept) < MAX_PROPOSALS:
             kept.append(GapProposal(item["type"], statement, ids, reason))
-    return Proposals(kept, rejected, model_id, ref)
+    return Proposals(kept, rejected, llm._model, prompt.ref, hashlib.sha256(user.encode()).hexdigest(), len(user))
 
 
 def suggest_questions(llm: OpenAICompatibleLLM, question: str | None, candidates: list[dict[str, Any]],
                       sources: list[SourceView]) -> Proposals:
-    items, model_id, ref = _call(llm, load_prompt(*RQ_PROMPT), RQ_SCHEMA, "questions", question, candidates, sources)
+    prompt = load_prompt(*RQ_PROMPT)
+    items, user = _call(llm, prompt, RQ_SCHEMA, "questions", question, candidates, sources)
     shown = {s.id for s in sources[:MAX_SOURCES]}
     kept: list[QuestionProposal] = []
     rejected: list[Rejected] = []
@@ -181,4 +186,4 @@ def suggest_questions(llm: OpenAICompatibleLLM, question: str | None, candidates
             rejected.append(Rejected(text[:200] or "(empty question)", problem))
         elif len(kept) < MAX_PROPOSALS:
             kept.append(QuestionProposal(text, qtype, ids, reason))
-    return Proposals(kept, rejected, model_id, ref)
+    return Proposals(kept, rejected, llm._model, prompt.ref, hashlib.sha256(user.encode()).hexdigest(), len(user))
