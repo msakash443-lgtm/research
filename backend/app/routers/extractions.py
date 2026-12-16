@@ -344,13 +344,32 @@ def request_auto_extractions(
         if source.id in extracted_ids:
             outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="completed", detail="An extraction already exists for this schema."))
             continue
-        existing = next((task for task in open_tasks
-                          if (task.payload or {}).get("source_id") == str(source.id)
-                          and ((task.type == AI_EXTRACTION and (task.payload or {}).get("schema_name") == payload.schema_name)
-                               or task.type == FULLTEXT_FETCH)), None)
+        existing = next((task for task in open_tasks if task.type == AI_EXTRACTION
+                         and (task.payload or {}).get("source_id") == str(source.id)
+                         and task.payload.get("schema_name") == payload.schema_name), None)
         if existing is not None:
             outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="already_queued", task_id=existing.id))
             continue
+        fetch = next((task for task in open_tasks if task.type == FULLTEXT_FETCH
+                      and (task.payload or {}).get("source_id") == str(source.id)), None)
+        if fetch is not None and not source.fulltext_path:
+            # Serialize with the worker's final ownership check, not its network call.
+            db.refresh(fetch, with_for_update=True)
+            db.refresh(source, attribute_names=["fulltext_path"])
+            if not source.fulltext_path and fetch.status in (TaskStatus.queued, TaskStatus.running, TaskStatus.blocked, TaskStatus.paused):
+                if fetch.payload.get("fetch_finished"):
+                    outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="manual_upload",
+                                                            detail="The lookup finished without a stored PDF."))
+                    continue
+                requests = fetch.payload.get("extraction_requests", {})
+                already = payload.schema_name in requests or (
+                    fetch.payload.get("auto_extract") and fetch.payload.get("schema_name", "default") == payload.schema_name
+                )
+                if not already:
+                    fetch.payload = {**fetch.payload, "extraction_requests": {**requests, payload.schema_name: actor}}
+                outcomes.append(AiAutoExtractionOutcome(source_id=source.id, status="already_queued" if already else "fetch_queued",
+                                                        task_id=fetch.id))
+                continue
         if source.fulltext_path:
             task = enqueue_task(
                 db, project.id, AI_EXTRACTION,

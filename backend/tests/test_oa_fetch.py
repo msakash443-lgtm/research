@@ -192,6 +192,33 @@ def world():
     return c, pid, sid
 
 
+def test_bulk_request_joins_an_existing_fetch_and_dispatches_each_schema_once(world, oa):
+    from app.models import ProjectExtractionSchema, Project
+
+    client, pid, sid = world
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(pid))
+        db.add(ProjectExtractionSchema(
+            project_id=project.id, name="brief", version=1, label="Brief", description="",
+            fields=[{"key": "research_question", "type": "string", "description": "Question", "critical": False}],
+            based_on="default@1", created_by=project.owner_id,
+        ))
+        db.commit()
+    for stage in ("title_abstract", "full_text"):
+        assert client.post(f"/api/projects/{pid}/screening/decisions", json={
+            "source_id": sid, "stage": stage, "decision": "include",
+        }).status_code == 201
+    for schema in ("default", "project:brief", "project:brief"):
+        response = client.post(f"/api/projects/{pid}/extractions/ai/auto", json={"schema_name": schema})
+        assert response.status_code == 202, response.text
+    assert task_runner.run_one_task()
+    with SessionLocal() as db:
+        tasks = db.scalars(select(Task).where(Task.project_id == uuid.UUID(pid), Task.type == "ai_extraction")).all()
+        assert sorted(task.payload["schema_name"] for task in tasks) == ["default", "project:brief"]
+        assert all(task.payload["source_id"] == sid and task.status == TaskStatus.queued for task in tasks)
+    assert len(oa.fetched) == 1
+
+
 def run(c, pid, sid):
     r = c.post(f"/api/projects/{pid}/sources/{sid}/fulltext/fetch")
     assert r.status_code == 202, r.text
