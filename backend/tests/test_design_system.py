@@ -121,6 +121,13 @@ def test_component_css_uses_no_raw_colours_and_no_pixel_radii():
     assert not radii, f"pixel radii in styles.css: {radii[:5]}"
 
 
+def test_fixed_pixel_text_sizes_are_reserved_for_mobile_inputs():
+    css = STYLES.read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for selector, size in re.findall(r"([^{}]+)\{[^{}]*font-size:\s*([0-9.]+)px", css):
+        assert size == "16" and set(selector.strip().split(",")) <= {"input", "textarea", "select"}, selector
+
+
 def test_styles_css_contains_no_byte_order_mark():
     # A BOM before `:root` is read as U+FEFF, so the browser drops the first rule and theme variables stay unset.
     assert b"\xef\xbb\xbf" not in STYLES.read_bytes(), "styles.css contains a UTF-8 BOM (X.229)"
