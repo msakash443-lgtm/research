@@ -149,6 +149,28 @@ test("clicking a cell marks it, moves focus to the source panel and names the fi
   assert.match(second.className, /evidence-cell-selected/);
 });
 
+test("polling shows a failed PDF fetch while another paper is still running", async (t) => {
+  const timers = [];
+  t.mock.method(globalThis, "setTimeout", (callback) => timers.push(callback));
+  const papers = [{ ...PAPER, task_type: "fulltext_fetch", task_status: "queued", coverage: { level: "abstract" } },
+    { ...PAPER, source_id: "second", task_status: "running" }];
+  installApi({ papers });
+  const root = new FakeNode("div");
+  await evidence.render(root, ctxFor("p1"));
+  assert.match(textOf(root), /PDF retrieval queued/);
+  papers[0].task_status = "failed";
+  papers[0].task_error = "Licence lookup unavailable";
+  await timers.shift()();
+  assert.match(textOf(root), /PDF retrieval failed/);
+  assert.match(textOf(root), /Licence lookup unavailable/);
+  assert.match(textOf(root), /Extraction running/);
+  assert.ok(button(root, "Upload PDF"));
+  assert.equal(button(root, "Retry AI extraction"), undefined);
+  papers[0].task_status = "completed";
+  await timers.shift()();
+  assert.match(textOf(root), /No PDF stored/);
+});
+
 test("a queued or running extraction gets the informational chip, a failed one the error chip", async () => {
   for (const [task_status, chip] of [["running", "status-chip-info"], ["queued", "status-chip-info"], ["failed", "status-chip-error"]]) {
     installApi({ papers: [{ ...PAPER, task_status }] });
