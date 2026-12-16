@@ -63,6 +63,38 @@ def _setup(tag):
     return owner, owner_id, project_id, _document(project_id, owner_id)
 
 
+def test_manuscript_review_snapshot_is_immutable_and_reproducible():
+    owner, owner_id, project_id, document_id = _setup("review-snapshot")
+    content = _doc(_para(_prov_text("A claim.", "s-1", owner_id)))
+    assert _save(owner, project_id, document_id, content, base=0).status_code == 201
+    review = owner.get(f"/api/projects/{project_id}/manuscript-review")
+    assert review.status_code == 200
+    assert review.json()["section_count"] == 1
+    first = owner.post(f"/api/projects/{project_id}/manuscript-review/snapshots")
+    second = owner.post(f"/api/projects/{project_id}/manuscript-review/snapshots")
+    assert first.status_code == 201 and second.status_code == 201
+    assert first.json()["review_hash"] == second.json()["review_hash"]
+    snapshots = owner.get(f"/api/projects/{project_id}/manuscript-review/snapshots")
+    assert snapshots.status_code == 200 and len(snapshots.json()) == 2
+def test_writing_check_is_deterministic_and_reports_outline_and_word_limit():
+    owner, owner_id, project_id, document_id = _setup("writing-check")
+    content = _doc(_para(_prov_text("One two three four five.", "s-1", owner_id)))
+    assert _save(owner, project_id, document_id, content, base=0).status_code == 201
+    result = owner.get(
+        f"/api/projects/{project_id}/documents/{document_id}/writing-check",
+        params={"genre": "imrad", "max_words": 3},
+    )
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["word_count"] == 5
+    assert body["over_limit"] == [{"section": "total", "words": 5, "limit": 3}]
+    assert body["missing_sections"] == ["Methods", "Results", "Discussion"]
+    assert owner.get(
+        f"/api/projects/{project_id}/documents/{document_id}/writing-check",
+        params={"genre": "unknown"},
+    ).status_code == 422
+
+
 def test_first_save_writes_version_one_and_an_inserted_event():
     owner, owner_id, project_id, document_id = _setup("first")
     content = _doc(_para(_prov_text("Care work is unpaid.", "s-1", owner_id)))

@@ -97,7 +97,12 @@ MATRIX = [
     ("GET", "/api/projects/{p}/documents/{doc}/versions/{v}", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/ledger", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/outline", ALL, 200),
+    ("GET", "/api/projects/{p}/manuscript-review", ALL, 200),
+    ("GET", "/api/projects/{p}/manuscript-review/snapshots", ALL, 200),
+    ("POST", "/api/projects/{p}/manuscript-review/snapshots", WRITE, 201),
+    ("POST", "/api/projects/{p}/documents/{doc}/assist", WRITE, 202),
     ("GET", "/api/projects/{p}/documents/{doc}/link-check", ALL, 200),
+    ("GET", "/api/projects/{p}/documents/{doc}/writing-check", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/overclaim-check", ALL, 200),
     ("POST", "/api/projects/{p}/documents/{doc}/versions", WRITE, 201),
     ("POST", "/api/projects/{p}/documents/{doc}/versions/{v}/restore", WRITE, 200),
@@ -255,7 +260,9 @@ MATRIX = [
     ("GET", "/api/projects/{p}/coverage-matrix", ALL, 200),
     ("GET", "/api/projects/{p}/bias-warnings", ALL, 200),
     ("GET", "/api/projects/{p}/design/method-recommendation", ALL, 200),
+    ("GET", "/api/projects/{p}/design/genre-outline", ALL, 200),
     ("GET", "/api/projects/{p}/design/methodology-recommendation", ALL, 200),
+    ("POST", "/api/projects/{p}/design/methodology-advice", WRITE, 200),
     ("GET", "/api/projects/{p}/design/sample-size", ALL, 200),
     ("GET", "/api/projects/{p}/design/saturation-guidance", ALL, 200),
     ("GET", "/api/projects/{p}/ethics-pack", ALL, 200),
@@ -536,7 +543,10 @@ def world(_seeded_world, monkeypatch, fake_llm):
     # Only the synonym-suggestion route calls a model here; give it a well-formed reply.
     fake_llm.handler = lambda r: {"choices": [{"message": {"content": '{"suggestions": []}'}}]}
     def _fake_response(request):
-        if b"current stage" in request.content.lower():
+        lowered = request.content.lower()
+        if b"recommendation" in lowered:
+            return {"choices": [{"message": {"content": '{"advice": "Review the deterministic recommendation.", "cautions": []}'}}]}
+        if b"current stage" in lowered:
             return {"choices": [{"message": {"content": '{"explanation": "Review the listed conditions.", "actions": []}'}}]}
         return {"choices": [{"message": {"content": '{"suggestions": []}'}}]}
     fake_llm.handler = _fake_response
@@ -872,6 +882,10 @@ def _call(world, principal, method, template):
         path += "?target=scoped"
     if method == "GET" and template.endswith(("/design/method-recommendation", "/design/methodology-recommendation")):
         path += "?goal=explore"
+    if method == "GET" and template.endswith("/design/genre-outline"):
+        path += "?genre=imrad"
+    if method == "POST" and template.endswith("/design/methodology-advice"):
+        path += "?goal=explore"
     if method == "GET" and template.endswith("/design/sample-size"):
         path += "?test=correlation&r=0.3"
     if method == "GET" and template.endswith("/design/saturation-guidance"):
@@ -1063,6 +1077,8 @@ def _call(world, principal, method, template):
                                          decision=decision, decided_by="human", decider=who))
             db.commit()
         return world["clients"][principal].post(path, json={"source_id": fresh["id"], "body": "Matrix discussion."})
+    if (method, template) == ("POST", "/api/projects/{p}/documents/{doc}/assist"):
+        body = {"action": "critique"}
     if (method, template) == ("POST", "/api/projects/{p}/documents/{doc}/versions"):
         # Each call saves into its own section, authored by the caller, so a success can't 409 the next principal.
         author = world["clients"][principal].get("/api/auth/me").json().get("id", "anonymous")

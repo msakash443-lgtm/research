@@ -36,6 +36,34 @@ def _request(client, pid, doc_id):
     return client.post(f"/api/projects/{pid}/documents/{doc_id}/draft-suggestion")
 
 
+def _assist(client, pid, doc_id, action):
+    return client.post(f"/api/projects/{pid}/documents/{doc_id}/assist", json={"action": action})
+
+
+def test_section_assist_queues_each_advisory_action(fake_llm):
+    client, pid = _project_with_ai_mode("sd-assist-queue@example.com")
+    doc = _document(client, pid)
+    for action in ("outline", "critique", "language"):
+        response = _assist(client, pid, doc, action)
+        assert response.status_code == 202, response.text
+    with SessionLocal() as db:
+        rows = db.scalars(select(Task).where(Task.project_id == uuid.UUID(pid))).all()
+        assert sorted((row.payload or {}).get("action") for row in rows) == ["critique", "language", "outline"]
+    assert fake_llm.requests == []
+
+
+def test_section_assist_stores_a_suggestion_with_the_action(fake_llm):
+    client, pid = _project_with_ai_mode("sd-assist-handler@example.com")
+    doc = _document(client, pid)
+    _claim(client, pid, doc, text="The sample is diverse.")
+    _reply(fake_llm, {"result": "Ask whether the sampling frame supports this claim."})
+    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test", "action": "critique"})
+    [row] = _suggestions(pid)
+    assert row.action == "critique" and row.target_field == "critique"
+    assert row.content == "Ask whether the sampling frame supports this claim."
+    assert row.prompt_version == "section_assist@1"
+
+
 def _reply(fake_llm, payload):
     fake_llm.handler = lambda request: {"choices": [{"message": {"content": json.dumps(payload)}}]}
 

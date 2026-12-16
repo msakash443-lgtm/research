@@ -1448,6 +1448,17 @@ class ManuscriptOutput(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
     model_id: Mapped[str | None] = mapped_column(String(255))
     prompt_version: Mapped[str | None] = mapped_column(String(100))
+class ManuscriptReviewSnapshot(Base):
+    """Immutable deterministic manuscript review assembled from the saved section versions."""
+    __tablename__ = "manuscript_review_snapshots"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    review_json: Mapped[dict] = mapped_column(JSON)
+    review_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ReviewComment(Timestamped, Base):
     """Structured, auditable reviewer feedback for a project document (M7.1)."""
 
