@@ -399,7 +399,11 @@ def test_a_note_from_another_user_is_refused_even_when_filed_to_this_project():
     owner, _, project_id, document_id = _setup("from-note-other-user")
     coauthor, _ = sign_in_user("doc-coauthor-from-note@example.com")
     invited = owner.post(f"/api/projects/{project_id}/members", json={"email": "doc-coauthor-from-note@example.com", "role": "co_author"})
-    assert invited.status_code == 201, invited.text
+    assert invited.status_code == 202, invited.text
+    accepted = coauthor.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    )
+    assert accepted.status_code == 201, accepted.text
     their_note = _note(coauthor, project_id=project_id)
 
     response = _from_note(owner, project_id, document_id, their_note)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 
-ARC_PACKAGES = {"crawl4ai", "scholarly", "tavily-python", "pymupdf"}
+ARC_PACKAGES = {"tavily-python", "pymupdf"}
 DEV_PACKAGES = {"pytest", "pytest-xdist"}
 # Import names of the ARC packages (PyMuPDF imports as `fitz` or `pymupdf`).
 ARC_MODULES = {"crawl4ai", "scholarly", "tavily", "fitz", "pymupdf"}

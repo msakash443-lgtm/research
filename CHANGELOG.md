@@ -5,6 +5,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** ARC retrieval now reports when Google Scholar search is unavailable instead of presenting an empty paper list as a completed search.
 - **Fixed:** Licence-checked PDF retrieval also starts when a voting change or undo settles full-text inclusion. Approved screening must be reopened before switching review modes.
 - **Fixed:** Experimental studies can lock the analysis specification before collecting data. After human G8 approval, the owner can bind that specification once to a matching dataset without changing the tests, variables or seed.
 - **Fixed:** Gap and research-question suggestions now exclude retracted, unverified and AI-locked papers before building candidate descriptions. Each suggestion records a fingerprint of the model input.

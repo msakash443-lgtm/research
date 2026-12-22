@@ -16,6 +16,7 @@ from arc_retrieval.retrieval_api import (
     MAX_WEB_RESULTS,
     create_retrieval_app,
 )
+from arc_retrieval.web import agent as agent_module
 from arc_retrieval.web.agent import WebSearchAgentResult
 from arc_retrieval.web.crawler import CrawlResult
 from arc_retrieval.web.pdf_extractor import PDFContent
@@ -129,6 +130,67 @@ def test_response_items_and_fields_are_truncated(client, fake_agent):
 
 
 # --- serialisation ------------------------------------------------------------
+
+
+def test_missing_scholarly_is_reported_without_discarding_web_results(client, monkeypatch):
+    def missing_scholar():
+        raise ImportError("scholarly is not installed")
+
+    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
+    monkeypatch.setattr(agent_module, "GoogleScholarClient", missing_scholar)
+    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
+                        lambda self, result, queries: result.web_results.append(
+                            SearchResult(title="Web hit", url="https://example.org", snippet="Found")
+                        ))
+    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_crawling",
+                        lambda self, result, urls: None)
+    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["google_scholar_status"] == "unavailable"
+    assert response.json()["scholar_papers"] == []
+    assert response.json()["web_results"][0]["title"] == "Web hit"
+
+
+def test_zero_requested_scholar_results_is_not_reported_as_unavailable(client, monkeypatch):
+    def unexpected_scholar():
+        raise AssertionError("disabled search must not load scholarly")
+
+    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
+    monkeypatch.setattr(agent_module, "GoogleScholarClient", unexpected_scholar)
+    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
+                        lambda self, result, queries: None)
+    response = client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0}, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["google_scholar_status"] == "not_requested"
+
+
+def test_completed_scholar_search_with_no_matches_is_not_unavailable(client, monkeypatch):
+    class EmptyScholar:
+        def search(self, topic, *, limit):
+            return []
+
+    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
+    monkeypatch.setattr(agent_module, "GoogleScholarClient", EmptyScholar)
+    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
+                        lambda self, result, queries: None)
+    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["google_scholar_status"] == "completed"
+    assert response.json()["scholar_papers"] == []
+
+
+def test_failed_scholar_search_is_not_reported_as_completed(client, monkeypatch):
+    class BrokenScholar:
+        def search(self, topic, *, limit):
+            raise RuntimeError("search service unavailable")
+
+    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
+    monkeypatch.setattr(agent_module, "GoogleScholarClient", BrokenScholar)
+    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
+                        lambda self, result, queries: None)
+    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["google_scholar_status"] == "failed"
 
 
 def test_pdf_url_comes_from_path_and_failed_extractions_are_dropped(client, fake_agent):
