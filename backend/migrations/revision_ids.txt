@@ -121,3 +121,6 @@
 20261123_0106 assistant_note_titles
 20261125_0112 merge_heads
 20261129_0113 reconcile_assistant_schema
+20261216_0113 preregistered_analyses
+20261216_0114 project_invites
+20261216_0115 manuscript_review_snapshots

@@ -1,9 +1,10 @@
 """Store explicit project invitations until the invitee accepts."""
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 revision = "20261216_0114"
-down_revision = "20261125_0112"
+down_revision = "20261216_0113"
 branch_labels = None
 depends_on = None
 
@@ -14,7 +15,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("project_id", sa.Uuid(), sa.ForeignKey("projects.id"), nullable=False),
         sa.Column("email", sa.String(320), nullable=False),
-        sa.Column("role", sa.Enum("owner", "co_author", "supervisor", "reviewer", name="project_role"), nullable=False),
+        sa.Column("role", postgresql.ENUM("owner", "co_author", "supervisor", "reviewer", name="project_role", create_type=False), nullable=False),
         sa.Column("invited_by", sa.Uuid(), sa.ForeignKey("users.id"), nullable=False),
         sa.Column("accepted_at", sa.DateTime(timezone=True)),
         sa.Column("accepted_by", sa.Uuid(), sa.ForeignKey("users.id")),

@@ -43,6 +43,8 @@ PUBLISHED_CHECKSUMS = {
     "front_matter_highlights.v1.toml": "6272f847883f2e296ffbaefefbe2b3ffad2f9c4753b80369bb7a2a64105009dc",
     "front_matter_keywords.v1.toml": "081be621ff191c133b7e0020f3fa16e4dcf1d9a30d73308bdff10b572b3b1783",
     "qual_code_suggestions.v1.toml": "aa02dc07add26fdbdcca3f2ec8b3f902187570e52eced8b6eb7181800c332267",
+    "methodology_advice.v1.toml": "7efcfc17daa3d1e971f019dfa9480c1c964fa4914c8d9e6a3cd28137a59aff19",
+    "section_assist.v1.toml": "0881a8a17225d2d6cb50b0324c7a2b2f6d694ea2680928fe397f5adc82551408",
 }
 
 def _write(tmp_path, name, body):

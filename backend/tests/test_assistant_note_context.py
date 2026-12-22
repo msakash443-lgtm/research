@@ -24,6 +24,15 @@ def _note(owner_id: str, project_id: str, body: str) -> str:
         return str(note.id)
 
 
+def _accept_invitation(owner, invitee, project_id: str, email: str, role: str) -> None:
+    response = owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": role})
+    assert response.status_code == 202, response.text
+    accepted = invitee.post(
+        f"/api/projects/{project_id}/members/invitations/{response.json()['invitation_id']}/accept"
+    )
+    assert accepted.status_code == 201, accepted.text
+
+
 def _ask(fake_llm, monkeypatch, note_ids_by_user: list[str], asker, project_id: str) -> str:
     monkeypatch.setattr(get_settings(), "research_assistant_enabled", True)
     fake_llm.handler = lambda request: {"choices": [{"message": {"content": json.dumps({"answer": "ok"})}}]}
@@ -64,7 +73,7 @@ def test_another_members_private_note_is_never_put_in_the_prompt(fake_llm, monke
     owner, owner_id = sign_in_user("asst-note-owner@example.com")
     project_id = owner.post("/api/projects", json={"title": "Assistant"}).json()["id"]
     member, member_id = sign_in_user("asst-note-member@example.com")
-    owner.post(f"/api/projects/{project_id}/members", json={"email": "asst-note-member@example.com", "role": "co_author"})
+    _accept_invitation(owner, member, project_id, "asst-note-member@example.com", "co_author")
     private = _note(owner_id, project_id, "OWNER-PRIVATE-NOTE-TEXT")
     mine = _note(member_id, project_id, "MEMBER-OWN-NOTE-TEXT")
     prompt = _ask(fake_llm, monkeypatch, [private, mine], member, project_id)
@@ -226,8 +235,7 @@ def test_capture_note_needs_a_write_role_in_the_destination_project(monkeypatch)
     read_only_id = owner.post("/api/projects", json={"title": "Read only"}).json()["id"]
     writable_id = owner.post("/api/projects", json={"title": "Writable"}).json()["id"]
     for project_id, role in ((source_id, "co_author"), (read_only_id, "reviewer"), (writable_id, "co_author")):
-        added = owner.post(f"/api/projects/{project_id}/members", json={"email": "asst-cap-dest-member@example.com", "role": role})
-        assert added.status_code in (200, 201), added.text
+        _accept_invitation(owner, member, project_id, "asst-cap-dest-member@example.com", role)
     conv = member.post(f"/api/projects/{source_id}/assistant/conversations", json={"title": "t"}).json()["id"]
     assert _capture_note(member, source_id, conv, destination_project_id=read_only_id).status_code == 404
     assert _capture_note(member, source_id, conv, destination_project_id=writable_id).status_code == 201

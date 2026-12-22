@@ -21,6 +21,7 @@ from app.prompt_registry import load_prompt
 from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/projects/{project_id}/design", tags=["design"])
+METHODOLOGY_ADVICE_PROMPT = ("methodology_advice", 1)
 
 
 @router.get("/method-recommendation")
@@ -92,7 +93,7 @@ def methodology_advice(
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     require_ai_on(project)
-    prompt = load_prompt("methodology_advice", 1)
+    prompt = load_prompt(*METHODOLOGY_ADVICE_PROMPT)
     rendered = json.dumps(recommendation, sort_keys=True, ensure_ascii=False)
     try:
         llm = llm_for_project(get_settings(), project, purpose="methodology_advice")
