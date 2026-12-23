@@ -77,6 +77,14 @@ export function extractionState(paper) {
       ? { text: "Human verified", tone: "success" }
       : { text: "Needs human review", tone: "warning" };
   }
+  if (paper.task_type === "fulltext_fetch") {
+    switch (paper.task_status) {
+      case "failed": return { text: "PDF retrieval failed. Retry the OA lookup or upload a PDF.", tone: "error" };
+      case "completed": return { text: "No PDF stored. Upload a permitted copy.", tone: "warning" };
+      case "queued": case "running": return { text: `PDF retrieval ${paper.task_status}`, tone: "info" };
+      case "blocked": case "paused": return { text: `PDF retrieval ${paper.task_status}`, tone: "warning" };
+    }
+  }
   switch (paper.task_status) {
     case "failed": return { text: "Extraction failed. You can retry it.", tone: "error" };
     case "queued": return { text: "Extraction queued: waiting for a worker", tone: "info" };
@@ -89,7 +97,7 @@ export function extractionState(paper) {
 }
 
 export function startExtractionLabel(paper) {
-  return paper.task_status === "failed" ? "Retry AI extraction" : "Start AI extraction";
+  return paper.task_type !== "fulltext_fetch" && paper.task_status === "failed" ? "Retry AI extraction" : "Start AI extraction";
 }
 
 // The schema the researcher picked, remembered on the shared step container. It only applies to the project it was

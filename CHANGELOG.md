@@ -5,7 +5,23 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
-- **Fixed:** X.266: removing a project member now waits for other membership changes on the same project, so two owners removing each other at the same moment can no longer leave a project without an owner.
+- **Fixed:** ARC retrieval now reports when Google Scholar search is unavailable instead of presenting an empty paper list as a completed search.
+- **Fixed:** Licence-checked PDF retrieval also starts when a voting change or undo settles full-text inclusion. Approved screening must be reopened before switching review modes.
+- **Fixed:** Experimental studies can lock the analysis specification before collecting data. After human G8 approval, the owner can bind that specification once to a matching dataset without changing the tests, variables or seed.
+- **Fixed:** Gap and research-question suggestions now exclude retracted, unverified and AI-locked papers before building candidate descriptions. Each suggestion records a fingerprint of the model input.
+- **Fixed:** Literature summaries require final full-text inclusion, omit gaps without qualifying evidence and preserve section references and gap evidence in Markdown.
+- **Added:** Manuscript review can be assembled deterministically and stored as an immutable, hash-identified snapshot; snapshots never alter manuscript sections.
+- **Added:** Section assistance can propose outline, critique or language suggestions from bound claims; each result remains a reviewable suggestion and never changes a manuscript section automatically.
+- **Added:** Methodology advice is available as a model-backed suggestion with recorded prompt/model/input provenance; genre outlines and deterministic writing checks remain advisory and never alter manuscript text.
+- **Fixed:** Bulk requests made during an open-access lookup retain each requested schema and requester. A successful lookup queues each requested extraction once.
+- **Fixed:** The evidence table refreshes individual task changes during bulk work and distinguishes PDF lookup failures from extraction failures.
+- **Fixed:** Verify extraction opens the exact paper and schema selected in Evidence. If it has been superseded, the reviewer must choose again.
+- **Fixed:** Stage coach recommendations show the project condition and link to its review screen. Model text cannot supply the destination.
+- **Fixed:** Research Assistant excludes AI-locked papers, checks the next gate and pairs replies with their questions even when requests overlap. Older messages remain visible but are not sent as history without an explicit question link.
+- **Fixed:** Switching projects or conversations clears unsaved Assistant drafts and note selections. Reloading a conversation preserves the reply selected for refinement.
+- **Fixed:** The Assistant launcher now uses the selected theme’s text sizes and panel corners.
+- **Fixed:** The design reference lists spacing, typography, motion and editor provenance tokens alongside each theme’s colours.
+- **Fixed:** Member removal locks the project and membership row before checking the last-owner invariant, preventing concurrent removals from leaving a project without an owner.
 - **Fixed:** When a scheduled search alert re-run is refused (for example the alert was removed or its search can no longer be re-run), the task now fails right away with the reason instead of being retried several times with a hidden internal error.
 - **Fixed:** Saving an Assistant note to another project now requires a write role there (reviewers and supervisors are refused) and refuses archived destinations; a note capture can no longer attach to a conversation from another project; captured ideas now record their id in the audit event.
 - **Fixed:** In the Evidence table, papers-as-columns rows now show readable field names, queued and running extractions have their own colour, and selecting a cell marks it and moves focus to the source quote panel, which names the field.

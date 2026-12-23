@@ -16,9 +16,13 @@ def _world():
     owner, _ = sign_in_user("blind-art-owner@example.com")
     project_id = owner.post("/api/projects", json={"title": "Blinded"}).json()["id"]
     mine, mine_id = sign_in_user("blind-art-mine@example.com")
-    _, other_id = sign_in_user("blind-art-other@example.com")
-    for email in ("blind-art-mine@example.com", "blind-art-other@example.com"):
-        owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": "reviewer"})
+    other, other_id = sign_in_user("blind-art-other@example.com")
+    for email, client in (("blind-art-mine@example.com", mine), ("blind-art-other@example.com", other)):
+        invited = owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": "reviewer"})
+        assert invited.status_code == 202
+        assert client.post(
+            f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+        ).status_code == 201
     with SessionLocal() as db:
         for actor, ref in ((mine_id, "d-mine"), (other_id, "d-other")):
             register_artifact(db, uuid.UUID(project_id), SCREENING_DECISION_KIND, ref, ProjectStage.screened, actor=actor)

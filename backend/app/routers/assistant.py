@@ -11,7 +11,8 @@ from app import audit, exit_conditions as ec, stage_machine
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access, project_role, refuse_if_archived
 from app.database import get_db
 from app.config import get_settings
-from app.gates import GATE_APPROVER_ROLES, GATE_STAGES
+from app.gates import GATE_APPROVER_ROLES
+from app.ai_item_locks import locked_uuids
 from app.models import (
     Artifact, ArtifactStatus, AssistantConversation, AssistantMessage, ContextKind, Gate, GateStatus,
     Note, NoteKind, NoteRevision, Project, ResearchContextItem, Source, User, utcnow,
@@ -53,14 +54,18 @@ def _selected_note_context(db: Session, project: Project, user: User, note_ids: 
 
 def _context(db: Session, project: Project, user: User) -> dict:
     options = stage_machine.next_options(db, project)
-    conditions = ec.conditions(db, project, project.stage)
-    pending = next((code.value for code, stage in GATE_STAGES.items() if stage == project.stage), None)
+    conditions = [condition for option in options for condition in ec.conditions(db, project, option.stage)]
+    pending = next((option.gate.value for option in options
+                    if option.gate and option.gate_status != GateStatus.approved), None)
     blockers = [{"id": c.id, "message": c.message, "fix": c.fix, "met": c.met} for c in conditions if not c.met]
     gates = db.scalars(select(Gate).where(Gate.project_id == project.id)).all()
     gate_state = [{"code": gate.code.value, "status": gate.status.value, "approver_roles": [role.value for role in GATE_APPROVER_ROLES[gate.code]]} for gate in gates]
     decisions = db.scalars(select(ResearchContextItem).where(ResearchContextItem.project_id == project.id, ResearchContextItem.kind == ContextKind.decision, ResearchContextItem.retired_at.is_(None)).order_by(ResearchContextItem.created_at.desc()).limit(20)).all()
     stale = db.scalars(select(Artifact).where(Artifact.project_id == project.id, Artifact.status == ArtifactStatus.stale)).all()
-    evidence = db.scalars(select(Source).where(Source.project_id == project.id, Source.metadata_verified.is_(True), Source.merged_into.is_(None)).order_by(Source.created_at.desc()).limit(25)).all()
+    evidence = db.scalars(select(Source).where(
+        Source.project_id == project.id, Source.metadata_verified.is_(True), Source.merged_into.is_(None),
+        Source.id.not_in(locked_uuids(db, project.id, "source")),
+    ).order_by(Source.created_at.desc()).limit(25)).all()
     return {
         "stage": project.stage.value,
         "pending_gate": pending,
@@ -136,6 +141,7 @@ def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, pr
     context = _context(db, project, user)
     nonce = secrets.token_hex(8)
     selected_notes = _selected_note_context(db, project, user, payload.note_ids, nonce)
+    context["context_ids"].append(f"question:{question.id}")
     context["context_ids"].extend(note["id"] for note in selected_notes)
     # Earlier turns only: answered question/answer pairs. Never the question just saved (it is sent as the question),
     # never a failed attempt's error text, nor the question it failed to answer, nor capture sources. Each message is
@@ -178,14 +184,18 @@ MAX_HISTORY_MESSAGES = 12
 
 def _answered_turns(messages: list[AssistantMessage]) -> list[AssistantMessage]:
     """Oldest first in, newest first out: completed assistant messages and the user message each one answered."""
+    # Concurrent replies can arrive out of order. Never infer a link for legacy or refinement messages.
+    questions = {f"question:{m.id}": m for m in messages if m.role == "user" and m.status == "completed"}
     kept = []
-    for index, message in enumerate(messages):
-        if message.role == "assistant":
-            if message.status == "completed":
-                kept.append(message)
-        elif index + 1 < len(messages) and messages[index + 1].role == "assistant" and messages[index + 1].status == "completed":
-            kept.append(message)
-    return list(reversed(kept[-MAX_HISTORY_MESSAGES:]))
+    for answer in reversed(messages):
+        if answer.role != "assistant" or answer.status != "completed":
+            continue
+        question = next((questions[key] for key in answer.context_ids or () if key in questions), None)
+        if question is not None:
+            kept.extend((answer, question))
+            if len(kept) == MAX_HISTORY_MESSAGES:
+                break
+    return kept
 
 
 def _history_block(messages: list[AssistantMessage], nonce: str) -> str:

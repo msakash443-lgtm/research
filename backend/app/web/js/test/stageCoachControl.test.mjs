@@ -12,7 +12,7 @@ class FakeNode {
 }
 globalThis.document = { createElement: (tag) => new FakeNode(tag), createTextNode: (text) => Object.assign(new FakeNode("#text"), { textContent: text }) };
 
-const { aiCoachControl } = await import("../steps/common.js");
+const { aiCoachControl } = await import("../steps/frame.js");
 const overview = (await import("../steps/overview.js")).default;
 const walk = (node) => [node, ...node.children.filter((child) => child instanceof FakeNode).flatMap(walk)];
 const textOf = (node) => walk(node).map((item) => item.textContent).join(" ");
@@ -36,6 +36,15 @@ test("the explanation is shown with its model and prompt version", async () => {
   assert.match(text, /Verify the extraction/);
   assert.match(text, /EC-5\.1: Review it\./);
   assert.match(text, /local-model \(stage_coach@2\)/);
+});
+
+test("coach links to the actual stage condition, not a destination from model text", async () => {
+  const condition = { id: "EC-4.1", message: "G3 is pending", fix: "Screening: approve G3" };
+  const box = aiCoachControl({ ...ctx, summary: { stage: { next: [{ conditions: [condition] }] } } });
+  reply(200, { explanation: "Review", actions: [{ condition_id: condition.id, text: "https://example.org" }] });
+  await askButton(box).listeners.click();
+  assert.match(textOf(box), /G3 is pending/);
+  assert.deepEqual(walk(box).filter((n) => n.tagName === "a").map((n) => n.href), ["#/p/p1/approvals"]);
 });
 
 test("a refusal such as AI being off is shown, and the button works again", async () => {

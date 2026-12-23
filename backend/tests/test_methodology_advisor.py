@@ -90,9 +90,48 @@ def test_invalid_research_type_and_goal_are_rejected():
 def test_methodology_recommendation_route_rejects_invalid_goal():
     client = sign_in("methodology-advisor-route@example.com")
     project_id = create_project(client, "Methodology advisor route")
-
     response = client.get(
         f"/api/projects/{project_id}/design/methodology-recommendation", params={"goal": "bogus"}
     )
-
     assert response.status_code == 422
+
+
+def test_genre_outline_route_is_deterministic_and_refuses_unknown_genres():
+    client = sign_in("genre-outline-route@example.com")
+    project_id = create_project(client, "Genre outline route")
+    response = client.get(f"/api/projects/{project_id}/design/genre-outline", params={"genre": "imrad"})
+    assert response.status_code == 200
+    assert response.json()["sections"] == ["Introduction", "Methods", "Results", "Discussion"]
+    assert client.get(f"/api/projects/{project_id}/design/genre-outline", params={"genre": "blog"}).status_code == 422
+
+
+def test_methodology_advice_is_a_suggestion_with_model_and_input_provenance(fake_llm):
+    from app.database import SessionLocal
+    from app.models import AiSuggestion
+
+    client = sign_in("methodology-advice@example.com")
+    project_id = create_project(client, "Methodology advice")
+    fake_llm.handler = lambda request: {
+        "choices": [{"message": {"content": '{"advice":"Consider a preregistered comparison.","cautions":["Check assumptions."]}'}}]
+    }
+    response = client.post(f"/api/projects/{project_id}/design/methodology-advice", params={"goal": "compare_groups"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["model_id"] == "fake-model"
+    assert body["prompt_version"] == "methodology_advice@1"
+    assert "Suggestions only" in body["note"]
+    assert len(fake_llm.requests) == 1
+    with SessionLocal() as db:
+        suggestion = db.get(AiSuggestion, body["suggestion_id"])
+        assert suggestion is not None
+        assert suggestion.target_kind == "methodology"
+        assert suggestion.input_hash and suggestion.input_chars
+
+
+def test_methodology_advice_respects_ai_off_and_never_calls_model(fake_llm):
+    client = sign_in("methodology-advice-off@example.com")
+    project_id = create_project(client, "Methodology advice off")
+    assert client.put(f"/api/projects/{project_id}/ai-settings", json={"ai_involvement": "off"}).status_code == 200
+    response = client.post(f"/api/projects/{project_id}/design/methodology-advice", params={"goal": "explore"})
+    assert response.status_code == 409
+    assert fake_llm.requests == []

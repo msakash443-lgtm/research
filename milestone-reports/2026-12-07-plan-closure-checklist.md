@@ -61,7 +61,7 @@ Close the research-automation plan with verified implementation, required Postgr
 - Owner-authorized Qwen2.5-7B-Instruct GGUF Q4_K_M was downloaded and live chat-probed successfully; extraction completion remains pending because the real task is non-terminal.
 - [ ] 4. Owner-present human walkthroughs are completed for the critical-path tasks.
 - Human acceptance packet created at `milestone-reports/2026-12-08-human-acceptance-checklist.md`; all verdict fields remain pending.
-- [ ] 5. M8.9 is approved before M8.10 implementation/acceptance.
+- [x] 5. M8.9 has human approval before M8.10 implementation/acceptance; AKASH M S approved `docs/wireframes/figures-screen.html` as-is on 2026-12-17, and Ms. Archana R Nambiar independently accepted it on 2026-12-17.
 - [ ] 6. Independent reviewers issue task-specific verdicts; builders do not self-accept.
 - [ ] 7. Every `[?]`, `[!]`, and `[ ]` task receives `[x]`, `[-]`, or a documented owner-approved blocker state.
 - [x] 8. Duplicate task IDs are reconciled without deleting historical audit records.

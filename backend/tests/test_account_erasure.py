@@ -85,9 +85,13 @@ def test_audit_trail_is_kept_and_records_the_erasure():
 
 def test_sole_owner_of_a_shared_project_must_hand_over_first():
     owner, owner_id = _login_uuid("sole-owner@example.com")
-    _login_uuid("teammate@example.com")
+    teammate, _ = _login_uuid("teammate@example.com")
     project_id = owner.post("/api/projects", json={"title": "Team"}).json()["id"]
-    owner.post(f"/api/projects/{project_id}/members", json={"email": "teammate@example.com", "role": "co_author"})
+    invited = owner.post(f"/api/projects/{project_id}/members", json={"email": "teammate@example.com", "role": "co_author"})
+    assert invited.status_code == 202
+    assert teammate.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
 
     response = _erase(owner, "sole-owner@example.com")
 
@@ -99,9 +103,13 @@ def test_sole_owner_of_a_shared_project_must_hand_over_first():
 
 def test_erasure_allowed_once_another_owner_exists_and_membership_is_kept():
     owner, owner_id = _login_uuid("first-owner@example.com")
-    _, second_id = _login_uuid("second-owner@example.com")
+    second, second_id = _login_uuid("second-owner@example.com")
     project_id = owner.post("/api/projects", json={"title": "Team"}).json()["id"]
-    owner.post(f"/api/projects/{project_id}/members", json={"email": "second-owner@example.com", "role": "owner"})
+    invited = owner.post(f"/api/projects/{project_id}/members", json={"email": "second-owner@example.com", "role": "owner"})
+    assert invited.status_code == 202
+    assert second.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
 
     assert _erase(owner, "first-owner@example.com").status_code == 204
 
@@ -109,7 +117,6 @@ def test_erasure_allowed_once_another_owner_exists_and_membership_is_kept():
     members = db.scalars(select(ProjectMember.user_id).where(ProjectMember.project_id == uuid.UUID(project_id))).all()
     assert owner_id in members and second_id in members
     db.close()
-    second, _ = _login_uuid("second-owner@example.com")
     listed = second.get(f"/api/projects/{project_id}/members").json()
     assert any(m["email"].endswith("@erased.invalid") for m in listed)
 

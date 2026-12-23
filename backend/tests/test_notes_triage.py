@@ -32,10 +32,12 @@ def _promote(client, note_id, kind, content, **extra):
 
 
 def _invite(owner, project_id, email, role):
-    # The invitee must have signed in once so that the account exists.
-    sign_in_user(email)
+    invitee, _ = sign_in_user(email)
     response = owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": role})
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
+    invitation_id = response.json()["invitation_id"]
+    accepted = invitee.post(f"/api/projects/{project_id}/members/invitations/{invitation_id}/accept")
+    assert accepted.status_code == 201, accepted.text
 
 
 def test_unfiled_note_is_invisible_to_everyone_but_its_author():

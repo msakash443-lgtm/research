@@ -75,6 +75,51 @@ def test_conflicts_in_the_summary_use_only_eligible_papers_and_carry_pages():
     assert all(f["page"] == 3 for f in data["conflicts"][0]["findings"])
 
 
+def test_summary_drops_undone_inclusion_and_gaps_that_lost_required_support():
+    from app.models import Gap
+
+    client, project, _ = _world()
+    first = make_included(client, project, "First")
+    second = make_included(client, project, "Second")
+    with SessionLocal() as db:
+        db.add(Gap(project_id=uuid.UUID(project), statement="Joint gap", type="empirical",
+                   supporting_paper_ids=[first, second], created_by="tester"))
+        db.commit()
+    assert summary(client, project).json()["gaps"][0]["statement"] == "Joint gap"
+    assert client.post(f"/api/projects/{project}/screening/decisions/undo",
+                       json={"source_id": second, "stage": "full_text"}).status_code == 201
+    data = summary(client, project).json()
+    assert any(e["source_id"] == second and e["reason"] == "not_included" for e in data["excluded"])
+    assert data["gaps"] == []
+    assert {f["source_id"] for t in data["themes"] for f in t["findings"]} == {first}
+
+
+def test_summary_keeps_section_locators_and_validates_future_research_provenance():
+    from sqlalchemy import select
+    from app.models import Gap
+
+    client, project, _ = _world()
+    first = make_included(client, project, "Section only")
+    second = make_included(client, project, "Second")
+    with SessionLocal() as db:
+        row = db.scalar(select(Extraction).where(Extraction.source_id == uuid.UUID(first)))
+        row.fields_json = {**row.fields_json, "future_research": ["Study replication"],
+                           "method": {"design": "survey"}, "sample": {"population": "nurses"}}
+        row.evidence_spans = {"key_findings": {"quote": "Results text", "section": "Results"},
+                              "future_research": {"quote": "Repeat study", "section": "Discussion"}}
+        entry = {"statement": "Study replication", "source_id": first, "extraction_id": str(row.id)}
+        db.add(Gap(project_id=uuid.UUID(project), statement="Next steps", type="empirical", created_by="tester",
+                   supporting_paper_ids=[first, second], matrix_cell_ids=["method=survey|population=nurses"],
+                   future_research=[entry, dict(entry, extraction_id=str(uuid.uuid4()))]))
+        db.commit()
+    gap = summary(client, project).json()["gaps"][0]
+    assert [item["extraction_id"] for item in gap["future_research"]] == [entry["extraction_id"]]
+    text = summary(client, project, "?format=md").text
+    assert f"[source {first}, section Results]" in text
+    assert f"Study replication [source {first}, section Discussion]" in text
+    assert "coverage cell: method=survey|population=nurses" in text
+
+
 def test_markdown_format_lists_exclusions_and_cites_source_ids():
     client, project, _ = _world()
     good = make_included(client, project, "Good paper")

@@ -111,6 +111,7 @@ def _serialize(result) -> dict:
             {"title": r.title, "url": r.url, "snippet": r.snippet, "content": _truncate(r.content)}
             for r in result.web_results[:MAX_ITEMS_PER_KIND]
         ],
+        "google_scholar_status": result.google_scholar_status,
         "scholar_papers": [
             {
                 "title": p.title,

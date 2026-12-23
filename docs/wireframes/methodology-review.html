@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Methodology advisor and manuscript review wireframe</title>
+<link rel="stylesheet" href="wireframe.css">
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,36%);gap:16px;padding:20px;max-width:1200px;margin:auto}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:14px}.muted{color:var(--muted);font-size:13px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.badge{border-radius:999px;padding:3px 8px;background:var(--warm);font-size:12px}.finding{border-left:4px solid var(--teal);padding:9px;margin:8px 0;background:#fafafa}.finding strong{display:block}.section{border-top:1px solid var(--line);padding:12px 0}.section:first-child{border-top:0}.snapshot{background:#eef6f2;border:1px solid #9bc7af}.button{background:var(--teal);color:#fff;border:0;border-radius:6px;padding:8px 12px;font-weight:650}@media(max-width:760px){main{grid-template-columns:1fr;padding:12px}}
+</style>
+</head>
+<body>
+<div class="wf-banner"><strong>WIREFRAMES</strong> · X.212 · static prototype with invented examples · not connected to the app</div>
+<header class="topbar"><a class="brand" href="index.html">Research AI</a><div class="crumbs">Project · Methodology &amp; manuscript review</div></header>
+<main>
+<section>
+<div class="card"><div class="row"><h1>Methodology advisor</h1><span class="badge">Advice only</span></div><p class="muted">The deterministic recommendation is shown first. AI advice is a suggestion; it cannot select a method or approve G7.</p><div class="section"><strong>Research goal</strong><p>Compare two interventions on retention.</p><strong>Deterministic candidates</strong><ul><li>Randomised comparison</li><li>Quasi-experimental comparison if randomisation is unavailable</li></ul><button class="button">Ask for methodology advice</button></div><div class="section"><strong>AI suggestion</strong><p>Consider a preregistered comparison and state the estimand before recruitment.</p><p class="muted">Model: configured provider · Prompt: methodology_advice@1 · Review before using.</p><div class="row"><button class="button">Accept as note</button><button>Discard</button></div></div></div>
+</section>
+<aside>
+<div class="card"><h2>Manuscript review</h2><p class="muted">Deterministic findings from saved section versions. No text is rewritten.</p><div class="snapshot"><strong>Snapshot 2026-12-16</strong><p class="muted">Hash: 7ad2…91c4 · 3 sections · 2 findings</p></div><div class="section"><strong>Introduction</strong><div class="finding"><strong>Unverified citation</strong><span>Source 12 is cited but has not been verified.</span></div></div><div class="section"><strong>Methods</strong><div class="finding"><strong>Overclaim wording</strong><span>Causal language exceeds the observational design.</span></div></div><div class="row"><button class="button">Create snapshot</button><button>View previous snapshots</button></div></div>
+<div class="card"><h2>Human controls</h2><p class="muted">G7/G10 decisions remain on Approvals. Review findings do not change manuscript text, gates or project state.</p><a href="index.html">Return to Research path</a></div>
+</aside>
+</main>
+</body>
+</html>

@@ -38,6 +38,7 @@ class WebSearchAgentResult:
     topic: str
     web_results: list[SearchResult] = field(default_factory=list)
     scholar_papers: list[ScholarPaper] = field(default_factory=list)
+    google_scholar_status: str = "not_requested"
     crawled_pages: list[CrawlResult] = field(default_factory=list)
     pdf_extractions: list[PDFContent] = field(default_factory=list)
     search_answer: str = ""  # Tavily AI answer if available
@@ -122,6 +123,7 @@ class WebSearchAgentResult:
             "topic": self.topic,
             "web_results_count": len(self.web_results),
             "scholar_papers_count": len(self.scholar_papers),
+            "google_scholar_status": self.google_scholar_status,
             "crawled_pages_count": len(self.crawled_pages),
             "pdf_extractions_count": len(self.pdf_extractions),
             "has_search_answer": bool(self.search_answer),
@@ -164,10 +166,12 @@ class WebSearchAgent:
         max_crawl_urls: int = 5,
     ) -> None:
         self.web_client = WebSearchClient(api_key=tavily_api_key)
-        try:
-            self.scholar_client = GoogleScholarClient()
-        except ImportError:
-            self.scholar_client = None  # type: ignore[assignment]
+        self.scholar_client = None
+        if enable_scholar and max_scholar_results > 0:
+            try:
+                self.scholar_client = GoogleScholarClient()
+            except ImportError:
+                logger.warning("Google Scholar search unavailable: scholarly is not installed")
         self.crawler = WebCrawler()
         self.pdf_extractor = PDFExtractor()
         self.enable_scholar = enable_scholar
@@ -209,8 +213,12 @@ class WebSearchAgent:
         self._run_web_search(result, search_queries)
 
         # 3. Google Scholar search
-        if self.enable_scholar and self.scholar_client and self.scholar_client.available:
-            self._run_scholar_search(result, topic)
+        if self.enable_scholar and self.max_scholar_results > 0:
+            if self.scholar_client is None:
+                result.google_scholar_status = "unavailable"
+            else:
+                result.google_scholar_status = "completed"
+                self._run_scholar_search(result, topic)
 
         # 4. Crawl top URLs for full content
         if self.enable_crawling:
@@ -264,6 +272,7 @@ class WebSearchAgent:
             )
             result.scholar_papers.extend(papers)
         except Exception as exc:  # noqa: BLE001
+            result.google_scholar_status = "failed"
             logger.warning("Scholar search failed: %s", exc)
 
     def _run_crawling(

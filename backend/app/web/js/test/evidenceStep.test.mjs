@@ -66,6 +66,24 @@ function installApi({ schemas = SCHEMAS, papers = [PAPER], fields = [{ key: "res
 const ctxFor = (id) => ({ project: { id }, canWrite: true, summary: { stage: { suggestions: [] } }, navigate() {}, refresh() {} });
 const matrixCalls = (calls) => calls.filter((call) => call.method === "GET" && /\/evidence-matrix\?/.test(call.path));
 
+test("verification refuses a different extraction even when the paper matches", async () => {
+  const { default: verification } = await import("../steps/verification.js");
+  installApi({ papers: [{ ...PAPER, extraction_id: "selected" }] });
+  const root = new FakeNode("div");
+  const ctx = ctxFor("p1");
+  root.dataset.schemaName = "project:brief";
+  root.dataset.schemaProject = "p1";
+  await evidence.render(root, ctx);
+  button(root, "Verify extraction").listeners.click();
+  globalThis.fetch = async (path) => {
+    assert.match(path, /verification-queue\?schema_name=project%3Abrief$/);
+    return { ok: true, status: 200, text: async () => JSON.stringify([{ source_id: PAPER.source_id, extraction_id: "replacement" }]) };
+  };
+  await verification.render(root, ctx);
+  assert.match(textOf(root), /Extraction changed/);
+  assert.equal(button(root, "Verify critical fields"), undefined);
+});
+
 test("Start AI extraction and the bulk request both send the selected non-default schema", async () => {
   const calls = installApi();
   const root = new FakeNode("div");
@@ -147,6 +165,28 @@ test("clicking a cell marks it, moves focus to the source panel and names the fi
   assert.doesNotMatch(first.className, /evidence-cell-selected/);
   assert.equal(first["aria-pressed"], "false");
   assert.match(second.className, /evidence-cell-selected/);
+});
+
+test("polling shows a failed PDF fetch while another paper is still running", async (t) => {
+  const timers = [];
+  t.mock.method(globalThis, "setTimeout", (callback) => timers.push(callback));
+  const papers = [{ ...PAPER, task_type: "fulltext_fetch", task_status: "queued", coverage: { level: "abstract" } },
+    { ...PAPER, source_id: "second", task_status: "running" }];
+  installApi({ papers });
+  const root = new FakeNode("div");
+  await evidence.render(root, ctxFor("p1"));
+  assert.match(textOf(root), /PDF retrieval queued/);
+  papers[0].task_status = "failed";
+  papers[0].task_error = "Licence lookup unavailable";
+  await timers.shift()();
+  assert.match(textOf(root), /PDF retrieval failed/);
+  assert.match(textOf(root), /Licence lookup unavailable/);
+  assert.match(textOf(root), /Extraction running/);
+  assert.ok(button(root, "Upload PDF"));
+  assert.equal(button(root, "Retry AI extraction"), undefined);
+  papers[0].task_status = "completed";
+  await timers.shift()();
+  assert.match(textOf(root), /No PDF stored/);
 });
 
 test("a queued or running extraction gets the informational chip, a failed one the error chip", async () => {

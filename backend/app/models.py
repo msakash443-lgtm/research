@@ -225,6 +225,18 @@ class ProjectMember(Timestamped, Base):
     user: Mapped[User] = relationship()
 
 
+class ProjectInvite(Timestamped, Base):
+    """Pending invitation; acceptance is explicit and performed by the authenticated invitee."""
+    __tablename__ = "project_invites"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    role: Mapped[ProjectRole] = mapped_column(Enum(ProjectRole, name="project_role"), nullable=False)
+    invited_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
 class GateCode(str, enum.Enum):
     """Human approval gates (spec section 8). Definition order is workflow order."""
 
@@ -962,6 +974,18 @@ class DatasetVersion(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
 
 
+class PreregisteredAnalysis(Base):
+    """Owner-frozen specification. Dataset binding adds a reference, never changes the agreed spec."""
+
+    __tablename__ = "preregistered_analyses"
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    spec_json: Mapped[dict] = mapped_column(JSON)
+    spec_sha256: Mapped[str] = mapped_column(String(64))
+    locked_by: Mapped[str] = mapped_column(String(100))
+    locked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
+    bound_plan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("analysis_plans.id"))
+
+
 class AnalysisPlan(Timestamped, Base):
     """A human-chosen analysis plan for one dataset version (M5.3.1, spec 5.9). Once locked it is frozen: the plan
     hash covers the spec, the dataset's SHA-256 and the pinned environment, and nothing edits the row afterwards."""
@@ -1436,6 +1460,17 @@ class ManuscriptOutput(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
     model_id: Mapped[str | None] = mapped_column(String(255))
     prompt_version: Mapped[str | None] = mapped_column(String(100))
+class ManuscriptReviewSnapshot(Base):
+    """Immutable deterministic manuscript review assembled from the saved section versions."""
+    __tablename__ = "manuscript_review_snapshots"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    review_json: Mapped[dict] = mapped_column(JSON)
+    review_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ReviewComment(Timestamped, Base):
     """Structured, auditable reviewer feedback for a project document (M7.1)."""
 

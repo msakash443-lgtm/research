@@ -9,7 +9,8 @@ export function createAssistantClient(request) {
       request("/api/notes?limit=100"),
       request(assistantApi(projectId, "/conversations")),
     ]);
-    let conversation = conversations.find((item) => item.id === conversationId) || conversations[0];
+    let conversation = conversationId ? conversations.find((item) => item.id === conversationId) : conversations[0];
+    if (conversationId && !conversation) throw new Error("The selected conversation is no longer available.");
     if (!conversation) {
       conversation = await request(assistantApi(projectId, "/conversations"), {
         method: "POST",

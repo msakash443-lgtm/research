@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app import audit, suggestion_store
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import llm_for_project, require_ai_on
-from app.ai_item_locks import locked_ids, locked_uuids
+from app.ai_item_locks import locked_uuids
 from app.config import get_settings
 from app.coverage_matrix import papers_for_project
 from app.database import get_db
@@ -55,9 +55,8 @@ class SuggestionsRead(BaseModel):
     note: str = "Suggestions only: nothing has been created. Accept a suggestion card, then add it yourself."
 
 
-def _verified_sources(db: Session, project: Project) -> list[SourceView]:
+def _verified_sources(db: Session, project: Project, ids: list[uuid.UUID]) -> list[SourceView]:
     """Active, metadata-verified, non-retracted sources that have an extraction, in a stable order."""
-    ids = [paper.source_id for paper in papers_for_project(db, project)]
     rows = db.scalars(
         select(Source).where(
             Source.project_id == project.id, Source.id.in_(ids), Source.id.not_in(locked_uuids(db, project.id, "source")),
@@ -74,12 +73,17 @@ def _inputs(db: Session, project: Project):
         matrix = build_evidence_matrix(db, project)
     except SchemaError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    locked = locked_ids(db, project.id, "source")
-    papers = [paper for paper in papers_for_project(db, project) if str(paper.source_id) not in locked]
-    candidates = gap_candidates(papers=papers, matrix=matrix)
-    candidates = [c for c in candidates if not (set(map(str, c["paper_ids"])) & locked)]
-    sources = _verified_sources(db, project)
-    if not candidates or len(sources) < 2:
+    papers = papers_for_project(db, project)
+    sources = _verified_sources(db, project, [paper.source_id for paper in papers])
+    if len(sources) < 2:
+        raise HTTPException(status.HTTP_409_CONFLICT, NOTHING_TO_SUGGEST)
+    # Empty cells have no paper IDs but their labels still derive from paper data.
+    eligible = {source.id for source in sources}
+    matrix["papers"] = [row for row in matrix["papers"] if row["source_id"] in eligible]
+    candidates = gap_candidates(
+        papers=[paper for paper in papers if str(paper.source_id) in eligible], matrix=matrix,
+    )
+    if not candidates:
         raise HTTPException(status.HTTP_409_CONFLICT, NOTHING_TO_SUGGEST)
     return candidates, sources
 
@@ -103,11 +107,13 @@ def _run(db: Session, project: Project, user: User, *, kind: str, purpose: str, 
             db, project_id=project.id, target_kind=kind, target_id=target_id,
             content=f"[{item.type}] {text}", model_id=result.model_id, prompt_version=result.prompt_version,
             producing_agent=f"{kind}-suggestions", evidence=[{"source_id": sid} for sid in item.source_ids],
+            input_hash=result.input_hash, input_chars=result.input_chars,
         )
         proposals.append(ProposalRead(suggestion_id=suggestion.id, type=item.type, text=text, source_ids=list(item.source_ids), reason=item.reason))
     audit.record(
         db, actor=audit.user_actor(user), action=f"{kind}.suggested", project_id=project.id,
-        payload={"proposed": len(result.items), "rejected": len(result.rejected), "candidates": len(candidates), "sources": len(sources)},
+        payload={"proposed": len(result.items), "rejected": len(result.rejected), "candidates": len(candidates),
+                 "sources": len(sources), "input_hash": result.input_hash, "input_chars": result.input_chars},
         model_id=result.model_id, prompt_version=result.prompt_version,
     )
     db.commit()

@@ -27,16 +27,21 @@ def test_user_writes_are_recorded_with_the_acting_user():
     client.post(f"/api/projects/{project_id}/context", json={"kind": "question", "content": "Why?"})
     source = client.post(f"/api/projects/{project_id}/sources", json={"title": "S", "evidence_excerpt": "text"}).json()
     client.post(f"/api/projects/{project_id}/sources/{source['id']}/verify")
-    client.post(f"/api/projects/{project_id}/members", json={"email": "audit-peer@example.com", "role": "reviewer"})
+    invited = client.post(f"/api/projects/{project_id}/members", json={"email": "audit-peer@example.com", "role": "reviewer"})
+    peer = sign_in_user("audit-peer@example.com")[0]
+    assert peer.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
     peer_id = client.get(f"/api/projects/{project_id}/members").json()[1]["user_id"]
     client.delete(f"/api/projects/{project_id}/members/{peer_id}")
 
     events = _events(project_id)
 
     assert [e[0] for e in events] == [
-        "project.created", "context.added", "source.created", "source.verified", "member.invited", "member.removed",
+        "project.created", "context.added", "source.created", "source.verified",
+        "member.invitation_created", "member.invitation_accepted", "member.removed",
     ]
-    assert {e[1] for e in events} == {user_id}
+    assert {e[1] for e in events} == {user_id, peer_id}
     assert events[3][2] == {"source_id": source["id"], "method": "human", "confirmed_automatic_check": False}
     assert events[4][2]["role"] == "reviewer"
 
@@ -51,7 +56,9 @@ def test_failed_or_repeated_actions_do_not_write_events():
     client.post(f"/api/projects/{project_id}/members", json={"email": "nobody@example.com", "role": "reviewer"})  # 404
     client.post(f"/api/projects/{project_id}/sources", json={"title": ""})  # 422
 
-    assert [e[0] for e in _events(project_id)] == ["project.created", "source.created", "source.verified"]
+    assert [e[0] for e in _events(project_id)] == [
+        "project.created", "source.created", "source.verified", "member.invitation_created"
+    ]
 
 
 def test_events_never_contain_source_text_or_answers(fake_llm):

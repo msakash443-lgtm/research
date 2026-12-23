@@ -1,4 +1,16 @@
 import pytest
+from app.manuscript_review import assemble
+
+
+def test_manuscript_review_assembly_is_stable_and_does_not_rewrite_findings():
+    result = assemble([
+        {"document_id": "2", "title": "Methods", "findings": [{"kind": "unverified", "subject": "b", "message": "B"}]},
+        {"document_id": "1", "title": "Introduction", "findings": [{"kind": "unknown", "subject": "a", "message": "A"}]},
+    ])
+    assert [section["title"] for section in result["sections"]] == ["Introduction", "Methods"]
+    assert result["finding_count"] == 2 and result["ok"] is False
+    assert result["findings"][0]["document_title"] == "Introduction"
+    assert result["findings"][0]["message"] == "A"
 
 from app.genre_templates import GenreError
 from app.manuscript_format import check_figure_specs, check_word_limits, missing_sections, word_count

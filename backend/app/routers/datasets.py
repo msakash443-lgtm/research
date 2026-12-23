@@ -22,7 +22,9 @@ from app import audit, codebook, datasets, exclusion_rules, response_quality, su
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import APPROVE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access
-from app.models import DatasetVersion, ExclusionRule, Project, User, utcnow
+from app.models import DatasetVersion, ExclusionRule, GateCode, PreregisteredAnalysis, Project, User, utcnow
+from app import analysis_preregistration
+from app.gates import gate_is_approved
 
 router = APIRouter(prefix="/projects/{project_id}/datasets", tags=["datasets"])
 
@@ -83,8 +85,18 @@ def _next_version_no(db: Session, project: Project) -> int:
     return (max(existing) if existing else 0) + 1
 
 
+def _require_collection_ready(db: Session, project: Project) -> None:
+    if analysis_preregistration.required(project) and (
+        not gate_is_approved(db, project.id, GateCode.G8)
+        or not analysis_preregistration.intact(db.get(PreregisteredAnalysis, project.id, populate_existing=True))
+    ):
+        raise HTTPException(409, "Lock the analysis plan and obtain G8 approval before collecting data.")
+
+
 def _store_raw(db: Session, project: Project, user: User, name: str, csv_text: str, *, source: str) -> DatasetVersion:
     """Parse, hash and store a raw version. `source` goes in the audit log; secrets never do."""
+    db.refresh(project, with_for_update=True)
+    _require_collection_ready(db, project)
     try:
         text, columns, rows = datasets.parse(csv_text.encode("utf-8"))
     except ValueError as exc:
@@ -151,6 +163,7 @@ def import_google_forms(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Import one Google Form's responses as a raw dataset (M5.2). Needs the owner's token in settings."""
+    _require_collection_ready(db, project)
     settings = get_settings()
     token = settings.google_forms_access_token.get_secret_value() if settings.google_forms_access_token else ""
     if not token.strip():

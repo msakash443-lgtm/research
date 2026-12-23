@@ -13,7 +13,7 @@ from app.database import get_db
 from app.dependencies import READ_ROLES, project_access
 from app.gates import GATE_STAGES
 from app.models import (
-    AnalysisPlan, Gap, Gate, Hypothesis, IdeaBrief, LandscapeScanRun, Project, ResearchContextItem,
+    AnalysisPlan, Gap, Gate, Hypothesis, IdeaBrief, LandscapeScanRun, PreregisteredAnalysis, Project, ResearchContextItem,
     ResearchObjective, ResearchQuestion,
 )
 from app.stage_order import chain
@@ -67,6 +67,7 @@ def assemble(db: Session, project: Project) -> dict[str, Any]:
     plans = db.scalars(
         select(AnalysisPlan).where(AnalysisPlan.project_id == project.id, AnalysisPlan.locked_at.is_not(None)).order_by(AnalysisPlan.locked_at, AnalysisPlan.id)
     ).all()
+    registration = db.get(PreregisteredAnalysis, project.id)
     return research_plan.build(
         idea_brief=_idea_brief(db, project),
         landscape_scan=_landscape_scan(db, project),
@@ -89,7 +90,9 @@ def assemble(db: Session, project: Project) -> dict[str, Any]:
         analysis_plans=[
             {"id": str(p.id), "dataset_id": str(p.dataset_id), "plan_sha256": p.plan_sha256, "locked_at": p.locked_at.isoformat(), "locked_by": p.locked_by}
             for p in plans
-        ],
+        ] + ([{"id": "preregistration", "dataset_id": None, "plan_sha256": registration.spec_sha256,
+               "locked_at": registration.locked_at.isoformat(), "locked_by": registration.locked_by}]
+             if registration and not registration.bound_plan_id else []),
         milestones=_milestones(db, project),
     )
 

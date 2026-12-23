@@ -48,7 +48,7 @@ How the UI is themed and how to add a theme. Direction and rationale: the X.242 
 1. Copy `backend/app/web/css/themes/_template.css` to `css/themes/<name>.css`. The name is lowercase letters and hyphens, and is also the value of `UI_THEME`.
 2. Replace `your-theme` in both selectors and fill every token in both blocks.
 3. Use six-digit hex for every colour except `--color-overlay` (the contrast test reads them).
-4. Link the file in `index.html`, in `SHELL` in `sw.js`, and in `design-system.html`; add the name to `THEMES` in `design-system.js`.
+4. Link the stylesheet in `index.html` and `design-system.html` and add its URL to `SHELL` in `sw.js`. Add an option to the `theme` selector in `design-system.html` and the same name to `THEMES` in `design-system.js`.
 5. Run `pytest backend/tests/test_design_system.py backend/tests/test_ui_themes.py`.
 
 The theme registers itself from its file name (`app/ui_themes.py`). `UI_THEME=<name>` in `.env` makes it the default; an unknown name stops startup with the list of valid ones. Users can still pick any registered theme from the topbar.
@@ -66,6 +66,6 @@ The theme registers itself from its file name (`app/ui_themes.py`). `UI_THEME=<n
 | each status `-fg` on its `-bg` and on `surface` | 4.5:1 |
 | `border-strong` and `focus` on `bg` and `surface` | 3:1 |
 
-## Known gaps
+## Editor provenance
 
-- `.prov-*` provenance tints in `styles.css` use undefined variables (X.248).
+`css/tokens.primitive.css` derives the typed, pasted, note and AI tints from each theme’s accent, warning, info and success colours. Check all four with origin colours enabled in both modes.

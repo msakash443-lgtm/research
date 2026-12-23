@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app import audit, exit_conditions, prisma, section_approval
+from app import analysis_preregistration, audit, exit_conditions, prisma, section_approval
+from app.models import PreregisteredAnalysis
 from app.database import get_db
 from app.extraction_verification import g4_problem
 from app.dependencies import READ_ROLES, current_user, project_access, project_role, refuse_if_archived
@@ -27,12 +28,15 @@ router = APIRouter(prefix="/projects/{project_id}/gates", tags=["gates"])
 _OWN_GATE_ROW = {GateCode.G3: "EC-4.1", GateCode.G4: "EC-5.1", GateCode.G6: "EC-8.1", GateCode.G9: "EC-12.1"}
 
 
-def has_locked_analysis_plan(db: Session, project_id) -> bool:
+def has_locked_analysis_plan(db: Session, project: Project) -> bool:
     """True when this project has a locked analysis plan (M5.3.1 lock) or a meta-analysis plan.
 
     A meta-analysis plan has no lock step: its router freezes the plan by G8 itself, and it refuses
     new plans once G8 is approved, so a plan's existence is what G8 approval needs here.
     """
+    project_id = project.id
+    if analysis_preregistration.required(project):
+        return analysis_preregistration.intact(db.get(PreregisteredAnalysis, project_id))
     locked = select(AnalysisPlan.id).where(AnalysisPlan.project_id == project_id, AnalysisPlan.locked_at.is_not(None))
     meta = select(MetaAnalysisPlan.id).where(MetaAnalysisPlan.project_id == project_id)
     return db.scalar(locked.limit(1)) is not None or db.scalar(meta.limit(1)) is not None
@@ -166,7 +170,7 @@ def decide_gate(
         problem = g4_problem(db, project)
         if problem:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
-    if code == GateCode.G8 and outcome == GateStatus.approved and not has_locked_analysis_plan(db, project.id):
+    if code == GateCode.G8 and outcome == GateStatus.approved and not has_locked_analysis_plan(db, project):
         # M5.3.4: the plan must be locked before the gate that freezes it can pass; lock-first is no longer only convention.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

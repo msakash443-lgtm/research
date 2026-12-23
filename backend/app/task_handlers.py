@@ -332,20 +332,29 @@ def handle_fulltext_fetch(task: ClaimedTask) -> None:
             db.rollback()
             raise PermanentTaskError(str(exc)) from exc
         task.ensure_owned(db)
-        if payload.get("auto_extract") and source.id in {included.id for included in included_sources(db, project)} and access.get("status") == "stored" and source.fulltext_path:
-            schema_name = str(payload.get("schema_name") or "default")
-            extraction_task = enqueue_task(
-                db, project.id, AI_EXTRACTION,
-                payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": schema_name,
-                         "requested_by": str(payload.get("requested_by") or audit.SYSTEM_WORKER)},
-                actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-                idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{schema_name}"),
-            )
-            audit.record(
-                db, actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-                action="extraction.ai_auto_fetch_completed", project_id=project.id,
-                payload={"source_id": str(source.id), "task_id": str(extraction_task.id)},
-            )
+        # Requests may have arrived after this worker claimed the fetch. The lease check above
+        # holds the task row lock through the handoff, so no request can slip past this read.
+        fetch = db.get(Task, task.id, populate_existing=True)
+        requests = dict(fetch.payload.get("extraction_requests", {}))
+        if payload.get("auto_extract"):
+            requests[str(payload.get("schema_name") or "default")] = str(payload.get("requested_by") or audit.SYSTEM_WORKER)
+        fetch.payload = {**fetch.payload, "fetch_finished": True}
+        if requests and access.get("status") == "stored" and source.fulltext_path and source.id in {
+            included.id for included in included_sources(db, project)
+        }:
+            for schema_name, requester in requests.items():
+                extraction_task = enqueue_task(
+                    db, project.id, AI_EXTRACTION,
+                    payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": schema_name,
+                             "requested_by": requester},
+                    actor=requester,
+                    idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{schema_name}"),
+                )
+                audit.record(
+                    db, actor=requester,
+                    action="extraction.ai_auto_fetch_completed", project_id=project.id,
+                    payload={"source_id": str(source.id), "task_id": str(extraction_task.id)},
+                )
         db.commit()
     finally:
         db.close()

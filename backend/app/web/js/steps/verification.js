@@ -82,17 +82,32 @@ async function renderReview(root, ctx, item) {
 }
 
 async function render(root, ctx) {
-  const items = await request(projectApi(ctx.project.id, "/extractions/verification-queue"));
+  const targeted = root.dataset.reviewProject === ctx.project.id && root.dataset.reviewExtraction;
+  const query = targeted ? `?schema_name=${encodeURIComponent(root.dataset.reviewSchema)}` : "";
+  const items = await request(projectApi(ctx.project.id, `/extractions/verification-queue${query}`));
   const heading = el("div", { className: "panel" });
   heading.append(el("h2", { text: "Verify extraction" }),
     el("p", { text: "Check critical values, including sample size, measures and reported effects, against the stored PDF before G4 approval." }));
   root.replaceChildren(heading);
+  if (targeted) {
+    const all = el("button", { className: "quiet-button", text: "Show current verification queue" });
+    all.addEventListener("click", () => {
+      delete root.dataset.reviewExtraction;
+      render(root, ctx).catch((error) => toast(error.message));
+    });
+    heading.append(all);
+    if (!items.some((item) => item.source_id === root.dataset.sourceId && item.extraction_id === targeted)) {
+      root.append(emptyCard("Extraction changed", "Return to Evidence and select the current extraction for this schema."));
+      return;
+    }
+  }
   if (!items.length) {
     root.append(emptyCard("No papers to verify", "Add included sources and their extractions before G4 approval."));
     return;
   }
   const select = el("select", { attrs: { "aria-label": "Paper to verify" } });
   for (const item of items) {
+    if (targeted && !item.extraction_id) continue;
     const state = item.schema_stale ? "Old schema" : item.extraction_id ? item.verified_by_human ? "Verified" : "Needs review" : "Not extracted";
     select.append(el("option", { text: `${item.title} · ${state}`, attrs: { value: item.source_id } }));
   }
@@ -102,7 +117,11 @@ async function render(root, ctx) {
   const picker = el("div", { className: "panel" });
   picker.append(el("label", { text: "Paper " }), select);
   root.append(picker);
-  select.addEventListener("change", () => { root.dataset.sourceId = select.value; render(root, ctx).catch((error) => toast(error.message)); });
+  select.addEventListener("change", () => {
+    root.dataset.sourceId = select.value;
+    if (targeted) root.dataset.reviewExtraction = items.find((item) => item.source_id === select.value)?.extraction_id || "";
+    render(root, ctx).catch((error) => toast(error.message));
+  });
   if (active.schema_stale) root.append(emptyCard("Schema changed", "Create a new extraction with the current schema before verification."));
   else if (!active.extraction_id) root.append(emptyCard("No extraction", "Extract this paper before verification."));
   else await renderReview(root, ctx, active);

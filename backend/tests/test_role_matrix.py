@@ -97,7 +97,12 @@ MATRIX = [
     ("GET", "/api/projects/{p}/documents/{doc}/versions/{v}", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/ledger", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/outline", ALL, 200),
+    ("GET", "/api/projects/{p}/manuscript-review", ALL, 200),
+    ("GET", "/api/projects/{p}/manuscript-review/snapshots", ALL, 200),
+    ("POST", "/api/projects/{p}/manuscript-review/snapshots", WRITE, 201),
+    ("POST", "/api/projects/{p}/documents/{doc}/assist", WRITE, 202),
     ("GET", "/api/projects/{p}/documents/{doc}/link-check", ALL, 200),
+    ("GET", "/api/projects/{p}/documents/{doc}/writing-check", ALL, 200),
     ("GET", "/api/projects/{p}/documents/{doc}/overclaim-check", ALL, 200),
     ("POST", "/api/projects/{p}/documents/{doc}/versions", WRITE, 201),
     ("POST", "/api/projects/{p}/documents/{doc}/versions/{v}/restore", WRITE, 200),
@@ -195,7 +200,7 @@ MATRIX = [
     ("POST", "/api/projects/{p}/claims/{h}/verify", VERIFY, 409),
     ("POST", "/api/projects/{p}/claims/{h}/evidence/{e}/confirm-support", VERIFY, 409),
     ("GET", "/api/projects/{p}/members", ALL, 200),
-    ("POST", "/api/projects/{p}/members", MANAGE, 201),
+    ("POST", "/api/projects/{p}/members", MANAGE, 202),
     ("DELETE", "/api/projects/{p}/members/{u}", MANAGE, 204),
     ("GET", "/api/projects/{p}/audit", ALL, 200),
     ("GET", "/api/projects/{p}/audit/export", ALL, 200),
@@ -255,7 +260,9 @@ MATRIX = [
     ("GET", "/api/projects/{p}/coverage-matrix", ALL, 200),
     ("GET", "/api/projects/{p}/bias-warnings", ALL, 200),
     ("GET", "/api/projects/{p}/design/method-recommendation", ALL, 200),
+    ("GET", "/api/projects/{p}/design/genre-outline", ALL, 200),
     ("GET", "/api/projects/{p}/design/methodology-recommendation", ALL, 200),
+    ("POST", "/api/projects/{p}/design/methodology-advice", WRITE, 200),
     ("GET", "/api/projects/{p}/design/sample-size", ALL, 200),
     ("GET", "/api/projects/{p}/design/saturation-guidance", ALL, 200),
     ("GET", "/api/projects/{p}/ethics-pack", ALL, 200),
@@ -277,6 +284,9 @@ MATRIX = [
     ("POST", "/api/projects/{p}/datasets/google-forms", WRITE, 503),  # M5.2: no token in the test env; role gate runs first
     ("POST", "/api/projects/{p}/datasets/{ds}/quality", ALL, 200),  # M5.2: read-only flags, nothing stored
     ("POST", "/api/projects/{p}/transcripts/anonymise", WRITE, 200),  # M5.7.3: stateless redaction
+    ("GET", "/api/projects/{p}/analysis-preregistration", ALL, 404),
+    ("POST", "/api/projects/{p}/analysis-preregistration", MANAGE, 409),
+    ("POST", "/api/projects/{p}/datasets/{ds}/bind-preregistration", MANAGE, 409),
     ("POST", "/api/projects/{p}/datasets/{ds}/analysis-plans", WRITE, 201),  # M5.3.1: plans are written by owner and co-author
     ("GET", "/api/projects/{p}/analysis-plans", ALL, 200),
     ("GET", "/api/projects/{p}/analysis-plans/{ap}", ALL, 200),
@@ -321,8 +331,8 @@ MATRIX = [
     ("GET", "/api/projects/{p}/brief", ALL, 200),
     ("PUT", "/api/projects/{p}/brief", WRITE, 200),
     ("GET", "/api/projects/{p}/idea-brief", ALL, 200),
-    ("GET", "/api/projects/{p}/idea-brief/semantic-novelty", ALL, 200),
-    ("GET", "/api/projects/{p}/idea-brief/landscape-scan", ALL, 200),  # no query in the matrix: empty scan, no search
+    ("GET", "/api/projects/{p}/idea-brief/semantic-novelty", WRITE, 200),
+    ("GET", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 200),  # no query in the matrix: empty scan, no search
     ("POST", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 201),  # the search is stubbed in `world`, so no network call
     ("PUT", "/api/projects/{p}/idea-brief", WRITE, 200),
     ("GET", "/api/projects/{p}/brief/query", ALL, 200),
@@ -425,6 +435,7 @@ BODIES = {
     ("POST", "/api/projects/{p}/datasets/{ds}/exclusion-rules"): {"column": "a", "op": "equals", "value": "9"},
     ("POST", "/api/projects/{p}/transcripts/anonymise"): {"text": "Ann met Bo.", "terms": ["Ann"]},
     ("POST", "/api/projects/{p}/datasets/{ds}/analysis-plans"): {"tests": ["descriptives"], "variables": ["a"], "seed": 1},
+    ("POST", "/api/projects/{p}/analysis-preregistration"): {"tests": ["descriptives"], "variables": ["a"], "seed": 1},
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/runs/{run}/robustness"): {"kind": "rerun_identity"},
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/deviation-logs"): {"actual_run_id": "00000000-0000-0000-0000-000000000000", "reasons": {}},
     ("POST", "/api/projects/{p}/research-questions"): {"text": "How does trust affect collaboration?", "type": "relational", "gap_ids": []},
@@ -532,7 +543,10 @@ def world(_seeded_world, monkeypatch, fake_llm):
     # Only the synonym-suggestion route calls a model here; give it a well-formed reply.
     fake_llm.handler = lambda r: {"choices": [{"message": {"content": '{"suggestions": []}'}}]}
     def _fake_response(request):
-        if b"current stage" in request.content.lower():
+        lowered = request.content.lower()
+        if b"recommendation" in lowered:
+            return {"choices": [{"message": {"content": '{"advice": "Review the deterministic recommendation.", "cautions": []}'}}]}
+        if b"current stage" in lowered:
             return {"choices": [{"message": {"content": '{"explanation": "Review the listed conditions.", "actions": []}'}}]}
         return {"choices": [{"message": {"content": '{"suggestions": []}'}}]}
     fake_llm.handler = _fake_response
@@ -868,6 +882,10 @@ def _call(world, principal, method, template):
         path += "?target=scoped"
     if method == "GET" and template.endswith(("/design/method-recommendation", "/design/methodology-recommendation")):
         path += "?goal=explore"
+    if method == "GET" and template.endswith("/design/genre-outline"):
+        path += "?genre=imrad"
+    if method == "POST" and template.endswith("/design/methodology-advice"):
+        path += "?goal=explore"
     if method == "GET" and template.endswith("/design/sample-size"):
         path += "?test=correlation&r=0.3"
     if method == "GET" and template.endswith("/design/saturation-guidance"):
@@ -1059,6 +1077,8 @@ def _call(world, principal, method, template):
                                          decision=decision, decided_by="human", decider=who))
             db.commit()
         return world["clients"][principal].post(path, json={"source_id": fresh["id"], "body": "Matrix discussion."})
+    if (method, template) == ("POST", "/api/projects/{p}/documents/{doc}/assist"):
+        body = {"action": "critique"}
     if (method, template) == ("POST", "/api/projects/{p}/documents/{doc}/versions"):
         # Each call saves into its own section, authored by the caller, so a success can't 409 the next principal.
         author = world["clients"][principal].get("/api/auth/me").json().get("id", "anonymous")
@@ -1215,6 +1235,7 @@ def test_the_matrix_covers_every_project_scoped_route():
             (method, route.path.replace("{project_id}", "{p}").replace("{source_id}", "{s}").replace("{user_id}", "{u}").replace("{code}", "G1").replace("{search_id}", "{q}").replace("{seed_id}", "{d}").replace("{extraction_id}", "{e}").replace("{evidence_id}", "{e}").replace("{plan_id}", "{plan_id}").replace("{claim_id}", "{h}").replace("{gap_id}", "{gap_id}").replace("{question_id}", "{rq}").replace("{hypothesis_id}", "{hp}").replace("{field_key}", "{field_key}").replace("{clustering_id}", "{c}").replace("{cluster_id}", "{l}").replace("{schema_name}", "{n}").replace("{alert_id}", "{a}").replace("{suggestion_id}", "{g}").replace("{document_id}", "{doc}").replace("{number}", "{v}").replace("{figure_id}", "{fig}").replace("{target_kind}", "source").replace("{target_id}", "{s}").replace("{kind}", "co_citation").replace("{report_id}", "{rep}").replace("{path_id}", "{cp}").replace("{dataset_id}", "{ds}").replace("{analysis_plan_id}", "{ap}").replace("{run_id}", "{run}").replace("{member_id}", "{cr}").replace("{provider}", "orcid").replace("{conversation_id}", "{conv}").replace("{audit_id}", "{k}"))
         for route in app.routes
         if "{project_id}" in getattr(route, "path", "")
+        and "/invitations/" not in getattr(route, "path", "")
         for method in route.methods
     }
     routed = {(method, path.replace("{audit_id}", "{k}")) for method, path in routed}

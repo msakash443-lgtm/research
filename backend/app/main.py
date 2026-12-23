@@ -29,7 +29,7 @@ from app.routers import accuracy, ai_locks, ai_settings, audit, provenance_repor
 from app.routers import journals, submissions
 from app.routers import people
 from app.routers import uploaded_documents
-from app.routers import figures
+from app.routers import figures, manuscript_review
 from app.routers import privacy
 from app.routers import observability
 from app.routers import bias_warnings
@@ -158,6 +158,7 @@ app.include_router(sources.router, prefix="/api")
 app.include_router(research_runs.router, prefix="/api")
 app.include_router(notes.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
+app.include_router(manuscript_review.router, prefix="/api")
 app.include_router(uploaded_documents.router, prefix="/api")
 app.include_router(figures.router, prefix="/api")
 app.include_router(integrity.router, prefix="/api")
