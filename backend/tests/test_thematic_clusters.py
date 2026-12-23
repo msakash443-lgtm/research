@@ -233,7 +233,7 @@ def test_asking_queues_a_task_with_the_run_id(world, monkeypatch):
     assert world["owner"].post(f"/api/projects/{world['pid']}/clusters", json={"k": 2, "extra": 1}).status_code == 422
 
     monkeypatch.setattr("app.task_queue.owns_task", lambda *a, **k: True)
-    monkeypatch.setattr(handlers, "OpenAICompatibleEmbeddings", lambda settings, **kw: FakeEmbedder())
+    monkeypatch.setattr("app.ai_controls.OpenAICompatibleEmbeddings", lambda settings, **kw: FakeEmbedder())
     task = ClaimedTask(id=body["task_id"], project_id=uuid.UUID(world["pid"]), type="thematic_clustering",
                        payload={"project_id": world["pid"], "run_id": body["run_id"], "k": 2, "seed": 5, "actor": "tester"}, attempt=1)
     handlers.handle_thematic_clustering(task)

@@ -168,6 +168,9 @@ class _Meter:
     def abort_call(self, ticket):
         self.events.append("abort")
 
+    def record_call(self, **facts):
+        pass
+
 
 def _mock_http(monkeypatch, requests):
     def handler(request):

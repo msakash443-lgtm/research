@@ -13,6 +13,7 @@ so a bad prompt fails loudly instead of producing a subtly different request.
 
 from __future__ import annotations
 
+import hashlib
 import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
@@ -100,3 +101,21 @@ def load_prompt(name: str, version: int) -> Prompt:
 
 def available_versions(name: str) -> list[int]:
     return sorted(int(p.stem.rsplit(".v", 1)[1]) for p in PROMPT_DIR.glob(f"{name}.v*.toml"))
+
+
+@lru_cache(maxsize=None)
+def _system_index(directory: str) -> dict[str, tuple[str, ...]]:
+    index: dict[str, list[str]] = {}
+    for path in sorted(Path(directory).glob("*.v*.toml")):
+        name, _, version = path.stem.rpartition(".v")
+        prompt = _load(directory, name, int(version))
+        index.setdefault(hashlib.sha256(prompt.system.encode("utf-8")).hexdigest(), []).append(prompt.ref)
+    return {digest: tuple(refs) for digest, refs in index.items()}
+
+
+def prompt_refs_for_system_sha256(digest: str) -> list[str]:
+    """Every registered prompt (`name@version`) whose system text has this SHA-256; empty for an inline prompt.
+
+    System texts have no placeholders, so the digest identifies the text exactly. Several versions can share one
+    system text and differ only in their user template, so more than one ref is possible."""
+    return list(_system_index(str(PROMPT_DIR)).get(digest, ()))

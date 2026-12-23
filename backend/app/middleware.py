@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from starlette.exceptions import HTTPException
 
+from app import ai_context
+
 ASGIApp = Callable[[dict, Callable[[], Awaitable[dict]], Callable[[dict], Awaitable[None]]], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
@@ -270,3 +272,17 @@ async def _send_cross_origin_refused(send) -> None:
         }
     )
     await send({"type": "http.response.body", "body": body})
+
+
+class CallContextMiddleware:
+    """Open a fresh `ai_context` for each HTTP request, so model calls made while serving it can name the user (X.281)."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: dict, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with ai_context.request_scope():
+            await self.app(scope, receive, send)

@@ -177,6 +177,9 @@ def test_the_budget_meter_is_checked_once_and_charged_once_for_a_retried_call(fa
         def abort_call(self, ticket):
             calls.append("abort")
 
+        def record_call(self, **facts):
+            pass
+
     fake_llm.handler = _fail_then_answer([httpx.Response(502, json={})])
 
     assert OpenAICompatibleLLM(get_settings(), meter=Meter()).complete("system", "user") == "Recovered."
