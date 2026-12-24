@@ -73,6 +73,18 @@ jobs:
         fi
         exit "$scan_status"
 
+  work-log:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      with:
+        fetch-depth: 0
+    - name: Refuse lost Work Log rows (X.329)
+      env:
+        # A pull request is checked out as its merge into main, so HEAD^1 is main: a bad merge is caught too.
+        BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+      run: python3 scripts/check_work_log.py "$BASE"
+
   test:
 
     runs-on: ubuntu-latest
@@ -138,7 +150,7 @@ jobs:
 
   build:
 
-    needs: [test, node, lint, secrets]
+    needs: [test, node, lint, secrets, work-log]
 
     runs-on: ubuntu-latest
 

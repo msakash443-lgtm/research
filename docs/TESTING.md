@@ -87,4 +87,5 @@ Do not alter an applied migration. Every new migration needs `upgrade()` and `do
 
 - Local application PostgreSQL setup: [`LOCAL_POSTGRES_MIGRATION.md`](LOCAL_POSTGRES_MIGRATION.md)
 - CI definition: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+- Work Log check: CI fails when a change removes or edits a Work Log row that `main` has. Moving rows with `scripts/plan_archive.py` is allowed; correct a row by adding a new one. After committing, check locally with `python scripts/check_work_log.py origin/main`.
 - Test harness: [`backend/tests/conftest.py`](../backend/tests/conftest.py)
