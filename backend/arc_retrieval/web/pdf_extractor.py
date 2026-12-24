@@ -131,7 +131,7 @@ class PDFExtractor:
                 metadata=meta,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("PDF extraction failed for %s: %s", path, exc)
+            logger.warning("PDF extraction failed")
             return PDFContent(path=str(path), error=str(exc))
 
     def extract_from_url(self, url: str) -> PDFContent:
@@ -159,7 +159,7 @@ class PDFExtractor:
             result.path = url
             return result
         except Exception as exc:  # noqa: BLE001
-            logger.warning("PDF download failed for %s: %s", url, exc)
+            logger.warning("PDF download failed")
             return PDFContent(path=url, error=str(exc))
         finally:
             if tmp_path:

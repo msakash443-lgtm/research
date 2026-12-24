@@ -14,7 +14,6 @@ from app.agent.executor import execute_research_run
 from app.ai_extraction import AiExtractionError, ExtractionOutputError, record_failed_attempt, run_ai_extraction
 from app import extraction_suggestions  # noqa: F401  (registers the extraction suggestion handler)
 from app import figure_suggestions  # noqa: F401  (registers the figure suggestion handler)
-from app.llm_usage import ProjectMeter
 from app.database import SessionLocal
 from app.connectors.base import ConnectorError
 from app.connectors.factory import (
@@ -23,11 +22,10 @@ from app.connectors.factory import (
 from app.connector_breaker_store import build_connector
 from app.models import GateCode, OwnPaperLookup, Project, ResearchRun, ResearchRunStatus, SearchAlert, SearchQuery, SnowballRun, Source, Task, TaskStatus, utcnow
 from app.agent.llm import LLMConfigurationError, LLMResponseError, OpenAICompatibleLLM
-from app.ai_controls import AIOffError, ensure_embeddings_allowed, extraction_llm_for_project, llm_for_project
+from app.ai_controls import AIOffError, embedder_for_project, extraction_llm_for_project, llm_for_project
 from app.config import get_settings
 from app.own_paper_lookup import record_to_source_fields, resolve_by_doi, resolve_by_title
 from app.prescreen import PrescreenError, run_prescreen
-from app.agent.embeddings import OpenAICompatibleEmbeddings
 from app.models import ClusterRun, SeedCheckRun
 from app.seed_check_runner import run_seed_check
 from app.thematic_clusters import ClusteringError, run_clustering
@@ -40,7 +38,7 @@ from app.search_runner import SearchError, SearchFailed, rerun_search, run_searc
 from app.schemas import SourceCreate
 from app.screening import included_sources, screening_locked
 from app.snowball import SnowballError, SnowballFailed, run_snowball
-from app.query_alerts import QUERY_ALERT, _aware, latest_search, record_alert_run
+from app.query_alerts import QUERY_ALERT, AlertError, _aware, latest_search, record_alert_run
 from app.zotero import ZoteroError, build_zotero_client, sync_pull, sync_push
 from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost, register
 from app.task_keys import retry_aware_key
@@ -280,13 +278,9 @@ def handle_thematic_clustering(task: ClaimedTask) -> None:
         if project is None:
             raise PermanentTaskError("The project for this clustering no longer exists.")
         try:
-            ensure_embeddings_allowed(project)
+            embedder = embedder_for_project(settings, project, purpose="clustering")
         except AIOffError as exc:
             raise PermanentTaskError(str(exc)) from exc
-        embedder = OpenAICompatibleEmbeddings(
-            settings,
-            meter=ProjectMeter(project.id, settings, purpose="clustering", budget_override=project.token_budget_override),
-        )
         try:
             run_clustering(
                 db, project, embedder=embedder, k=k, seed=seed, actor=str(payload.get("actor") or audit.SYSTEM_WORKER),
@@ -338,20 +332,29 @@ def handle_fulltext_fetch(task: ClaimedTask) -> None:
             db.rollback()
             raise PermanentTaskError(str(exc)) from exc
         task.ensure_owned(db)
-        if payload.get("auto_extract") and source.id in {included.id for included in included_sources(db, project)} and access.get("status") == "stored" and source.fulltext_path:
-            schema_name = str(payload.get("schema_name") or "default")
-            extraction_task = enqueue_task(
-                db, project.id, AI_EXTRACTION,
-                payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": schema_name,
-                         "requested_by": str(payload.get("requested_by") or audit.SYSTEM_WORKER)},
-                actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-                idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{schema_name}"),
-            )
-            audit.record(
-                db, actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-                action="extraction.ai_auto_fetch_completed", project_id=project.id,
-                payload={"source_id": str(source.id), "task_id": str(extraction_task.id)},
-            )
+        # Requests may have arrived after this worker claimed the fetch. The lease check above
+        # holds the task row lock through the handoff, so no request can slip past this read.
+        fetch = db.get(Task, task.id, populate_existing=True)
+        requests = dict(fetch.payload.get("extraction_requests", {}))
+        if payload.get("auto_extract"):
+            requests[str(payload.get("schema_name") or "default")] = str(payload.get("requested_by") or audit.SYSTEM_WORKER)
+        fetch.payload = {**fetch.payload, "fetch_finished": True}
+        if requests and access.get("status") == "stored" and source.fulltext_path and source.id in {
+            included.id for included in included_sources(db, project)
+        }:
+            for schema_name, requester in requests.items():
+                extraction_task = enqueue_task(
+                    db, project.id, AI_EXTRACTION,
+                    payload={"project_id": str(project.id), "source_id": str(source.id), "schema_name": schema_name,
+                             "requested_by": requester},
+                    actor=requester,
+                    idempotency_key=retry_aware_key(db, project.id, f"ai-extraction:{source.id}:{schema_name}"),
+                )
+                audit.record(
+                    db, actor=requester,
+                    action="extraction.ai_auto_fetch_completed", project_id=project.id,
+                    payload={"source_id": str(source.id), "task_id": str(extraction_task.id)},
+                )
         db.commit()
     finally:
         db.close()

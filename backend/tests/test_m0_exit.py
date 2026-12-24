@@ -66,8 +66,16 @@ def test_m0_exit_create_share_log_and_run_a_gated_task(fake_llm, bulk_search, mo
     outsider, _ = sign_in_user("m0-outsider@example.com")
 
     project_id = owner.post("/api/projects", json={"title": "Female labour participation"}).json()["id"]
-    for email, role in (("m0-coauthor@example.com", "co_author"), ("m0-supervisor@example.com", "supervisor"), ("m0-reviewer@example.com", "reviewer")):
-        assert owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": role}).status_code == 201
+    for email, role, client in (
+        ("m0-coauthor@example.com", "co_author", coauthor),
+        ("m0-supervisor@example.com", "supervisor", supervisor),
+        ("m0-reviewer@example.com", "reviewer", reviewer),
+    ):
+        invited = owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": role})
+        assert invited.status_code == 202
+        assert client.post(
+            f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+        ).status_code == 201
 
     # 2. the team works within its roles; an outsider sees nothing ---------------------------------------
     assert coauthor.post(f"/api/projects/{project_id}/context", json={"kind": "question", "content": "Why the regional gap?"}).status_code == 201
@@ -117,7 +125,10 @@ def test_m0_exit_create_share_log_and_run_a_gated_task(fake_llm, bulk_search, mo
     # 6. the audit trail tells the same story, with the right people ----------------------------------
     trail = _trail(project_id)
     story = [
-        ("project.created", owner_id), ("member.invited", owner_id), ("member.invited", owner_id), ("member.invited", owner_id),
+            ("project.created", owner_id),
+            ("member.invitation_created", owner_id), ("member.invitation_accepted", coauthor_id),
+            ("member.invitation_created", owner_id), ("member.invitation_accepted", supervisor_id),
+            ("member.invitation_created", owner_id), ("member.invitation_accepted", reviewer_id),
         ("context.added", coauthor_id), ("source.created", coauthor_id), ("research_run.queued", coauthor_id),
         ("research_run.finished", "agent:research-run"), ("task.blocked", owner_id),
         ("gate.rejected", supervisor_id), ("gate.approved", supervisor_id), ("task.released", supervisor_id),

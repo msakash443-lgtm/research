@@ -1,0 +1,110 @@
+{
+  "name": "Research app task notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "fcd2d8c3-46af-45f4-ae27-1fcf58e45401",
+      "name": "Poll every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const state = $getWorkflowStaticData('global');\nconst url = new URL('http://host.docker.internal:8000/api/projects/REPLACE_WITH_PROJECT_ID/n8n/task-events');\nurl.searchParams.set('limit', '100');\nif (state.cursor_finished_at && state.cursor_task_id) {\n  url.searchParams.set('after_finished_at', state.cursor_finished_at);\n  url.searchParams.set('after_task_id', state.cursor_task_id);\n}\nreturn [{ json: { url: url.toString() } }];"
+      },
+      "id": "9dcfa62e-0849-436a-a831-03f9700b1c6d",
+      "name": "Build poll URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "7d29342d-f16c-4ba8-ae12-d49e6f7ed2e0",
+      "name": "Read task events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const page = $input.first().json;\nreturn (page.events || []).map(event => ({\n  json: {\n    ...event,\n    cursor_finished_at: page.cursor_finished_at,\n    cursor_task_id: page.cursor_task_id\n  }\n}));"
+      },
+      "id": "10be34c3-4cda-4d48-b77b-40350a8d47cf",
+      "name": "Expand events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "research-notifications@example.invalid",
+        "toEmail": "REPLACE_WITH_RECIPIENT",
+        "subject": "Research task {{ $json.status }}: {{ $json.task_type }}",
+        "emailFormat": "text",
+        "text": "Task {{ $json.task_id }} finished at {{ $json.finished_at }} with status {{ $json.status }}."
+      },
+      "id": "b307a9e4-41ef-48a0-9bb1-0a55d1cb5059",
+      "name": "Send task email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const events = $items('Expand events');\nif (events.length) {\n  const last = events[events.length - 1].json;\n  const state = $getWorkflowStaticData('global');\n  state.cursor_finished_at = last.cursor_finished_at;\n  state.cursor_task_id = last.cursor_task_id;\n}\nreturn $input.all();"
+      },
+      "id": "899fd5a1-b926-4105-8bdb-3db45b481584",
+      "name": "Advance cursor after email succeeds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Poll every minute": {
+      "main": [[{"node": "Build poll URL", "type": "main", "index": 0}]]
+    },
+    "Build poll URL": {
+      "main": [[{"node": "Read task events", "type": "main", "index": 0}]]
+    },
+    "Read task events": {
+      "main": [[{"node": "Expand events", "type": "main", "index": 0}]]
+    },
+    "Expand events": {
+      "main": [[{"node": "Send task email", "type": "main", "index": 0}]]
+    },
+    "Send task email": {
+      "main": [[{"node": "Advance cursor after email succeeds", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f031ae5f-a607-4f35-bcf6-ff398a21f97f",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -11,6 +11,6 @@ def test_worker_health_requires_a_live_worker_process_and_database(
     monkeypatch, worker_alive, database_ready, expected
 ):
     monkeypatch.setattr(worker_healthcheck, "worker_process_alive", lambda: worker_alive)
-    monkeypatch.setattr(worker_healthcheck, "database_available", lambda: database_ready)
+    monkeypatch.setattr(worker_healthcheck, "database_ready", lambda: database_ready)
 
     assert worker_healthcheck.main() == expected

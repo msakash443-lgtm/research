@@ -361,7 +361,11 @@ def test_a_reviewer_cannot_generate_or_review_findings(world):
     _prep(project_id)
     reviewer_email = f"interp-reviewer-{uuid.uuid4().hex[:8]}@example.com"
     reviewer, reviewer_id = sign_in_user(reviewer_email)
-    client.post(f"/api/projects/{project_id}/members", json={"email": reviewer_email, "role": "reviewer"})
+    invited = client.post(f"/api/projects/{project_id}/members", json={"email": reviewer_email, "role": "reviewer"})
+    assert invited.status_code == 202
+    assert reviewer.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
     assert reviewer.post(f"/api/projects/{project_id}/interpretation/generate").status_code == 403
     findings = client.post(f"/api/projects/{project_id}/interpretation/generate").json()
     assert reviewer.post(
@@ -375,5 +379,9 @@ def test_a_reviewer_can_read_findings(world):
     client.post(f"/api/projects/{project_id}/interpretation/generate")
     reviewer_email = f"interp-reader-{uuid.uuid4().hex[:8]}@example.com"
     reviewer, reviewer_id = sign_in_user(reviewer_email)
-    client.post(f"/api/projects/{project_id}/members", json={"email": reviewer_email, "role": "reviewer"})
+    invited = client.post(f"/api/projects/{project_id}/members", json={"email": reviewer_email, "role": "reviewer"})
+    assert invited.status_code == 202
+    assert reviewer.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
     assert reviewer.get(f"/api/projects/{project_id}/interpretation/findings").status_code == 200

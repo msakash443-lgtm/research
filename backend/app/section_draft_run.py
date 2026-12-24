@@ -15,6 +15,7 @@ from app.section_draft import OutlineClaim, ensure_outline, fence_outline, leak_
 
 # Module-level (name, version) constant: the evaluation rule (evals/baselines.py) finds this prompt by it.
 SECTION_DRAFT_PROMPT = ("section_draft", 1)
+SECTION_ASSIST_PROMPT = ("section_assist", 1)
 
 
 def default_prompt() -> Prompt:
@@ -26,6 +27,28 @@ class DraftResult:
     draft: str
     model_id: str
     prompt_version: str
+@dataclass(frozen=True)
+class AssistResult:
+    result: str
+    model_id: str
+    prompt_version: str
+
+
+def run_assist(llm: OpenAICompatibleLLM, claims: list[OutlineClaim], action: str) -> AssistResult:
+    if action not in {"outline", "critique", "language"}:
+        raise ValueError(f"Unknown section assistance action: {action}")
+    sent = ensure_outline(claims)
+    fenced = fence_outline(sent)
+    prompt = load_prompt(*SECTION_ASSIST_PROMPT)
+    user = prompt.render_user(action=action, outline=fenced.block)
+    reply = llm.complete_json(
+        prompt.system, user,
+        {"type": "object", "additionalProperties": False, "required": ["result"],
+         "properties": {"result": {"type": "string", "minLength": 1, "maxLength": 6000}}},
+    )
+    result = reply["result"].strip()
+    leak_check(result, system_prompt=prompt.system, nonce=fenced.nonce)
+    return AssistResult(result=result, model_id=llm._model, prompt_version=prompt.ref)
 
 
 def run_draft(llm: OpenAICompatibleLLM, claims: list[OutlineClaim], *, prompt: Prompt | None = None) -> DraftResult:

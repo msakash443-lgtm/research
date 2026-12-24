@@ -19,16 +19,23 @@ def _project_with_activity():
 def test_members_can_read_the_trail_and_filter_it():
     owner, owner_id, project_id = _project_with_activity()
     reviewer, _ = sign_in_user("api-reviewer@example.com")
-    owner.post(f"/api/projects/{project_id}/members", json={"email": "api-reviewer@example.com", "role": "reviewer"})
+    invited = owner.post(f"/api/projects/{project_id}/members", json={"email": "api-reviewer@example.com", "role": "reviewer"})
+    assert invited.status_code == 202
+    assert reviewer.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
     url = f"/api/projects/{project_id}/audit"
 
     everything = reviewer.get(url)
     assert everything.status_code == 200
-    assert {e["action"] for e in everything.json()} == {"project.created", "context.added", "source.created", "member.invited"}
+    assert {e["action"] for e in everything.json()} == {
+        "project.created", "context.added", "source.created",
+        "member.invitation_created", "member.invitation_accepted",
+    }
     assert [e["action"] for e in owner.get(url, params={"action": "source.created"}).json()] == ["source.created"]
     assert {e["actor"] for e in owner.get(url, params={"actor": owner_id}).json()} == {owner_id}
     assert len(owner.get(url, params={"limit": 2}).json()) == 2
-    assert len(owner.get(url, params={"limit": 2, "offset": 3}).json()) == 1
+    assert len(owner.get(url, params={"limit": 2, "offset": 3}).json()) == 2
     assert owner.get(url, params={"limit": 0}).status_code == 422
     assert owner.get(url, params={"limit": 5000}).status_code == 422
 

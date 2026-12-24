@@ -225,6 +225,18 @@ class ProjectMember(Timestamped, Base):
     user: Mapped[User] = relationship()
 
 
+class ProjectInvite(Timestamped, Base):
+    """Pending invitation; acceptance is explicit and performed by the authenticated invitee."""
+    __tablename__ = "project_invites"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    role: Mapped[ProjectRole] = mapped_column(Enum(ProjectRole, name="project_role"), nullable=False)
+    invited_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
 class GateCode(str, enum.Enum):
     """Human approval gates (spec section 8). Definition order is workflow order."""
 
@@ -962,6 +974,18 @@ class DatasetVersion(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
 
 
+class PreregisteredAnalysis(Base):
+    """Owner-frozen specification. Dataset binding adds a reference, never changes the agreed spec."""
+
+    __tablename__ = "preregistered_analyses"
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    spec_json: Mapped[dict] = mapped_column(JSON)
+    spec_sha256: Mapped[str] = mapped_column(String(64))
+    locked_by: Mapped[str] = mapped_column(String(100))
+    locked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
+    bound_plan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("analysis_plans.id"))
+
+
 class AnalysisPlan(Timestamped, Base):
     """A human-chosen analysis plan for one dataset version (M5.3.1, spec 5.9). Once locked it is frozen: the plan
     hash covers the spec, the dataset's SHA-256 and the pinned environment, and nothing edits the row afterwards."""
@@ -1436,6 +1460,17 @@ class ManuscriptOutput(Timestamped, Base):
     created_by: Mapped[str] = mapped_column(String(100))
     model_id: Mapped[str | None] = mapped_column(String(255))
     prompt_version: Mapped[str | None] = mapped_column(String(100))
+class ManuscriptReviewSnapshot(Base):
+    """Immutable deterministic manuscript review assembled from the saved section versions."""
+    __tablename__ = "manuscript_review_snapshots"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    review_json: Mapped[dict] = mapped_column(JSON)
+    review_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ReviewComment(Timestamped, Base):
     """Structured, auditable reviewer feedback for a project document (M7.1)."""
 
@@ -1778,6 +1813,22 @@ class Task(Timestamped, Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+
+class N8nNotificationToken(Timestamped, Base):
+    """Hashed project-scoped credential for read-only n8n task notifications."""
+
+    __tablename__ = "n8n_notification_tokens"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_n8n_notification_token_hash"),
+        Index("ix_n8n_notification_tokens_project", "project_id"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(100))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 class ArtifactStatus(str, enum.Enum):
     current = "current"
     stale = "stale"  # produced from work the scholar has since gone back on; must be re-run
@@ -1855,19 +1906,67 @@ class LlmUsage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AiCall(Base):
+    """One model or embedding call and how it ended (X.281): provenance, never the text that was sent or received.
+
+    Append-only (`ledger_guard`): a row is never changed, so something learned after the call, such as whether its
+    answer passed schema validation, is a second row of `kind` "validation" whose `parent_id` is the call it judges.
+    The texts are represented by SHA-256 digests, so an output can be matched to the exact input and a stored
+    answer can be checked against what the model returned, without this table holding project content.
+    `prompt_candidates` lists every versioned prompt whose system text produced `system_prompt_sha256`: one entry
+    means the call used that exact prompt version; none means an inline prompt that is not in the registry.
+    `outcome` of a call is one of success, quota, http_error, unreachable, invalid_json, unexpected_response,
+    empty_answer, refused (budget or configuration) or error; of a validation, schema_accepted or schema_rejected.
+    `actor` is the user id or agent name the call ran for and `task_id` the worker task, when there was one.
+    Plain ids rather than foreign keys, like `llm_usage`: the history outlives a project.
+    """
+
+    __tablename__ = "ai_calls"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    usage_id: Mapped[uuid.UUID | None] = mapped_column()  # the `llm_usage` row of an answered call
+    run_id: Mapped[uuid.UUID | None] = mapped_column()
+    purpose: Mapped[str] = mapped_column(String(50))
+    kind: Mapped[str] = mapped_column(String(20))  # chat | embedding
+    provider: Mapped[str] = mapped_column(String(255))  # host of the endpoint that was called
+    model: Mapped[str] = mapped_column(String(255))
+    prompt_candidates: Mapped[list] = mapped_column(JSON, default=list)
+    system_prompt_sha256: Mapped[str | None] = mapped_column(String(64))
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    parameters: Mapped[dict] = mapped_column(JSON, default=dict)
+    outcome: Mapped[str] = mapped_column(String(30))
+    error_type: Mapped[str | None] = mapped_column(String(100))
+    actor: Mapped[str | None] = mapped_column(String(100))
+    task_id: Mapped[uuid.UUID | None] = mapped_column()
+    parent_id: Mapped[uuid.UUID | None] = mapped_column()  # the call a `validation` row judges
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EmbeddingSpace(Base):
+    """A fixed vector dimension for one provider endpoint and pinned model revision."""
+
+    __tablename__ = "embedding_spaces"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dims: Mapped[int] = mapped_column()
+
+
 class SourceEmbedding(Base):
-    """One source's embedding (M3.8.1). Kept per (model, text hash), so changed text or a new model re-embeds.
+    """One source's embedding (M3.8.1). Changed text or embedding space re-embeds.
 
     The vector is stored as a JSON list of floats; pgvector can replace it
     when similarity search over many projects is needed.
     """
 
     __tablename__ = "source_embeddings"
-    __table_args__ = (UniqueConstraint("source_id", "model", "text_hash", name="uq_source_embedding"),)
+    __table_args__ = (UniqueConstraint("source_id", "embedding_space_id", "text_hash", name="uq_source_embedding"),)
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id"), index=True)
     model: Mapped[str] = mapped_column(String(255))
+    embedding_space_id: Mapped[str | None] = mapped_column(
+        ForeignKey("embedding_spaces.id", name="fk_source_embeddings_embedding_space")
+    )
     text_hash: Mapped[str] = mapped_column(String(64))  # sha256 of the exact text that was embedded
     dims: Mapped[int] = mapped_column()
     vector: Mapped[list] = mapped_column(JSON)
@@ -1882,6 +1981,9 @@ class ClusterRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     model_id: Mapped[str] = mapped_column(String(255))  # embedding model
+    embedding_space_id: Mapped[str | None] = mapped_column(
+        ForeignKey("embedding_spaces.id", name="fk_cluster_runs_embedding_space")
+    )
     k: Mapped[int] = mapped_column()
     seed: Mapped[int] = mapped_column()
     n_sources: Mapped[int] = mapped_column()

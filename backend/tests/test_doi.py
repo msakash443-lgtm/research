@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.agent import executor
-from app.agent.arc_client import ArcRetrievedSource, _normalize
+from app.agent.arc_client import ArcRetrievalResult, ArcRetrievedSource, _normalize
 from app.config import get_settings
 from app.database import SessionLocal
 from app.doi import normalize_doi
@@ -81,7 +81,7 @@ def test_arc_ingest_sets_doi_and_skips_duplicate_doi(monkeypatch):
         ArcRetrievedSource("A", "https://a.example/1", None, 2020, "scholar", "abs", "loc", doi="10.1/a"),
         ArcRetrievedSource("A again", "https://b.example/2", None, 2020, "scholar", "abs", "loc", doi="10.1/a"),
     ]
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: retrieved)
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", retrieved))
     client, project_id = _client_and_project()
 
     with SessionLocal() as db:

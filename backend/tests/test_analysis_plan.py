@@ -283,6 +283,55 @@ def _approve_gates_before_g8(pid):
         db.commit()
 
 
+def test_experimental_lock_precedes_collection_and_binds_only_the_frozen_spec(owner):
+    client, pid = owner
+    base = f"/api/projects/{pid}"
+    assert client.put(base + "/research-type", json={"name": "experimental"}).status_code == 200
+    _approve_gates_before_g8(pid)
+    registration = base + "/analysis-preregistration"
+    assert client.post(base + "/gates/G8/approve").status_code == 409
+    assert client.post(registration, json={**SPEC, "variables": ["x", " "]}).status_code == 422
+    response = client.post(registration, json=SPEC)
+    assert response.status_code == 201, response.text
+    frozen = response.json()
+    assert frozen["intact"] and frozen["bound_plan_id"] is None
+    assert client.post(registration, json={**SPEC, "seed": 8}).status_code == 409
+    assert client.post(base + "/datasets", json={"name": "early", "csv_text": CSV}).status_code == 409
+    assert client.get(base + "/research-plan").json()["analysis_plan"]["items"][0]["plan_sha256"] == frozen["spec_sha256"]
+    approved = client.post(base + "/gates/G8/approve")
+    assert approved.status_code == 200, approved.text
+    wrong = _dataset(client, pid, "x,z\n1,2\n")
+    assert client.post(f"{base}/datasets/{wrong}/bind-preregistration").status_code == 422
+    dataset = _dataset(client, pid)
+    assert _plan(client, pid, dataset).status_code == 409
+    bind = f"{base}/datasets/{dataset}/bind-preregistration"
+    result = client.post(bind)
+    assert result.status_code == 201, result.text
+    plan = result.json()
+    assert plan["spec"] == SPEC and plan["locked"] and plan["plan_intact"]
+    assert plan["plan_sha256"] == rules.plan_hash(SPEC, ds.sha256_hex(CSV))
+    assert client.get(registration).json() == {**frozen, "bound_plan_id": plan["id"]}
+    assert client.post(bind).status_code == 409
+    events = client.get(base + "/audit").json()
+    assert {"analysis_plan.preregistered", "analysis_plan.bound"} <= {event["action"] for event in events}
+
+
+def test_a_tampered_preregistration_cannot_unlock_collection(owner):
+    from app.models import PreregisteredAnalysis
+
+    client, pid = owner
+    base = f"/api/projects/{pid}"
+    assert client.put(base + "/research-type", json={"name": "experimental"}).status_code == 200
+    assert client.post(base + "/analysis-preregistration", json=SPEC).status_code == 201
+    assert client.put(base + "/research-type", json={"name": "full_journey"}).status_code == 409
+    _approve_gates_before_g8(pid)
+    with SessionLocal() as db:
+        db.get(PreregisteredAnalysis, uuid.UUID(pid)).spec_json = {**SPEC, "seed": 8}
+        db.commit()
+    assert client.post(base + "/gates/G8/approve").status_code == 409
+    assert not client.get(base + "/analysis-preregistration").json()["intact"]
+
+
 def test_g8_approval_is_refused_without_a_locked_plan_and_allowed_after_lock(owner):
     client, pid = owner
     _approve_gates_before_g8(pid)

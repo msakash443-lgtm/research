@@ -11,11 +11,14 @@ from app.models import Extraction, Project
 from app.screening import included_sources
 
 
-def current_rows(db: Session, project: Project) -> list[tuple[object, Extraction | None]]:
-    """One newest extraction per final-included paper; later edits supersede earlier reviews."""
+def current_rows(db: Session, project: Project, *, schema_name: str | None = None) -> list[tuple[object, Extraction | None]]:
+    """Newest extraction per included paper, optionally limited to one schema for targeted review."""
     sources = included_sources(db, project)
     chosen = {}
-    for row in db.scalars(select(Extraction).where(Extraction.project_id == project.id)):
+    query = select(Extraction).where(Extraction.project_id == project.id)
+    if schema_name is not None:
+        query = query.where(Extraction.schema_version.startswith(schema_name + "@", autoescape=True))
+    for row in db.scalars(query):
         current = chosen.get(row.source_id)
         rank = lambda item: (item.updated_at or item.created_at, str(item.id))
         if current is None or rank(row) > rank(current):

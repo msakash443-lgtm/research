@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Figures screen wireframe</title>
+<link rel="stylesheet" href="wireframe.css">
+<style>
+.panel{border:1px solid var(--border,#bbb);padding:1rem;margin:1rem 0;border-radius:.5rem}.step{display:inline-block;padding:.35rem .6rem;border-radius:999px;background:#eee;margin:.2rem}.active{background:#f5c16c}.preview{border:1px dashed #888;padding:1.5rem;text-align:center;font-size:1.2rem}.actions{display:flex;gap:.5rem;flex-wrap:wrap}button{padding:.5rem .8rem}
+</style>
+</head>
+<body>
+<div class="wf-banner"><span><strong>WIREFRAME</strong> · M8.9 · static prototype with invented data · not connected to the app</span></div>
+<main class="doc">
+<p class="muted small">Research AI · plan.md task M8.9 · figures workflow</p>
+<h1>Research figures</h1>
+<p>Design walkthrough for upload → extraction → generation → human review → export. AI suggestions never become figures until a person acts.</p>
+<nav aria-label="Workflow steps">
+<span class="step active">1 Upload</span><span class="step">2 Extracted content</span><span class="step">3 Generate</span><span class="step">4 Review suggestion</span><span class="step">5 Export</span>
+</nav>
+<section class="panel">
+<h2>1 · Upload research document</h2>
+<p><strong>Source:</strong> Researcher's own manuscript or proposal (PDF/DOCX).</p>
+<button type="button">Choose PDF or DOCX</button> <span class="muted">proposal.docx · 2.1 MB</span>
+</section>
+<section class="panel">
+<h2>2 · Extracted content</h2>
+<p>Methods, theory and hypotheses are shown as source passages. Document text is untrusted input.</p>
+<details open><summary>Methods · 3 passages</summary><blockquote>Participants were assigned to the intervention and comparison conditions...</blockquote></details>
+<details><summary>Theory / hypotheses · 2 passages</summary><blockquote>H1: The intervention is positively associated with the outcome...</blockquote></details>
+</section>
+<section class="panel">
+<h2>3 · Generate a figure proposal</h2>
+<label>Figure type <select><option>Conceptual framework</option><option>Methodology flowchart</option></select></label>
+<button type="button">Generate suggestion</button>
+<p class="muted small">The AI proposes a JSON figure specification with model, prompt version and evidence quotes. A person must review it.</p>
+<h3>When AI extraction or generation fails</h3>
+<p role="alert"><strong>Extraction failed:</strong> The configured LLM service could not be reached. No figure was created and no placeholder was saved.</p>
+<div class="actions"><button type="button">Retry</button><button type="button">Enter extraction manually</button><button type="button">Exclude paper</button></div>
+<p class="muted small">The failure is recorded with its provenance. Retry is available only after the model service is healthy; manual extraction remains unverified until a person reviews it.</p>
+</section>
+<section class="panel">
+<h2>4 · Pending suggestion</h2>
+<p><strong>Status:</strong> Pending human review · <strong>Model:</strong> recorded model · <strong>Prompt:</strong> figure_conceptual_framework v1 · <strong>Created:</strong> 17 Dec 2026</p>
+<div class="preview" role="img" aria-label="SVG preview showing Intervention leading to Outcome through Mediator">Intervention ───▶ Mediator ───▶ Outcome<br><small>SVG preview</small></div>
+<h3>Findings</h3>
+<ul><li>Evidence quotes found for all nodes and edges.</li><li>No unsupported elements detected.</li></ul>
+<div class="actions"><button type="button">Accept suggestion</button><button type="button">Discard</button><button type="button">Correct before accepting</button></div>
+<p class="muted small">Accepting creates an append-only figure version and records who accepted it. Discarding preserves the suggestion and audit event.</p>
+</section>
+<section class="panel">
+<h2>5 · Export</h2>
+<p>Export is available only for an accepted figure version.</p>
+<button type="button" disabled>Export SVG</button>
+</section>
+<section class="panel">
+<h2>Walkthrough questions</h2>
+<ol><li>Where do you upload the source document?</li><li>Where do you see the extracted content and evidence findings?</li><li>How can you tell the AI suggestion is still pending?</li><li>Where do you accept, discard or correct it?</li><li>Where is provenance shown, and when does export become available?</li></ol>
+</section>
+</main>
+</body>
+</html>

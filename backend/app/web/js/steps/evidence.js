@@ -1,7 +1,8 @@
 import { el, emptyCard, label, saveOnce, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
-import { aiCoachControl, coverageBadge } from "./common.js";
+import { coverageBadge } from "./common.js";
+import { aiCoachControl } from "./frame.js";
 import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, WATCH_LIMIT_MS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, rememberedSchemaRef, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";
@@ -108,16 +109,20 @@ async function requestExtraction(ctx, paper, button, schemaName, refresh) {
   }
 }
 
-// Polls while any extraction is queued or running, then re-renders once. It stops quietly when the table it was
-// started for is gone (another step, schema or project was shown) and says so when it gives up after WATCH_LIMIT_MS.
-function watchMatrix(root, ctx, selected, marker, startedAt = Date.now()) {
+// Refresh on each task transition, retaining the original deadline across partial updates.
+function watchMatrix(root, ctx, selected, marker, previous, startedAt = Date.now()) {
   setTimeout(async () => {
     if (!marker.isConnected) return;
     try {
       const matrix = await request(`${projectApi(ctx.project.id, "/evidence-matrix")}?schema_name=${encodeURIComponent(selected)}`);
       if (!marker.isConnected) return;
-      if (!matrixNeedsWatching(matrix.papers)) {
-        await render(root, ctx);
+      const changed = matrix.papers.length !== previous.length || matrix.papers.some((paper, index) => {
+        const old = previous[index];
+        return paper.source_id !== old.source_id || paper.task_id !== old.task_id || paper.task_status !== old.task_status ||
+          paper.task_error !== old.task_error || paper.extraction_id !== old.extraction_id;
+      });
+      if (changed && !root.dataset.manualSource && !Array.from(root.querySelectorAll?.('input[type="file"]') ?? []).some((input) => input.files.length)) {
+        await render(root, ctx, { matrix, marker, selected, startedAt });
         return;
       }
     } catch (error) {
@@ -128,7 +133,7 @@ function watchMatrix(root, ctx, selected, marker, startedAt = Date.now()) {
       toast("An extraction is still running. Reopen the Evidence step to check again.");
       return;
     }
-    watchMatrix(root, ctx, selected, marker, startedAt);
+    watchMatrix(root, ctx, selected, marker, previous, startedAt);
   }, pollDelayMs(Date.now() - startedAt));
 }
 
@@ -276,12 +281,13 @@ function stageGuidance(ctx) {
   return panel;
 }
 
-async function render(root, ctx) {
+async function render(root, ctx, poll = null) {
   const base = projectApi(ctx.project.id, "/evidence-matrix");
   const schemas = await request(projectApi(ctx.project.id, "/extraction-schemas"));
   const selected = rememberedSchemaRef(root.dataset, ctx.project.id, [...schemas.built_in, ...schemas.project]);
   const orientation = normalizeOrientation(root.dataset.orientation);
-  const matrix = await request(`${base}?schema_name=${encodeURIComponent(selected)}`);
+  if (poll && selected !== poll.selected) return;
+  const matrix = poll?.matrix ?? await request(`${base}?schema_name=${encodeURIComponent(selected)}`);
   const includedSourceIds = ctx.canWrite
     ? new Set((await request(projectApi(ctx.project.id, "/extractions/verification-queue"))).map((item) => item.source_id))
     : new Set();
@@ -323,6 +329,7 @@ async function render(root, ctx) {
     controls.append(el("a", { text: label, className: "button quiet-button",
       href: `${base}/export.${extension}?schema_name=${encodeURIComponent(selected)}` }));
   }
+  if (poll && (!poll.marker.isConnected || root.dataset.manualSource)) return;
   heading.append(controls);
   root.replaceChildren(heading);
   root.append(stageGuidance(ctx));
@@ -354,7 +361,13 @@ async function render(root, ctx) {
     }
     if (paper.extraction_id && !paper.verified_by_human) {
       const verify = el("button", { className: "quiet-button", text: "Verify extraction" });
-      verify.addEventListener("click", () => { root.dataset.sourceId = paper.source_id; ctx.navigate("verification"); });
+      verify.addEventListener("click", () => {
+        root.dataset.sourceId = paper.source_id;
+        root.dataset.reviewExtraction = paper.extraction_id;
+        root.dataset.reviewProject = ctx.project.id;
+        root.dataset.reviewSchema = selected;
+        ctx.navigate("verification");
+      });
       title.append(verify);
     }
     const action = aiExtractionAction(paper, ctx.canWrite);
@@ -453,7 +466,10 @@ async function render(root, ctx) {
   };
   root.append(workspace, el("p", { className: "muted small", text: "* Critical field. Export includes values, review status, quotes, pages and sections." }));
   root.append(await comparisonPanel(ctx, base, selected, showSource));
-  if (heading.isConnected && matrixNeedsWatching(matrix.papers)) watchMatrix(root, ctx, selected, heading);
+  if (heading.isConnected && matrixNeedsWatching(matrix.papers)) {
+    if (poll && Date.now() - poll.startedAt >= WATCH_LIMIT_MS) toast("A task is still running. Reopen Evidence to check again.");
+    else watchMatrix(root, ctx, selected, heading, matrix.papers, poll?.startedAt);
+  }
 }
 
 export default { render };

@@ -30,6 +30,7 @@ def _citation(paper: dict, finding: dict, cell: dict) -> dict:
     return {
         "source_id": paper["source_id"], "title": paper["title"], "extraction_id": paper["extraction_id"],
         "quote": cell["quote"], "page": cell.get("page"), "statement": finding.get("statement"),
+        "section": cell.get("section"),
         "field_key": "key_findings", "source_text_url": cell.get("source_text_url"),
         "direction": finding.get("direction"), "population": finding.get("population"),
     }

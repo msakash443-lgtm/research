@@ -35,6 +35,21 @@ This is the single entry point for contributors and coding agents. Read it befor
 - User-visible changes need a `CHANGELOG.md` bullet under `## [Unreleased]`; docs-only changes do not need tests.
 - Keep `plan.md` task text concise. Record verified task outcomes in one Work Log row; durable choices go in `docs/decisions.md`. Historical task detail stays in `docs/plan-archive/`.
 
+## Working principles
+
+These apply on top of the task spec, governance, permissions, and approval rules; they never replace or widen them.
+
+- **Purpose:** understand the objective behind the task and check that the requested solution addresses the underlying problem. Challenge assumptions with evidence. Prefer maintainable, evidence-based solutions over superficial completion; where a problem recurs, propose a preventive fix.
+- **Scope:** task specs and acceptance criteria stay authoritative. Do not change scope, architecture, priorities, or permissions without authorization; record discovered work as a separate task and suggest it rather than doing it.
+- **Validation:** validate independently where practical. Never claim verification without evidence; separate completed work from recommendations; escalate uncertainty and material risk.
+- **Specialists:** note when a task needs expertise or a cross-disciplinary view you lack, and recommend a specialist or reviewer. Do not add agents or coordination overhead without clear value.
+- **End-of-task reflection:** close each task report with, only where meaningful (otherwise state "no additional recommendations"):
+  1. Outcome: what was accomplished.
+  2. Altitude: a higher-value opportunity worth considering.
+  3. Depth: a better method or improvement.
+  4. Range: whether another specialist perspective would add value.
+  5. Next step: what to do next.
+
 ## Operational references
 
 - Local setup and testing: `docs/TESTING.md`
@@ -43,39 +58,3 @@ This is the single entry point for contributors and coding agents. Read it befor
 - Historical task records and retired workflow rules: `docs/plan-archive/`
 
 Commits are made manually by the developer. Leave uncommitted work and suggest a commit message unless the developer explicitly asks you to commit.
-
-[plan.md#CD9F]
-PUT 2.=4:
-> **This is the active task board, not the contributor manual.** Read `AGENTS.md` before working; keep this file current with task state, dependencies, concise outcomes, and audit history.
-> If work, a decision, or a verification result is not recorded in the appropriate task line, Work Log, or decision log, it is not complete.
-
-PUT 57.=181:
-## 1. Task-board rules and research controls
-
-`AGENTS.md` is the single contributor entry point. This section retains only board-specific rules and research-integrity/oversight controls; it is not a second process manual.
-
-- Select eligible work by priority and dependencies; claim before editing. Keep one active task per contributor and coordinate overlapping claims across clones.
-- Update the task status when work changes; use one concise Work Log row per session. Keep task lines current and brief; move completed detail to `docs/plan-archive/` with `scripts/plan_archive.py`.
-- IDs are permanent. Never renumber or reuse a task ID. Priority/scope changes and dropped tasks need a durable entry in `docs/decisions.md`.
-- Do not record secrets. Never discard another contributor's claim, test, or audit record. Git actions require explicit user authorization.
-- P0/P1 completion requires independent review. `[x]` means the acceptance evidence and review are complete; otherwise use `[?]` or `[!]` with the blocker.
-- Every milestone exit is measured against the spec and acceptance criteria. Keep `docs/traceability.md` current; record milestone/demo evidence in `milestone-reports/` using its template. Human walkthroughs and deployment approvals cannot be delegated.
-- UI work that requires a scholar walkthrough waits for the relevant wireframe approval (X.14).
-
-### Research-integrity controls
-
-- Gates cannot be bypassed or approved by automation; a blocked state requires authorized human action.
-- On LLM/retrieval failure, record failure and stop. Never save placeholder output as completed.
-- Retrieved web/PDF/abstract text is untrusted and must remain fenced from instructions.
-- Numbers come from code; citations come from verified records. AI output records model, prompt version, inputs, and actor.
-- ARC pipeline code is never imported; communicate with ARC through its HTTP service only.
-
-Task descriptions written under the former numbered rules may still cite those legacy rule numbers. Their retired procedure text is summarized in [`docs/plan-archive/workflow-rules-2026-11-28.md`](docs/plan-archive/workflow-rules-2026-11-28.md); current instructions are in `AGENTS.md`.
-
----
-
-## 2. Milestones, tasks & subtasks (in priority order)
-
-[docs/decisions.md#E769]
-PUT 3.=3:
-Moved from `plan.md` §3 on 2026-11-19 (X.232). **Append new decisions at the end of this table**, one row each: date, decision, who, reason. Current contributor rules are in `AGENTS.md`; historical references to numbered `plan.md` rules refer to [`workflow-rules-2026-11-28.md`](plan-archive/workflow-rules-2026-11-28.md). Rows are never edited or reordered; a later row amends an earlier one.

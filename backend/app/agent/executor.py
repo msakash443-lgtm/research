@@ -8,7 +8,8 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import case, select
+from sqlalchemy import case, cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -16,7 +17,7 @@ from app import audit
 from app.agent.arc_client import ArcRetrievalClient, ArcRetrievalError
 from app.agent.context import select_agent_context
 from app.agent.llm import LLMConfigurationError, LLMResponseError
-from app.ai_controls import AI_OFF_MESSAGE, llm_for_project
+from app.ai_controls import AI_OFF_MESSAGE, llm_for_project, web_retrieval_block_reason
 from app.ai_item_locks import CONTEXT_ITEM_KIND, locked_ids, locked_uuids
 from app.objective_context import live_objective_items
 from app.source_flags import PREPRINT_LABEL, is_preprint
@@ -92,8 +93,7 @@ def _source_snapshot(source: Source) -> dict[str, Any]:
         "verified": bool(source.metadata_verified),
         "quality_flags": list(source.quality_flags or []),
         "retracted": "retracted" in (source.quality_flags or []),
-        # A service flagged it a preprint (X.196): informational unless the project is peer-reviewed-only, when
-        # the run sets `preprint_blocked` and the citation guard rejects any citation of it.
+        # A service flagged it a preprint (X.196): informational for projects that allow preprints.
         "preprint": is_preprint(source),
         "preprint_blocked": False,
         # The venue/ISSN matched the owner-supplied predatory list (X.201): a warning for a person, never a block.
@@ -279,6 +279,28 @@ def _item_identity_hash(item) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
 
 
+def _arc_retrieval_outcome(
+    db: Session,
+    run: ResearchRun,
+    status: str,
+    *,
+    failed_stages: list[str],
+    added: int = 0,
+    retrieved: int = 0,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    outcome = {"status": status, "added": added, "retrieved": retrieved, "failed_stages": failed_stages}
+    if status != "completed":
+        payload = {"run_id": str(run.id), **outcome}
+        if reason is not None:
+            payload["reason"] = reason
+        audit.record(
+            db, actor=audit.AGENT_ARC_RETRIEVAL, action=f"retrieval.{status}", project_id=run.project_id,
+            payload=payload,
+        )
+    return outcome
+
+
 def _ingest_arc_sources(
     db: Session,
     project: Project,
@@ -286,24 +308,21 @@ def _ingest_arc_sources(
     settings,
     ensure_owned: Callable[[Session | None], None] | None = None,
 ) -> dict[str, Any]:
-    """Save sources found by the ARC retrieval service. Failure never fails the run."""
+    """Save discoveries unverified and report acquisition separately from synthesis."""
     if ensure_owned is not None:
         ensure_owned(db)
     try:
-        retrieved = ArcRetrievalClient(settings).retrieve(run.question)
-    except ArcRetrievalError as exc:
+        result = ArcRetrievalClient(settings).retrieve(run.question)
+    except ArcRetrievalError:
         if ensure_owned is not None:
             ensure_owned(db)
-        logger.warning("ARC retrieval failed for run %s: %s", run.id, exc)
-        audit.record(
-            db, actor=audit.AGENT_ARC_RETRIEVAL, action="retrieval.failed", project_id=project.id,
-            payload={"run_id": str(run.id), "error": str(exc)},
-        )
-        db.commit()
-        return {"status": "failed", "added": 0, "error": str(exc)}
+        return _arc_retrieval_outcome(db, run, "failed", failed_stages=[], reason="request_failed")
 
     if ensure_owned is not None:
         ensure_owned(db)
+    retrieved = result.sources
+    if not retrieved:
+        return _arc_retrieval_outcome(db, run, result.status, failed_stages=result.failed_stages)
     existing_urls = set(
         db.scalars(select(Source.url).where(Source.project_id == project.id, Source.url.is_not(None))).all()
     )
@@ -378,8 +397,13 @@ def _ingest_arc_sources(
             db, actor=audit.AGENT_ARC_RETRIEVAL, action="sources.retrieved", project_id=project.id,
             payload={"run_id": str(run.id), "added": new_sources, "retrieved": len(retrieved), "verified": False},
         )
-        db.commit()
-    return {"status": "completed", "added": new_sources, "retrieved": len(retrieved)}
+        # On partial acquisition, commit the discoveries together with the failed run so
+        # a worker crash cannot retain them without also recording the outcome.
+        if result.status == "completed":
+            db.commit()
+    return _arc_retrieval_outcome(
+        db, run, result.status, failed_stages=result.failed_stages, added=new_sources, retrieved=len(retrieved),
+    )
 
 
 def build_plan(sources: list[dict[str, Any]]) -> list[str]:
@@ -508,6 +532,21 @@ def _agent_prompts(
     return prompt.system, user
 
 
+def _finish_research_run(
+    db: Session, run: ResearchRun, ensure_owned: Callable[[Session | None], None] | None,
+) -> None:
+    run.completed_at = utcnow()
+    audit.record(
+        db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.finished", project_id=run.project_id,
+        payload={"run_id": str(run.id), "status": run.status.value, "attempt": run.attempt_count},
+        model_id=run.provider_model,
+        prompt_version=run.prompt_version,
+    )
+    if ensure_owned is not None:
+        ensure_owned(db)
+    db.commit()
+
+
 def execute_research_run(
     run_id: str | uuid.UUID,
     ensure_owned: Callable[[Session | None], None] | None = None,
@@ -544,15 +583,19 @@ def execute_research_run(
             return
 
         settings = get_settings()
+        # Project settings may have changed while the run was queued.
+        refusal = None
         if project.ai_involvement == AiInvolvement.off:
-            # Off means no project text goes to any AI (X.31.7). Checked here as well as when the run is
-            # requested, because the owner may have switched AI off while this run waited in the queue.
+            refusal = (AI_OFF_MESSAGE, "research_run.refused_ai_off")
+        elif run.use_web_retrieval and (reason := web_retrieval_block_reason(project)):
+            refusal = (reason, "research_run.refused_local_web_retrieval")
+        if refusal is not None:
             run.status = ResearchRunStatus.failed
             run.answer = None
-            run.error_message = AI_OFF_MESSAGE
+            run.error_message, action = refusal
             run.completed_at = utcnow()
             audit.record(
-                db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.refused_ai_off", project_id=run.project_id,
+                db, actor=audit.AGENT_RESEARCH_RUN, action=action, project_id=run.project_id,
                 payload={"run_id": str(run.id)},
             )
             if ensure_owned is not None:
@@ -563,14 +606,32 @@ def execute_research_run(
         web_retrieval = None
         llm = None
         llm_configuration_error = None
-        try:
-            llm = llm_for_project(settings, project, purpose="research_run", run_id=run.id)
-            if run.use_web_retrieval and settings.arc_retrieval_enabled:
-                llm.validate_configuration()
-        except LLMConfigurationError as exc:
-            llm_configuration_error = exc
-        if llm_configuration_error is None and run.use_web_retrieval and settings.arc_retrieval_enabled:
-            web_retrieval = _ingest_arc_sources(db, project, run, settings, ensure_owned=ensure_owned)
+        if run.use_web_retrieval and not settings.arc_retrieval_enabled:
+            web_retrieval = _arc_retrieval_outcome(db, run, "failed", failed_stages=[], reason="deployment_disabled")
+            retrieval_error = "Web retrieval is no longer enabled on this deployment. Run without web retrieval."
+        else:
+            try:
+                llm = llm_for_project(settings, project, purpose="research_run", run_id=run.id)
+                if run.use_web_retrieval:
+                    llm.validate_configuration()
+            except LLMConfigurationError as exc:
+                llm_configuration_error = exc
+            if llm_configuration_error is None and run.use_web_retrieval:
+                web_retrieval = _ingest_arc_sources(db, project, run, settings, ensure_owned=ensure_owned)
+            retrieval_error = "Web retrieval failed. No answer was generated. Try again or run without web retrieval."
+
+        if web_retrieval is not None and web_retrieval["status"] in {"partial", "failed"}:
+            run.status = ResearchRunStatus.failed
+            run.answer = None
+            run.error_message = (
+                "Web retrieval was incomplete. Discoveries are available for review, but no answer was generated. "
+                "Try again or run without web retrieval."
+                if web_retrieval["status"] == "partial"
+                else retrieval_error
+            )
+            run.input_snapshot = {"context": [], "sources": [], "web_retrieval": web_retrieval}
+            _finish_research_run(db, run, ensure_owned)
+            return
 
         # Items set to "never for this item" are left out before anything is built from them (X.46.3).
         context_rows = select_agent_context(
@@ -580,13 +641,18 @@ def execute_research_run(
             ],
             locked_ids=locked_ids(db, project.id, CONTEXT_ITEM_KIND),
         )
-        # Researcher-entered (or reviewed) sources take priority over auto-retrieved ones,
-        # so a retrieval run can never push manual evidence out of the source cap.
+        # Filter before the source cap so discoveries awaiting verification cannot displace
+        # eligible evidence. The snapshot below is also the prompt's citation index.
+        flags = cast(Source.quality_flags, JSONB)
+        blocked = func.coalesce(flags.contains(["retracted"]), False)
+        if project.peer_reviewed_only:
+            blocked = blocked | func.coalesce(flags.contains(["preprint"]), False)
         automated_rank = case((Source.is_automated, 1), else_=0)
         sources = db.scalars(
             select(Source)
             .where(
                 Source.project_id == project.id, Source.merged_into.is_(None),
+                Source.metadata_verified.is_(True), ~blocked, Source.excerpts.any(),
                 Source.id.not_in(locked_uuids(db, project.id, "source")),
             )
             .order_by(automated_rank, Source.created_at.desc())
@@ -607,34 +673,33 @@ def execute_research_run(
         source_snapshot = []
         remaining_evidence_chars = MAX_TOTAL_EVIDENCE_CHARS
         for source in sorted(sources, key=lambda item: (item.is_automated, item.created_at)):
+            if remaining_evidence_chars <= 0:
+                break
             snapshot = _source_snapshot(source)
-            snapshot["preprint_blocked"] = bool(project.peer_reviewed_only and snapshot["preprint"])
             kept = []
             for item in snapshot["excerpts"]:
                 if remaining_evidence_chars <= 0:
                     break
+                if not item["excerpt"]:
+                    continue
                 item["excerpt"] = item["excerpt"][:remaining_evidence_chars]
                 remaining_evidence_chars -= len(item["excerpt"])
                 kept.append(item)
-            snapshot["excerpts"] = kept
-            source_snapshot.append(snapshot)
+            if kept:
+                snapshot["excerpts"] = kept
+                source_snapshot.append(snapshot)
         run.research_plan = build_plan(source_snapshot)
         run.input_snapshot = {"context": context, "sources": source_snapshot}
         if web_retrieval is not None:
             run.input_snapshot["web_retrieval"] = web_retrieval
-        evidence_sources = [source for source in source_snapshot if source["excerpts"]]
         if llm_configuration_error is not None:
             run.status = ResearchRunStatus.needs_configuration
             run.answer = None
             run.error_message = str(llm_configuration_error)
-        elif not sources:
+        elif not source_snapshot:
             run.status = ResearchRunStatus.needs_sources
             run.answer = None
-            run.error_message = "No sources are saved for this project yet. Add primary or official sources and a short evidence excerpt, then run the question again."
-        elif not evidence_sources:
-            run.status = ResearchRunStatus.needs_sources
-            run.answer = None
-            run.error_message = "Your project has sources, but no evidence excerpts. Add a short quotation or data note with a page/table locator so the agent can make a verifiable synthesis."
+            run.error_message = "No eligible evidence excerpts are available. Verify your sources and add a short quotation or data note with a page or table locator, then run the question again."
         else:
             # Record the model before calling it, so failed attempts show which model was used.
             prompt = load_prompt(*EVIDENCE_SYNTHESIS_PROMPT)
@@ -732,16 +797,7 @@ def execute_research_run(
                 run.status = ResearchRunStatus.failed
                 run.answer = None
                 run.error_message = "The configured LLM service could not be reached."
-        run.completed_at = utcnow()
-        audit.record(
-            db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.finished", project_id=run.project_id,
-            payload={"run_id": str(run.id), "status": run.status.value, "attempt": run.attempt_count},
-            model_id=run.provider_model,
-            prompt_version=run.prompt_version,
-        )
-        if ensure_owned is not None:
-            ensure_owned(db)
-        db.commit()
+        _finish_research_run(db, run, ensure_owned)
     except TaskOwnershipLost:
         db.rollback()
         raise

@@ -1,11 +1,12 @@
 """AI-suggested gaps and research questions are checked by code and never create anything (plan X.192)."""
+import hashlib
 import json
 import uuid
 
 import pytest
 
 from app.database import SessionLocal
-from app.models import Extraction
+from app.models import AiSuggestion, Extraction
 from tests.api_helpers import create_project, insert_source, sign_in
 
 SYSTEM_BAD_ID = str(uuid.uuid4())
@@ -48,7 +49,13 @@ def test_a_valid_gap_suggestion_is_stored_as_a_pending_card_and_creates_no_gap(w
     cards = client.get(f"/api/projects/{pid}/suggestions", params={"target_kind": "gap"}).json()
     assert [c["id"] for c in cards] == [str(body["proposals"][0]["suggestion_id"])]
     assert client.get(f"/api/projects/{pid}/gaps").json() == []
-    assert any(e["action"] == "gap.suggested" for e in client.get(f"/api/projects/{pid}/audit").json())
+    prompt = json.loads(llm.requests[0].content)["messages"][-1]["content"]
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    with SessionLocal() as db:
+        card = db.get(AiSuggestion, uuid.UUID(cards[0]["id"]))
+        assert (card.input_hash, card.input_chars) == (digest, len(prompt))
+    event = next(e for e in client.get(f"/api/projects/{pid}/audit").json() if e["action"] == "gap.suggested")
+    assert event["payload_json"]["input_hash"] == digest
 
 
 def test_a_gap_citing_an_invented_unverified_or_single_source_is_rejected_loudly_and_not_stored(world):
@@ -64,7 +71,8 @@ def test_a_gap_citing_an_invented_unverified_or_single_source_is_rejected_loudly
     assert [r["summary"] for r in body["rejected"]] == ["Invented source id.", "Retracted source cited.", "Same source twice.", "Bad type."]
     assert "not one of the verified" in body["rejected"][0]["reason"] and "at least 2" in body["rejected"][2]["reason"]
     assert client.get(f"/api/projects/{pid}/suggestions", params={"target_kind": "gap"}).json() == []
-    assert str(ids[2]) not in json.dumps(llm.requests[0].content.decode()), "a retracted source must not be shown to the model"
+    prompt = json.loads(llm.requests[0].content)["messages"][-1]["content"]
+    assert ids[2] not in prompt and "Retracted C" not in prompt
 
 
 def test_source_text_is_fenced_in_the_gap_request(world):

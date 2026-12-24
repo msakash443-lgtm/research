@@ -8,7 +8,8 @@ import time
 import uuid
 from datetime import datetime
 
-from app import arxiv_fulltext_task, task_handlers  # noqa: F401  (importing registers the handlers)
+from app import arxiv_fulltext_task, audit, task_handlers  # noqa: F401  (importing registers the handlers)
+from app import ai_context
 from app.config import get_settings
 from app.database import SessionLocal
 from app.gates import gate_is_approved
@@ -58,7 +59,8 @@ def run_one_task(now: datetime | None = None, task_id: uuid.UUID | None = None) 
     beat = threading.Thread(target=_heartbeat_loop, args=(task, stop, interval, max_run), daemon=True)
     beat.start()
     try:
-        handler(task)
+        with ai_context.task_scope(uuid.UUID(str(task.id)), str((task.payload or {}).get("actor") or audit.SYSTEM_WORKER)):
+            handler(task)
     except TaskOwnershipLost:
         stop.set()
         # Another worker owns the task now; it reports the outcome. Report nothing from here.

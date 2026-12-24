@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import task_queue as q
 from app.agent import executor
-from app.agent.arc_client import ArcRetrievedSource
+from app.agent.arc_client import ArcRetrievalResult, ArcRetrievedSource
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
@@ -146,7 +146,7 @@ def arc(monkeypatch):
     monkeypatch.setattr(settings, "arc_retrieval_enabled", True)
     monkeypatch.setattr(settings, "arc_retrieval_base_url", "http://arc.test")
     state = {"items": _items()}
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: list(state["items"]))
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", state["items"]))
     return state
 
 
@@ -246,7 +246,7 @@ def test_an_arc_ingest_race_skips_the_item_another_worker_stored(monkeypatch, ar
         monkeypatch.setattr(db, "scalars", hide_the_existing_key)
         result = executor._ingest_arc_sources(db, db.get(Project, p), db.get(ResearchRun, run), get_settings())
 
-    assert result == {"status": "completed", "added": 2, "retrieved": 3}
+    assert result == {"status": "completed", "added": 2, "retrieved": 3, "failed_stages": []}
     assert _count(Source, project_id=p) == 3
 
 

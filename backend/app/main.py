@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -17,17 +17,24 @@ from app.stage_order import StageNotInChain
 from app.config import get_settings
 from app.ui_themes import registered_themes
 from app.logging_config import configure_logging
-from app.middleware import ContentLengthLimitMiddleware, FixedWindowCounter, OriginCheckMiddleware, RateLimitMiddleware
+from app.middleware import (
+    CallContextMiddleware,
+    ContentLengthLimitMiddleware,
+    FixedWindowCounter,
+    OriginCheckMiddleware,
+    RateLimitMiddleware,
+)
 from app.pagination import NEXT_CURSOR_HEADER
 from app.routers import accuracy, ai_locks, ai_settings, audit, provenance_reports, workspace_ai, assistant, auth, bibliometrics, claims, clusters, connectors, coverage, criteria, design_tools, evidence_matrix, exports, literature_summary, extraction_schemas, extractions, gates, guide, integrity, members, responsibilities, notes, documents, prisma, profile, projects, replication, research_runs, scholar_metrics, screening, searches, alerts, seeds, snowball, sources, stage, suggestions, usage, zotero, reviews
 from app.routers import journals, submissions
 from app.routers import people
 from app.routers import uploaded_documents
-from app.routers import figures
+from app.routers import figures, manuscript_review
 from app.routers import privacy
 from app.routers import observability
 from app.routers import bias_warnings
 from app.routers import analysis_plan, brief, conceptual_model, constructs, datasets, ethics_pack, gap_suggestions, gaps, idea_brief, instrument, interpretation, meta_analysis, objectives, preregistration, qual_coding, research_plan, research_questions, transcripts
+from app.routers import n8n_automation
 
 # Production settings (session secret, HTTPS, Postgres, ...) are validated in Settings.
 settings = get_settings()
@@ -41,9 +48,13 @@ async def lifespan(_: FastAPI):
     if settings.auto_create_schema:
         Base.metadata.create_all(bind=engine)
     else:
-        migration = database_migration_status(engine)
-        if migration is not None:
-            logger.warning("Startup check: %s", migration["message"])
+        try:
+            migration = database_migration_status(engine)
+        except SQLAlchemyError:
+            logger.exception("Startup check: could not inspect the database")
+        else:
+            if migration is not None:
+                logger.warning("Startup check: %s", migration["message"])
     yield
 
 
@@ -69,6 +80,7 @@ UPLOAD_PATH_SUFFIXES = ("/fulltext/upload", "/api/notes/voice", "/api/notes/phot
 # X.143. Added first, so it runs innermost: inside the session middleware, where the caller's user id is known.
 rate_limit_counter = FixedWindowCounter()
 app.add_middleware(RateLimitMiddleware, upload_path_suffix=UPLOAD_PATH_SUFFIXES, counter=rate_limit_counter)
+app.add_middleware(CallContextMiddleware)
 # Refuses cross-origin state-changing requests (SameSite=Lax alone does not stop same-site forgeries).
 app.add_middleware(OriginCheckMiddleware, trusted_origins=[settings.public_origin, *settings.cors_origins])
 app.add_middleware(
@@ -91,7 +103,7 @@ if settings.cors_origins:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Capture-Owner"],
         expose_headers=[NEXT_CURSOR_HEADER],  # X.142: a cross-origin client must be able to read the next-page cursor
     )
 app.include_router(auth.router, prefix="/api")
@@ -149,8 +161,10 @@ app.include_router(members.router, prefix="/api")
 app.include_router(responsibilities.router, prefix="/api")
 app.include_router(sources.router, prefix="/api")
 app.include_router(research_runs.router, prefix="/api")
+app.include_router(n8n_automation.router, prefix="/api")
 app.include_router(notes.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
+app.include_router(manuscript_review.router, prefix="/api")
 app.include_router(uploaded_documents.router, prefix="/api")
 app.include_router(figures.router, prefix="/api")
 app.include_router(integrity.router, prefix="/api")
@@ -199,21 +213,15 @@ def healthcheck() -> dict[str, str]:
 @app.get("/ready")
 def readiness() -> JSONResponse:
     try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-    except Exception:
-        # The probe answers only "unavailable"; the reason goes to the log (X.145). The exception text
-        # names the host and database, never the password (SQLAlchemy masks it in URLs).
+        migration = database_migration_status(engine, allow_unversioned=settings.auto_create_schema)
+    except SQLAlchemyError:
         logger.exception("Readiness check: database unavailable")
         return JSONResponse(status_code=503, content={"status": "not ready", "database": "unavailable"})
-    content: dict = {"status": "ready", "database": "available"}
-    migration = database_migration_status(engine)
     if migration is not None:
-        # The database is reachable and queries not touching the missing column still work, so this
-        # stays `ready`, not `not ready` (X.162) — the point is to say why a later request 500s, not
-        # to take a server with a stale-but-usable schema down.
-        content["database_migration"] = migration
-    return JSONResponse(content=content)
+        return JSONResponse(status_code=503, content={
+            "status": "not ready", "database": "available", "database_migration": migration,
+        })
+    return JSONResponse(content={"status": "ready", "database": "available"})
 
 
 @app.get("/", include_in_schema=False)

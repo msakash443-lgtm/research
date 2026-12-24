@@ -41,6 +41,8 @@ services:
   worker:
     build: .
     command: ["python", "-m", "app.worker"]
+    # The worker exits if the schema is missing or behind; keep trying until the migration is applied.
+    restart: unless-stopped
     env_file: .env
     environment:
       ENVIRONMENT: ${ENVIRONMENT:?set ENVIRONMENT in .env (development or production)}

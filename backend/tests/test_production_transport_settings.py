@@ -30,6 +30,12 @@ def test_production_requires_https_llm_endpoint():
     assert _production(llm_api_base_url=None).llm_api_base_url is None
 
 
+def test_production_refuses_plain_http_embedding_endpoint():
+    with pytest.raises(ValueError, match="EMBEDDING_API_BASE_URL must use HTTPS"):
+        _production(embedding_api_base_url="http://embeddings.example.org/v1")
+    assert _production(embedding_api_base_url="https://embeddings.example.org/v1").embedding_api_base_url == "https://embeddings.example.org/v1"
+
+
 def test_production_refuses_http_local_model_without_opt_in():
     local = dict(local_llm_api_base_url="http://ollama:11434/v1", local_llm_model="m")
     with pytest.raises(ValueError, match="LOCAL_LLM_API_BASE_URL must use HTTPS"):

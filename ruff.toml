@@ -1,0 +1,7 @@
+# Lint baseline (X.280). The enforced rules are the ones that mean a bug, not style: syntax errors, undefined
+# names, invalid comparisons/format strings and star-import misuse. CI also prints the wider classic set
+# (E4, E7, F) report-only; tighten `select` here only after that report is cleaned up in its own change.
+target-version = "py312"
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

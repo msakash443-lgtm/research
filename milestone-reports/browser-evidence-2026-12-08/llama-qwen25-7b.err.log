@@ -1,0 +1,11 @@
+0.00.026.144 I srv  llama_server: initializing ...
+0.00.329.694 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.348.041 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.372.082 I srv    load_model: loading model 'C:\Users\msaka\Models\Qwen2.5-7B\Qwen2.5-7B-Instruct-Q4_K_M.gguf'
+0.10.943.459 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.26.575.052 E llama_model_load: error loading model: vk::Queue::submit: ErrorOutOfDeviceMemory
+0.26.575.141 E llama_model_load_from_file_impl: failed to load model
+0.26.575.185 E cmn  common_init_: failed to load model 'C:\Users\msaka\Models\Qwen2.5-7B\Qwen2.5-7B-Instruct-Q4_K_M.gguf'
+0.26.576.164 E srv    load_model: failed to load model, 'C:\Users\msaka\Models\Qwen2.5-7B\Qwen2.5-7B-Instruct-Q4_K_M.gguf'
+0.26.578.545 I srv    operator(): operator(): cleaning up before exit...
+0.26.594.110 E srv  server_run_i: exiting due to model loading error

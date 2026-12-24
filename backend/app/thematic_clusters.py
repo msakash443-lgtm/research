@@ -11,8 +11,8 @@ grouped with seeded k-means on cosine similarity. It is an aid for a person, not
 Which sources: every source not merged into another, minus those a person excluded at either screening
 stage. A source with no abstract is embedded from its title alone.
 
-Embeddings are cached per (source, model, text hash). Any embedding failure stops the run; nothing is
-clustered from a partial set.
+Embeddings are cached per (source, embedding space, text hash) and committed batch by batch. Any embedding failure
+stops the run; nothing is clustered from a partial set, and a retry embeds only what is still missing.
 """
 
 from __future__ import annotations
@@ -24,12 +24,13 @@ import uuid
 from typing import Callable, Protocol
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import audit
 from app.ai_item_locks import locked_uuids
 from app.artifacts import register_artifact
-from app.models import Cluster, ClusterMember, ClusterRun, Project, ProjectStage, Source, SourceEmbedding
+from app.models import Cluster, ClusterMember, ClusterRun, EmbeddingSpace, Project, ProjectStage, Source, SourceEmbedding
 from app.config import get_settings
 from app.screening import STAGES, audit_statuses_by_decision, autoexclude_threshold, dual_screen_status, effective_ai_exclusion, final_decision, rows_for_stage, screenable_sources
 from app.untrusted_text import clean_untrusted
@@ -40,14 +41,16 @@ MAX_TITLE_CHARS = 300
 MAX_ABSTRACT_CHARS = 4000
 MAX_ITERATIONS = 100
 MIN_K, MAX_K = 2, 30
+EMBEDDING_SPACE_REQUIRED = "Thematic clustering needs a pinned EMBEDDING_MODEL_REVISION and an embedding endpoint."
 
 
 class ClusteringError(ValueError):
-    """The clustering can't be run as asked; the message says why. Nothing is stored."""
+    """The clustering can't be completed as asked; no cluster run is saved."""
 
 
 class Embedder(Protocol):
     model: str | None
+    embedding_space_id: str | None
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
@@ -93,10 +96,19 @@ def _hash(text: str) -> str:
 
 
 def ensure_embeddings(
-    db: Session, project: Project, sources: list[Source], embedder: Embedder, *, batch_size: int
+    db: Session, project: Project, sources: list[Source], embedder: Embedder, *, batch_size: int,
+    ensure_owned: Callable[[Session], None] | None = None,
 ) -> list[list[float]]:
-    """One vector per source, in order. Reuses stored vectors; embeds (and stores) only what's missing."""
-    model = embedder.model or ""
+    """One vector per source, in order. Reuses stored vectors; embeds (and stores) only what's missing.
+
+    Commits after each batch. The insert's foreign key locks the project row, and the next call's budget check
+    (`ProjectMeter.before_call`) takes that row in its own session, so an open transaction would block itself.
+    """
+    space_id = embedder.embedding_space_id
+    if not space_id:
+        raise ClusteringError(EMBEDDING_SPACE_REQUIRED)
+    space = db.get(EmbeddingSpace, space_id)
+    expected_dims = space.dims if space else None
     texts = {s.id: source_text(s) for s in sources}
     hashes = {s.id: _hash(texts[s.id]) for s in sources}
     stored = {
@@ -104,29 +116,43 @@ def ensure_embeddings(
         for row in db.scalars(
             select(SourceEmbedding).where(
                 SourceEmbedding.project_id == project.id,
-                SourceEmbedding.model == model,
+                SourceEmbedding.embedding_space_id == space_id,
                 SourceEmbedding.source_id.in_([s.id for s in sources]),
             )
         )
         if row.text_hash == hashes[row.source_id]
     }
+    if any(len(vector) != expected_dims for vector in stored.values()):
+        raise ClusteringError("The cached vectors do not match the embedding space's dimensions.")
     missing = [s for s in sources if s.id not in stored]
     for start in range(0, len(missing), batch_size):
         batch = missing[start : start + batch_size]
         vectors = embedder.embed([texts[s.id] for s in batch])
         if len(vectors) != len(batch):
             raise ClusteringError("The embedding service returned the wrong number of vectors.")
+        dims = len(vectors[0])
+        if not dims or any(len(vector) != dims for vector in vectors):
+            raise ClusteringError("The embedding service returned vectors with invalid or inconsistent dimensions.")
+        if ensure_owned:
+            ensure_owned(db)  # locks the task row until the commit, so only after the external call
+        if expected_dims is None:
+            # Concurrent first batches agree on one dimension before either can publish its vectors.
+            expected_dims = db.scalar(
+                insert(EmbeddingSpace).values(id=space_id, dims=dims)
+                .on_conflict_do_nothing(index_elements=["id"]).returning(EmbeddingSpace.dims)
+            )
+            if expected_dims is None:
+                expected_dims = db.execute(select(EmbeddingSpace.dims).where(EmbeddingSpace.id == space_id)).scalar_one()
+        if dims != expected_dims:
+            raise ClusteringError("The embedding dimensions changed. Check the provider and set a new EMBEDDING_MODEL_REVISION if the model changed.")
         for source, vector in zip(batch, vectors):
             db.add(SourceEmbedding(
-                project_id=project.id, source_id=source.id, model=model, text_hash=hashes[source.id],
-                dims=len(vector), vector=vector,
+                project_id=project.id, source_id=source.id, model=embedder.model or "",
+                embedding_space_id=space_id, text_hash=hashes[source.id], dims=dims, vector=vector,
             ))
             stored[source.id] = vector
-        db.flush()
-    vectors = [stored[s.id] for s in sources]
-    if len({len(v) for v in vectors}) > 1:
-        raise ClusteringError("The stored embeddings have different lengths; they can't be compared.")
-    return vectors
+        db.commit()
+    return [stored[s.id] for s in sources]
 
 
 def _normalise(vector: list[float]) -> list[float]:
@@ -208,7 +234,8 @@ def run_clustering(
     run_id: uuid.UUID | None = None,
     ensure_owned: Callable[[Session], None] | None = None,
 ) -> ClusterRun:
-    """Embed, group and store one clustering run. Raises `ClusteringError` or an `LLM*Error`. The caller commits."""
+    """Embed, group and store one clustering run. Raises `ClusteringError` or an `LLM*Error`. Embeddings are
+    committed as they arrive (`ensure_embeddings`); the caller commits the run itself."""
     if not embedder.model:
         raise ClusteringError("Thematic clustering is off: no embedding model is configured (EMBEDDING_MODEL).")
     sources = ai_clusterable_sources(db, project)
@@ -216,12 +243,15 @@ def run_clustering(
         raise ClusteringError(f"The project has {len(sources)} sources; clustering is limited to {max_sources}.")
     if len(sources) < max(k, MIN_K):
         raise ClusteringError(f"Clustering into {k} groups needs at least {max(k, MIN_K)} sources; the project has {len(sources)}.")
-    vectors = ensure_embeddings(db, project, sources, embedder, batch_size=batch_size)
+    vectors = ensure_embeddings(db, project, sources, embedder, batch_size=batch_size, ensure_owned=ensure_owned)
     assignment, distances = kmeans(vectors, k, seed)
     if ensure_owned:
         ensure_owned(db)
 
-    run = ClusterRun(id=run_id or uuid.uuid4(), project_id=project.id, model_id=embedder.model, k=k, seed=seed, n_sources=len(sources), created_by=actor)
+    run = ClusterRun(
+        id=run_id or uuid.uuid4(), project_id=project.id, model_id=embedder.model,
+        embedding_space_id=embedder.embedding_space_id, k=k, seed=seed, n_sources=len(sources), created_by=actor,
+    )
     db.add(run)
     groups = sorted(range(k), key=lambda c: (-assignment.count(c), assignment.index(c)))
     for position, c in enumerate(groups, start=1):
@@ -235,7 +265,8 @@ def run_clustering(
     register_artifact(db, project.id, ARTIFACT_KIND, run.id, ProjectStage.synthesized, actor=AGENT)
     audit.record(
         db, actor=actor, action="clusters.created", project_id=project.id,
-        payload={"run_id": str(run.id), "k": k, "seed": seed, "n_sources": len(sources)}, model_id=embedder.model,
+        payload={"run_id": str(run.id), "k": k, "seed": seed, "n_sources": len(sources),
+                 "embedding_space_id": run.embedding_space_id}, model_id=embedder.model,
     )
     return run
 

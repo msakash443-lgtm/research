@@ -3,12 +3,12 @@ import uuid
 from sqlalchemy import select, text
 
 from app.agent import executor
-from app.agent.arc_client import ArcRetrievedSource
+from app.agent.arc_client import ArcRetrievalResult, ArcRetrievedSource
 from app.agent.llm import LLMResponseError, OpenAICompatibleLLM
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuditEvent, Project, ResearchRun, User
-from tests.api_helpers import sign_in_user
+from tests.api_helpers import create_source, sign_in_user
 
 
 def _events(project_id=None):
@@ -27,16 +27,21 @@ def test_user_writes_are_recorded_with_the_acting_user():
     client.post(f"/api/projects/{project_id}/context", json={"kind": "question", "content": "Why?"})
     source = client.post(f"/api/projects/{project_id}/sources", json={"title": "S", "evidence_excerpt": "text"}).json()
     client.post(f"/api/projects/{project_id}/sources/{source['id']}/verify")
-    client.post(f"/api/projects/{project_id}/members", json={"email": "audit-peer@example.com", "role": "reviewer"})
+    invited = client.post(f"/api/projects/{project_id}/members", json={"email": "audit-peer@example.com", "role": "reviewer"})
+    peer = sign_in_user("audit-peer@example.com")[0]
+    assert peer.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
     peer_id = client.get(f"/api/projects/{project_id}/members").json()[1]["user_id"]
     client.delete(f"/api/projects/{project_id}/members/{peer_id}")
 
     events = _events(project_id)
 
     assert [e[0] for e in events] == [
-        "project.created", "context.added", "source.created", "source.verified", "member.invited", "member.removed",
+        "project.created", "context.added", "source.created", "source.verified",
+        "member.invitation_created", "member.invitation_accepted", "member.removed",
     ]
-    assert {e[1] for e in events} == {user_id}
+    assert {e[1] for e in events} == {user_id, peer_id}
     assert events[3][2] == {"source_id": source["id"], "method": "human", "confirmed_automatic_check": False}
     assert events[4][2]["role"] == "reviewer"
 
@@ -51,7 +56,9 @@ def test_failed_or_repeated_actions_do_not_write_events():
     client.post(f"/api/projects/{project_id}/members", json={"email": "nobody@example.com", "role": "reviewer"})  # 404
     client.post(f"/api/projects/{project_id}/sources", json={"title": ""})  # 422
 
-    assert [e[0] for e in _events(project_id)] == ["project.created", "source.created", "source.verified"]
+    assert [e[0] for e in _events(project_id)] == [
+        "project.created", "source.created", "source.verified", "member.invitation_created"
+    ]
 
 
 def test_events_never_contain_source_text_or_answers(fake_llm):
@@ -86,7 +93,8 @@ def test_failed_run_is_recorded_loudly(monkeypatch):
     monkeypatch.setattr(OpenAICompatibleLLM, "complete_json", fail)
     client, _ = sign_in_user("audit-fail@example.com")
     project_id = client.post("/api/projects", json={"title": "Fails"}).json()["id"]
-    client.post(f"/api/projects/{project_id}/sources", json={"title": "S", "evidence_excerpt": "text"})
+    source_id = create_source(client, project_id, "S", evidence_excerpt="text")
+    assert client.post(f"/api/projects/{project_id}/sources/{source_id}/verify").status_code == 200
     client.post(f"/api/projects/{project_id}/research-runs", json={"question": "A long enough question?"})
 
     finished = [e for e in _events(project_id) if e[0] == "research_run.finished"][0]
@@ -98,7 +106,7 @@ def test_arc_ingest_is_recorded_as_unverified(monkeypatch, fake_llm):
     monkeypatch.setattr(settings, "arc_retrieval_enabled", True)
     monkeypatch.setattr(settings, "arc_retrieval_base_url", "http://arc.test")
     item = ArcRetrievedSource("Found", "https://x.example/1", None, 2020, "scholar", "abs", "loc")
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: [item])
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", [item]))
     client, _ = sign_in_user("audit-arc@example.com")
     project_id = client.post("/api/projects", json={"title": "Arc"}).json()["id"]
     client.post(f"/api/projects/{project_id}/research-runs", json={"question": "A long enough question?", "use_web_retrieval": True})

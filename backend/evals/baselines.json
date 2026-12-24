@@ -8,6 +8,14 @@
     "eval": "none",
     "reason": "No gold dataset type for synthesis answers yet; citation eligibility is enforced per run, including retracted-source exclusion."
   },
+  "methodology_advice@1": {
+    "eval": "none",
+    "reason": "Deterministic methodology recommendations are advisory and have no gold dataset."
+  },
+  "section_assist@1": {
+    "eval": "none",
+    "reason": "Section assistance is an explicitly reviewed suggestion and has no gold dataset."
+  },
   "evidence_extraction@1": {
     "eval": "extraction",
     "status": "unevaluated",

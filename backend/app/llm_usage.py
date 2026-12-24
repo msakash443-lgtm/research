@@ -10,16 +10,25 @@ provider that returns no `usage` is recorded with unknown (NULL) tokens, which c
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import ai_context
 from app.agent.llm import MAX_RETRY_AFTER_SECONDS, TRANSIENT_ATTEMPTS, LLMConfigurationError
 from app.config import Settings
 from app.database import SessionLocal
-from app.models import LlmUsage, Project
+from app.models import AiCall, LlmUsage, Project
+from app.prompt_registry import prompt_refs_for_system_sha256
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class LLMBudgetExceeded(LLMConfigurationError):
@@ -110,8 +119,9 @@ class ProjectMeter:
             db.commit()
         return ticket
 
-    def after_call(self, model: str, data: object, ticket: uuid.UUID | None = None) -> None:
-        """Record what the provider reported and release the call's reservation (the same row, when there is a ticket)."""
+    def after_call(self, model: str, data: object, ticket: uuid.UUID | None = None) -> uuid.UUID:
+        """Record what the provider reported and release the call's reservation (the same row, when there is a ticket).
+        Returns the id of the usage row, which the call's provenance record points at."""
         prompt, completion, total = parse_usage(data)
         with SessionLocal() as db:
             row = db.get(LlmUsage, ticket) if ticket is not None else None
@@ -120,7 +130,10 @@ class ProjectMeter:
                 db.add(row)
             row.model, row.prompt_tokens, row.completion_tokens, row.total_tokens = model, prompt, completion, total
             row.reserved_tokens = None
+            db.flush()
+            usage_id = row.id
             db.commit()
+        return usage_id
 
     def abort_call(self, ticket: uuid.UUID | None) -> None:
         """A call that failed before its usage could be recorded gives its reservation back."""
@@ -131,3 +144,48 @@ class ProjectMeter:
             if row is not None:
                 db.delete(row)
                 db.commit()
+
+    def record_call(
+        self, *, kind: str, endpoint: str, model: str, parameters: dict, system_prompt: str | None,
+        input_text: str, output_text: str | None, outcome: str, error: BaseException | None = None,
+        usage_id: uuid.UUID | None = None,
+    ) -> uuid.UUID:
+        """Write the provenance row for one finished call (X.281): digests, the actual model, how it ended, and who
+        and which task it ran for (`ai_context`). Returns the row's id.
+
+        Always in its own short transaction, like the usage rows, so a failed step that rolls back keeps it. A
+        failure to write it propagates: an AI call without its provenance must not go unnoticed.
+        """
+        system_digest = sha256_text(system_prompt) if system_prompt is not None else None
+        context = ai_context.current()
+        row = AiCall(
+            project_id=self.project_id, usage_id=usage_id, run_id=self.run_id, purpose=self.purpose, kind=kind,
+            provider=urlparse(endpoint).hostname or "", model=model,
+            prompt_candidates=prompt_refs_for_system_sha256(system_digest) if system_digest else [],
+            system_prompt_sha256=system_digest,
+            input_sha256=sha256_text(json.dumps([system_prompt, input_text], ensure_ascii=False)),
+            output_sha256=sha256_text(output_text) if output_text is not None else None,
+            parameters=parameters, outcome=outcome, error_type=type(error).__name__ if error is not None else None,
+            actor=context.actor, task_id=context.task_id,
+        )
+        return self._insert(row)
+
+    def record_validation(self, *, call_id: uuid.UUID, model: str, output_text: str, accepted: bool) -> None:
+        """Write what schema validation decided about the answer of call `call_id`. The call's own row is never
+        changed (the table is append-only), so the verdict is a row of its own."""
+        context = ai_context.current()
+        self._insert(AiCall(
+            project_id=self.project_id, run_id=self.run_id, purpose=self.purpose, kind="validation", provider="",
+            model=model, prompt_candidates=[], input_sha256=sha256_text(output_text), parameters={},
+            outcome="schema_accepted" if accepted else "schema_rejected", parent_id=call_id,
+            actor=context.actor, task_id=context.task_id,
+        ))
+
+    @staticmethod
+    def _insert(row: AiCall) -> uuid.UUID:
+        with SessionLocal() as db:
+            db.add(row)
+            db.flush()
+            row_id = row.id
+            db.commit()
+        return row_id

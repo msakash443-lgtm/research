@@ -419,10 +419,10 @@ Other schema elements:
 
 |Router file|Endpoint|Roles / access|
 |---|---|---|
-|`routers/notes.py` (user-scoped, `/notes`)|`POST /notes` (idempotent on `client_id`: 201 new / 200 existing)|signed-in user|
+|`routers/notes.py` (user-scoped, `/notes`)|`POST /notes` (idempotent on `client_id`: 201 new / 200 existing)|signed-in user with `X-Capture-Owner` set to their user ID|
 ||`GET /notes?status=inbox\|filed\|archived`|own notes|
 ||`GET /notes/{id}` · `GET /notes/{id}/revisions`|author, or READ role on its project|
-||`PATCH /notes/{id}` `{base_revision, body}` → 409 `note_conflict` with server copy|author only|
+||`PATCH /notes/{id}` `{base_revision, body}` → 409 `note_conflict` with server copy|author with `X-Capture-Owner` set to their user ID|
 ||`POST /notes/{id}/file` `{project_id}` (caller needs WRITE role on that project; 404 otherwise)|author|
 ||`POST /notes/{id}/archive` · `POST /notes/{id}/lock {ai_locked}`|author|
 ||`POST /notes/{id}/promote` `{kind: idea\|gap\|hypothesis\|claim\|memo\|decision, content, rationale?, related_item_id?}` → creates context item with `promoted_from_note_id`; note must be filed to a project|author + WRITE on project|
@@ -498,7 +498,7 @@ The AI-use statement is filled from a pinned template file `app/statements/ai_us
 - Vendored once as **one ESM file** `web/vendor/prosemirror/prosemirror.bundle.js` plus `prosemirror.css`. Packages: prosemirror-model, -state, -view, -transform, -history, -keymap, -commands, -schema-list, -inputrules, -dropcursor, -gapcursor, at pinned versions. The bundle is built outside the repo with esbuild. `web/vendor/prosemirror/VENDOR.md` records versions, licence (MIT), sha256 and the exact rebuild command. No npm in the repo.
 - CSP-compatible: prosemirror-view sets styles via CSSOM (allowed) and uses no eval.
 - New step modules: `web/js/steps/write.js` (editor, panel tabs Sources/AI/Record, focus mode). New views: `web/js/inbox.js` (route `#/inbox`, `#/inbox/{noteId}`), `web/js/capture.js` (overlay + keyboard shortcut, replaces the `#idea-popover` form; the existing project-scoped idea path stays as "File to this project" default when opened inside a project), `web/js/offline.js` (IndexedDB queue + sync), `web/js/editor/{schema,provenance,plugins}.js`. Register "Write" in `workflow.js`.
-- **Autosave:** save 2 s after the last keystroke, at least every 20 s while typing, and on `visibilitychange`/`pagehide` (fetch with `keepalive`). **Before every network save** the doc JSON is written to IndexedDB `drafts` (key `document_id`, with `base_number` and `client_save_id`), so a crash or tab kill loses at most the last ~2 s. On reload, a local draft newer than the server version opens the compare view.
+- **Autosave:** send a version 2 s after the last keystroke, at least every 20 s while typing, and when leaving or hiding the editor. Local checkpoints run separately, so a pending network save does not prevent newer text from being kept when navigating away. Reopening a section offers its unsaved draft without replacing the saved version. Confirmation of an older save does not clear a newer checkpoint.
 - **Undo** = ProseMirror history (in-session). Cross-session safety comes from append-only versions plus "Restore", which creates a new version and never deletes.
 - **Offline (X.31.5):**
   - Service worker `/sw.js` caches the app shell (`/`, `/assets/**`) with a network-first policy (matching the `no-cache` intent).

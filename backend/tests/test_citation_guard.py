@@ -98,7 +98,8 @@ def test_a_fabricated_reference_is_blocked_from_the_answer(world, services, fake
 
     run = research(c, pid)
 
-    assert_blocked(run, rejections(c, pid), 1, "unverified_citation", "cited an unverified source ([S1])")
+    assert run["status"] == "needs_sources" and run["answer"] is None
+    assert fake_llm.requests == []
 
 
 def test_a_reference_with_mismatched_metadata_is_blocked(world, services, fake_llm):
@@ -108,7 +109,8 @@ def test_a_reference_with_mismatched_metadata_is_blocked(world, services, fake_l
     checked = automatic_check(c, pid, sid)
     assert checked["metadata_verified"] is False and checked["verification"]["verdict"] == "mismatch"
 
-    assert_blocked(research(c, pid), rejections(c, pid), 1, "unverified_citation", "cited an unverified source ([S1])")
+    assert research(c, pid)["status"] == "needs_sources"
+    assert fake_llm.requests == []
 
 
 def test_a_known_good_reference_can_be_cited(world, services, fake_llm):
@@ -133,10 +135,8 @@ def test_a_retracted_verified_source_cannot_be_cited(world, services, fake_llm):
 
     run = research(c, pid)
 
-    assert_blocked(run, rejections(c, pid), 1, "retracted_citation", "cited a retracted source")
-    assert run["input_snapshot"]["sources"][0]["quality_flags"] == ["retracted"]
-    user = json.loads(fake_llm.requests[0].content)["messages"][1]["content"]
-    assert "Status: RETRACTED — do not cite" in user
+    assert run["status"] == "needs_sources" and run["answer"] is None
+    assert fake_llm.requests == []
 
 
 
@@ -158,28 +158,14 @@ def test_citing_a_source_the_run_does_not_have_is_blocked(world, fake_llm):
     assert_blocked(research(c, pid), rejections(c, pid), 2, "unknown_citation_index", "cited [S2], which doesn't match any source")
 
 
-def test_an_oversized_or_invisible_split_citation_still_blocks_an_unverified_source(world, fake_llm):
-    """M1.10.7: a bracket over the old 300-char cap, or a zero-width space splitting "S" from its digit,
-    must not hide the citation from the parser — both must still be read and, here, blocked."""
+@pytest.mark.parametrize("citation", ["[S2 " + "x" * 310 + "]", "[S\u200b2]"], ids=["oversized", "invisible-split"])
+def test_a_disguised_citation_to_unavailable_evidence_is_rejected(world, fake_llm, citation):
     c, pid = world
-    add_source(c, pid, title="An unverified study", doi="10.1234/one")
-    oversized = "[S1 " + "x" * 310 + "]"
-    fake_llm.handler = lambda request: chat_reply(f"Productivity rose {oversized}.")
+    verified = add_source(c, pid, title="A verified study", doi="10.1234/one")
+    assert c.post(f"/api/projects/{pid}/sources/{verified}/verify").status_code == 200
+    fake_llm.handler = lambda request: chat_reply(f"Productivity rose {citation}.")
 
-    run = research(c, pid)
-
-    assert_blocked(run, rejections(c, pid), 1, "unverified_citation", "cited an unverified source ([S1])")
-
-
-def test_a_zero_width_space_inside_a_citation_marker_still_blocks_an_unverified_source(world, fake_llm):
-    """M1.10.7: "[S\\u200b1]" renders identically to "[S1]" but a naive parser misses it."""
-    c, pid = world
-    add_source(c, pid, title="An unverified study", doi="10.1234/one")
-    fake_llm.handler = lambda request: chat_reply("Productivity rose [S\u200b1].")
-
-    run = research(c, pid)
-
-    assert_blocked(run, rejections(c, pid), 1, "unverified_citation", "cited an unverified source ([S1])")
+    assert_blocked(research(c, pid), rejections(c, pid), 2, "unknown_citation_index", "cited [S2], which doesn't match any source")
 
 
 def test_a_bracket_the_parser_cannot_read_fails_the_run_instead_of_being_ignored(world, fake_llm):
@@ -200,7 +186,7 @@ def test_a_bracket_the_parser_cannot_read_fails_the_run_instead_of_being_ignored
     "citation",
     [
         "[S1, S2]", "[S1; S2]", "[S1 and S2]", "[S1-S2]", "[S1–S2]", "[s1, s2]",
-        # Forms the first parser missed (M1.10.6): each cites both sources, so one is unverified.
+        # Forms the first parser missed (M1.10.6): each cites both indices, but only one is in the run.
         "[S1, S2, and S1]", "[S1 & S2]", "[S1/S2]", "[S1 S2]", "[S1 or S2]", "[S1 to S2]", "[S1, 2]",
         "[S1, p. 4] and [S2, p. 5]", "[S2: p. 4; S1: p. 3]", "[S 1] [S 2]", "[[S1]] [[S2]]",
     ],
@@ -214,8 +200,7 @@ def test_every_source_in_a_grouped_citation_is_checked(world, fake_llm, citation
 
     run = research(c, pid)
 
-    unverified_index = next(i for i, s in enumerate(run["input_snapshot"]["sources"], start=1) if not s["verified"])
-    assert_blocked(run, rejections(c, pid), unverified_index, "unverified_citation", "cited an unverified source")
+    assert_blocked(run, rejections(c, pid), 2, "unknown_citation_index", "cited [S2], which doesn't match any source")
 
 
 BLOCK = re.compile(r"<<<SOURCE \[S(\d+)\] id=[0-9a-f]+>>>\n(.*?)\n<<<END", re.DOTALL)
@@ -237,8 +222,7 @@ def test_the_prompt_tells_the_model_which_sources_it_may_cite(world, fake_llm):
         title_line = block.split("\n", 1)[0]
         blocks[title_line.removeprefix("Title: ")] = block
     assert "Verified — may be cited." in blocks["A verified study"]
-    assert "NOT VERIFIED — do not cite this source." in blocks["An unverified study"]
-    assert "Verified — may be cited." not in blocks["An unverified study"]
+    assert "An unverified study" not in user
     assert run["prompt_version"] == "evidence_synthesis@5"
 
 

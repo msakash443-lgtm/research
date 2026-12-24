@@ -124,8 +124,8 @@ def test_runs_that_are_not_clean_are_left_out_and_counted(world, enabled, fake_l
     good = add_source(c, pid, "Good", doi="10.1234/g")
     research(c, pid, fake_llm, "Cites a verified source [S1].", question="Question one, long enough?")
     add_source(c, pid, "Unchecked", doi="10.1234/u", verify=False)
-    blocked = research(c, pid, fake_llm, "Cites the unverified one [S2].", question="Question two, long enough?")
-    assert blocked["status"] == "failed"  # M1.10.3 already blocks it at run time
+    blocked = research(c, pid, fake_llm, "Cites an unavailable source [S2].", question="Question two, long enough?")
+    assert blocked["status"] == "failed"
     later = research(c, pid, fake_llm, "Cites the good one [S1].", question="Question three, long enough?")
     assert later["status"] == "completed"
     with SessionLocal() as db:  # the source behind every completed run stops being verified

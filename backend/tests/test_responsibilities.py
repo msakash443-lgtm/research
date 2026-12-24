@@ -12,7 +12,15 @@ def team():
     owner, owner_id = sign_in_user(f"resp-owner-{tag}@example.com", "Priya")
     reviewer, reviewer_id = sign_in_user(f"resp-rev-{tag}@example.com", "Arun")
     project = create_project(owner, "Matrix")
-    assert owner.post(f"/api/projects/{project}/members", json={"email": f"resp-rev-{tag}@example.com", "role": "reviewer"}).status_code == 201
+    response = owner.post(
+        f"/api/projects/{project}/members",
+        json={"email": f"resp-rev-{tag}@example.com", "role": "reviewer"},
+    )
+    assert response.status_code == 202, response.text
+    accepted = reviewer.post(
+        f"/api/projects/{project}/members/invitations/{response.json()['invitation_id']}/accept"
+    )
+    assert accepted.status_code == 201, accepted.text
     return owner, owner_id, reviewer, reviewer_id, project
 
 

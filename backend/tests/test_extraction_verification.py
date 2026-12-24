@@ -45,6 +45,23 @@ def _extraction(project, source):
     return str(extraction_id)
 
 
+def test_targeted_queue_does_not_substitute_another_schema_for_the_selected_paper(monkeypatch):
+    owner, project, source, _ = _setup(monkeypatch)
+    selected = _extraction(project, source)
+    other = uuid.uuid4()
+    with SessionLocal() as db:
+        db.add(Extraction(id=other, project_id=uuid.UUID(project), source_id=uuid.UUID(source),
+                          schema_version="project:brief@1", fields_json={}, evidence_spans={},
+                          extracted_by="human", extractor="tester", updated_at=datetime(2099, 1, 1, tzinfo=timezone.utc)))
+        db.commit()
+    base = f"/api/projects/{project}/extractions"
+    assert owner.get(base + "/verification-queue").json()[0]["extraction_id"] == str(other)
+    chosen = owner.get(base + "/verification-queue?schema_name=default").json()[0]
+    assert chosen["extraction_id"] == selected
+    assert chosen["schema_version"] == "default@2"
+    assert owner.post(f"{base}/{selected}/verify", json={"confirmed_critical_fields": []}).status_code == 422
+
+
 def test_human_verification_rechecks_pdf_and_g4_waits_for_it(monkeypatch):
     owner, project, source, pdf = _setup(monkeypatch)
     extraction_id = _extraction(project, source)

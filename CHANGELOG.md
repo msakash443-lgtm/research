@@ -5,6 +5,46 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** Web retrieval no longer fails a research run when a fetched page contains binary data. Non-text responses are not read as pages; the search snippet is kept.
+- **Fixed:** A release stays ready, and its worker starts, when the database has been migrated ahead of it and its tables are present, so migration jobs and rollbacks no longer take it down.
+- **Fixed:** The Docker Compose worker restarts until the database schema is ready, instead of staying stopped.
+- **Fixed:** While recovered manuscript text is waiting for Use or Discard, the section is read only, so typing can no longer overwrite it.
+- **Fixed:** Thematic clustering no longer mixes cached embeddings from different endpoints or model revisions. Set `EMBEDDING_MODEL_REVISION` before running clustering; previously saved clusters remain available.
+- **Security:** Embedding endpoints no longer inherit the chat API key by default. Configure a dedicated embedding key, or explicitly opt in to sharing the chat key when embeddings use the chat endpoint.
+- **Fixed:** Incomplete web or Scholar retrieval stops research synthesis instead of silently falling back to saved evidence. Partial discoveries are kept for review; successful searches with no hits are recorded separately.
+- **Fixed:** Research synthesis uses only eligible, verified sources with evidence excerpts. New web and Scholar discoveries stay available for review without being sent to the synthesis model before verification.
+- **Security:** Updated the PDF parser to `pypdf` 7.4.2 to fix CVE-2026-150312 and GHSA-rvrg-hgq3-7xhv (large memory use when decoding streams).
+- **Fixed:** Offline captures replay in the order they were queued, even when two are saved in the same millisecond or the device clock moves backward.
+- **Fixed:** ARC retrieval keeps crawled-page and PDF text when it matches a web search hit, instead of saving only the snippet. Existing sources are not overwritten.
+- **Fixed:** Local-model-only projects cannot send research questions to automated web or scholar search. Runs still queued when the project switches to local-only are refused and logged.
+- **Fixed:** Thematic clustering no longer hangs on projects that have a token budget and need more than one batch of embeddings. If clustering fails partway, a retry reuses the embeddings already paid for.
+- **Fixed:** Unsaved manuscript drafts kept in the browser are offered only to the account that wrote them, so co-authors sharing a browser cannot see, replace or discard each other's text. Drafts kept before this update have no recorded author: they stay on the device but are no longer offered. Save open sections before updating.
+- **Fixed:** Manuscript edits made during a pending save survive navigation. Confirming an older save no longer clears newer unsaved text.
+- **Fixed:** If someone signs in to a different account in another tab, an open manuscript section can no longer save or restore under that account. The text stays on the device and is sent when the original account signs in again.
+- **Security:** The replication package no longer includes n8n token records, which hold token hashes. The audit log in the package still names each token that was created.
+- **Fixed:** Offline captures and note edits sync only to the account that created them. Older pending captures without an identified owner stay on the device and are never synced automatically.
+- **Fixed:** Google sign-in no longer links an unfamiliar Google account just because it has the same verified email. Established sign-ins still work; recovery links require explicit operator approval and are audited.
+- **Fixed:** `/ready` and the worker refuse empty or incompatible database schemas instead of treating a successful connection as readiness. `/health` remains a liveness probe.
+- **Fixed:** The "database is N migration(s) behind" message now counts every pending migration when the migration history contains merged branches.
+- **Added:** Project owners can issue project-scoped n8n credentials to poll task-completion/failure notifications; credentials are revocable and expose only minimal terminal task metadata. The development trusted-host default permits Docker Desktop's host gateway for the n8n poller.
+- **Fixed:** ARC retrieval now reports when Google Scholar search is unavailable instead of presenting an empty paper list as a completed search.
+- **Fixed:** Licence-checked PDF retrieval also starts when a voting change or undo settles full-text inclusion. Approved screening must be reopened before switching review modes.
+- **Fixed:** Experimental studies can lock the analysis specification before collecting data. After human G8 approval, the owner can bind that specification once to a matching dataset without changing the tests, variables or seed.
+- **Fixed:** Gap and research-question suggestions now exclude retracted, unverified and AI-locked papers before building candidate descriptions. Each suggestion records a fingerprint of the model input.
+- **Fixed:** Literature summaries require final full-text inclusion, omit gaps without qualifying evidence and preserve section references and gap evidence in Markdown.
+- **Added:** Manuscript review can be assembled deterministically and stored as an immutable, hash-identified snapshot; snapshots never alter manuscript sections.
+- **Added:** Section assistance can propose outline, critique or language suggestions from bound claims; each result remains a reviewable suggestion and never changes a manuscript section automatically.
+- **Added:** Methodology advice is available as a model-backed suggestion with recorded prompt/model/input provenance; genre outlines and deterministic writing checks remain advisory and never alter manuscript text.
+- **Fixed:** Bulk requests made during an open-access lookup retain each requested schema and requester. A successful lookup queues each requested extraction once.
+- **Fixed:** The evidence table refreshes individual task changes during bulk work and distinguishes PDF lookup failures from extraction failures.
+- **Fixed:** Verify extraction opens the exact paper and schema selected in Evidence. If it has been superseded, the reviewer must choose again.
+- **Fixed:** Stage coach recommendations show the project condition and link to its review screen. Model text cannot supply the destination.
+- **Fixed:** Research Assistant excludes AI-locked papers, checks the next gate and pairs replies with their questions even when requests overlap. Older messages remain visible but are not sent as history without an explicit question link.
+- **Fixed:** Switching projects or conversations clears unsaved Assistant drafts and note selections. Reloading a conversation preserves the reply selected for refinement.
+- **Fixed:** The Assistant launcher now uses the selected theme’s text sizes and panel corners.
+- **Fixed:** The design reference lists spacing, typography, motion and editor provenance tokens alongside each theme’s colours.
+- **Fixed:** Member removal locks the project and membership row before checking the last-owner invariant, preventing concurrent removals from leaving a project without an owner.
+- **Fixed:** When a scheduled search alert re-run is refused (for example the alert was removed or its search can no longer be re-run), the task now fails right away with the reason instead of being retried several times with a hidden internal error.
 - **Fixed:** Saving an Assistant note to another project now requires a write role there (reviewers and supervisors are refused) and refuses archived destinations; a note capture can no longer attach to a conversation from another project; captured ideas now record their id in the audit event.
 - **Fixed:** In the Evidence table, papers-as-columns rows now show readable field names, queued and running extractions have their own colour, and selecting a cell marks it and moves focus to the source quote panel, which names the field.
 - **Fixed:** AI extraction now switches to the configured fallback model when the primary model's answer is rejected (for example evidence that is not in the PDF), not only when the primary is unreachable, says in the audit record which pass of a double extraction used it, and records an audit entry when an extraction fails on both models.
@@ -17,7 +57,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Fixed:** G3 now recognizes the required typed rationale for an “Any other” (`E_OTHER`) full-text exclusion, including exclusions made from the Evidence table.
 - **Added:** The Evidence table now lets a researcher exclude a paper that cannot be extracted reliably, with a required reason recorded as an audited full-text screening decision.
 - **Fixed:** The Screen step now restores its Undo action after a page refresh or return to the step, using only the signed-in reviewer's current saved decisions.
-- **Changed:** Local Docker development routes web and worker containers to the host `llama-server` OpenAI-compatible endpoint at `http://host.docker.internal:9931/v1` with model alias `local-model`.
+- **Changed:** Local Docker development routes web and worker containers to the host Ollama OpenAI-compatible endpoint at `http://host.docker.internal:11434/v1` with model `qwen2.5:latest`.
 - **Changed:** AI extraction bounds PDF prompt text to 12,000 characters, sends evidence-bearing sections before page-order fallback, and caps structured output at 2,000 tokens to avoid CPU-model timeouts.
 
 - **Fixed:** X.165: Recommended-condition override reasons accept and validate Unicode code points consistently with the API.
@@ -32,7 +72,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Fixed:** X.265: a reviewer who is not the project owner no longer sees other reviewers' screening-decision artifacts in the artifact list or the re-run path (dual-screen blinding).
 - **Fixed:** X.260: a Crossref retraction notice is no longer flagged `retracted` itself; only the paper that lists the notice under `updated-by` is.
 - **Security:** X.262: dependencies upgraded to FastAPI 0.136.3, Starlette 1.3.1 (fixes CVE-2025-62727, a Range-header denial of service on `/assets`) and Authlib 1.9.1 (the first release OSV lists no advisories for; it pulls in `joserfc`).
-- **Security:** X.262: `pypdf` 6.18.1 → 7.1.1 and `anyio` 4.9.0 → 4.16.0; OSV lists no advisories for the new versions (24 for pypdf 6.18.1, 4 for anyio 4.9.0).
+- **Security:** X.262: Updated `anyio` from 4.9.0 to 4.16.0.
 - **Fixed:** X.258: the Evidence table step no longer shows an error on every load; it now shows the "Conflicts & agreements" panel (conflicting, inconsistent and agreeing verified findings with quotes, source-text links and "Make this a gap").
 - **Fixed:** X.259: the manual extraction form lists every problem the server reports (for example a quote not found in the PDF) instead of "Something went wrong (HTTP 422…)".
 - **Fixed:** X.262: the "never send to AI" lock is now enforced on front-matter proposals (409 `ai_locked`, and again in the worker), AI extraction (route, worker, and `extractions/ai/auto` reports `ai_locked`), thematic clustering, semantic novelty and gap/research-question suggestions. A locked item is never embedded or put in a prompt.

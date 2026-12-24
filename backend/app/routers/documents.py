@@ -12,13 +12,13 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit, ledger, manuscript_guard, number_citation, overclaim_check, provenance_store, section_approval, section_draft_task, suggestions
+from app import audit, ledger, manuscript_format, manuscript_guard, number_citation, overclaim_check, provenance_store, section_approval, section_draft_task, suggestions
 from app.ai_item_locks import is_locked
 from app.workspace_ai_task import DOCUMENT_KIND
 from app.database import get_db
@@ -52,6 +52,20 @@ from app.models import (
 router = APIRouter(prefix="/projects/{project_id}/documents", tags=["documents"])
 
 AI_TARGET_KIND = "document"  # AI suggestions on a section use this target kind (X.31.11 builds the producer)
+
+
+def _editor_user(
+    user: User = Depends(current_user), editor: str | None = Header(default=None, alias="X-Capture-Owner"),
+) -> User:
+    """The signed-in user, unless the editor was opened by another account: a sign-in in a second tab changes the
+    session under an open editor (X.320). List this before `project_access` so a non-member gets this answer too.
+    A request that names no account is allowed: tabs opened before this check would otherwise strand their text."""
+    if editor is not None and editor != str(user.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "code": "capture_account_mismatch",
+            "message": "This section was opened by a different account. Sign in to that account again to change it here.",
+        })
+    return user
 
 
 class DocumentCreate(BaseModel):
@@ -426,8 +440,8 @@ def save_version(
     document_id: uuid.UUID,
     payload: VersionSave,
     response: Response,
+    user: User = Depends(_editor_user),
     project: Project = Depends(project_access(WRITE_ROLES)),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     document = project_document_or_404(db, project, document_id)
@@ -470,8 +484,8 @@ def restore_version(
     document_id: uuid.UUID,
     number: int,
     payload: RestoreIn,
+    user: User = Depends(_editor_user),
     project: Project = Depends(project_access(WRITE_ROLES)),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """Copy an older version into a new latest version. Nothing is deleted; the copy's spans are `restored`."""
@@ -558,6 +572,37 @@ def section_outline(document_id: uuid.UUID, project: Project = Depends(project_a
 class DraftSuggestionQueued(BaseModel):
     task_id: uuid.UUID
     status: str
+
+
+class SectionAssistRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["outline", "critique", "language"]
+
+
+@router.post("/{document_id}/assist", status_code=status.HTTP_202_ACCEPTED, response_model=DraftSuggestionQueued)
+def request_section_assist(
+    document_id: uuid.UUID,
+    body: SectionAssistRequest,
+    project: Project = Depends(project_access(WRITE_ROLES)),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Queue outline, critique or language assistance as a suggestion; no section text is changed."""
+    try:
+        section_draft_task.check_draft_request(db, project, document_id)
+    except section_draft_task.Refused as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    actor = audit.user_actor(user)
+    task = enqueue_task(
+        db, project.id, SECTION_DRAFT,
+        payload={"project_id": str(project.id), "document_id": str(document_id), "actor": actor, "action": body.action},
+        actor=actor,
+    )
+    audit.record(db, actor=actor, action="ai.requested", project_id=project.id,
+                 payload={"task_id": str(task.id), "action": body.action, "target_kind": AI_TARGET_KIND,
+                          "target_id": str(document_id)})
+    db.commit()
+    return DraftSuggestionQueued(task_id=task.id, status=task.status.value)
 
 
 @router.post("/{document_id}/draft-suggestion", status_code=status.HTTP_202_ACCEPTED, response_model=DraftSuggestionQueued)
@@ -690,6 +735,39 @@ def section_link_check(document_id: uuid.UUID, project: Project = Depends(projec
         findings=[LinkFinding(kind=f.kind, subject=f.subject, message=f.message) for f in report.findings],
         cited_source_ids=report.cited_source_ids, reference_source_ids=report.reference_source_ids,
         orphan_claim_ids=report.orphan_claim_ids,
+    )
+
+
+class WritingCheckRead(BaseModel):
+    document_id: uuid.UUID
+    version_id: uuid.UUID | None
+    word_count: int
+    missing_sections: list[str]
+    over_limit: list[dict[str, object]]
+
+
+@router.get("/{document_id}/writing-check", response_model=WritingCheckRead)
+def section_writing_check(
+    document_id: uuid.UUID,
+    genre: str = Query("imrad"),
+    max_words: int | None = Query(None, ge=1, le=1_000_000),
+    project: Project = Depends(project_access(READ_ROLES)),
+    db: Session = Depends(get_db),
+):
+    """Deterministic genre, word-limit and section checks; advisory only and never rewrites text."""
+    document = project_document_or_404(db, project, document_id)
+    version = latest_version(db, document.id)
+    content = version.content_json if version is not None else {"type": "doc", "content": []}
+    text = ledger.plain_text(content)
+    try:
+        missing = manuscript_format.missing_sections(genre, [document.title])
+        limits = {"total": max_words} if max_words is not None else {}
+        over_limit = manuscript_format.check_word_limits({"total": text}, limits)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return WritingCheckRead(
+        document_id=document.id, version_id=version.id if version is not None else None,
+        word_count=manuscript_format.word_count(text), missing_sections=missing, over_limit=over_limit,
     )
 
 

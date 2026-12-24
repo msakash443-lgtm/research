@@ -21,14 +21,16 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from arc_retrieval.web.crawler import CrawlResult, WebCrawler
 from arc_retrieval.web.pdf_extractor import PDFContent, PDFExtractor
 from arc_retrieval.web.scholar import GoogleScholarClient, ScholarPaper
-from arc_retrieval.web.search import SearchResult, WebSearchClient, WebSearchResponse
+from arc_retrieval.web.search import SearchResult, WebSearchClient
 
 logger = logging.getLogger(__name__)
+
+RetrievalStage = Literal["web_search", "google_scholar", "crawl", "pdf_extraction"]
 
 
 @dataclass
@@ -38,10 +40,12 @@ class WebSearchAgentResult:
     topic: str
     web_results: list[SearchResult] = field(default_factory=list)
     scholar_papers: list[ScholarPaper] = field(default_factory=list)
+    google_scholar_status: str = "not_requested"
     crawled_pages: list[CrawlResult] = field(default_factory=list)
     pdf_extractions: list[PDFContent] = field(default_factory=list)
     search_answer: str = ""  # Tavily AI answer if available
     elapsed_seconds: float = 0.0
+    failed_stages: set[RetrievalStage] = field(default_factory=set)
 
     @property
     def total_results(self) -> int:
@@ -122,6 +126,7 @@ class WebSearchAgentResult:
             "topic": self.topic,
             "web_results_count": len(self.web_results),
             "scholar_papers_count": len(self.scholar_papers),
+            "google_scholar_status": self.google_scholar_status,
             "crawled_pages_count": len(self.crawled_pages),
             "pdf_extractions_count": len(self.pdf_extractions),
             "has_search_answer": bool(self.search_answer),
@@ -164,10 +169,12 @@ class WebSearchAgent:
         max_crawl_urls: int = 5,
     ) -> None:
         self.web_client = WebSearchClient(api_key=tavily_api_key)
-        try:
-            self.scholar_client = GoogleScholarClient()
-        except ImportError:
-            self.scholar_client = None  # type: ignore[assignment]
+        self.scholar_client = None
+        if enable_scholar and max_scholar_results > 0:
+            try:
+                self.scholar_client = GoogleScholarClient()
+            except ImportError:
+                logger.warning("Google Scholar search unavailable: scholarly is not installed")
         self.crawler = WebCrawler()
         self.pdf_extractor = PDFExtractor()
         self.enable_scholar = enable_scholar
@@ -201,24 +208,29 @@ class WebSearchAgent:
         t0 = time.monotonic()
         result = WebSearchAgentResult(topic=topic)
 
-        # 1. Generate search queries if not provided
-        if search_queries is None:
-            search_queries = self._generate_queries(topic)
+        # 1. Web search (Tavily / DuckDuckGo)
+        if self.max_web_results > 0:
+            if search_queries is None:
+                search_queries = self._generate_queries(topic)
+            if search_queries:
+                self._run_web_search(result, search_queries)
 
-        # 2. Web search (Tavily / DuckDuckGo)
-        self._run_web_search(result, search_queries)
+        # 2. Google Scholar search
+        if self.enable_scholar and self.max_scholar_results > 0:
+            if self.scholar_client is None:
+                result.google_scholar_status = "unavailable"
+                result.failed_stages.add("google_scholar")
+            else:
+                result.google_scholar_status = "completed"
+                self._run_scholar_search(result, topic)
 
-        # 3. Google Scholar search
-        if self.enable_scholar and self.scholar_client and self.scholar_client.available:
-            self._run_scholar_search(result, topic)
-
-        # 4. Crawl top URLs for full content
-        if self.enable_crawling:
+        # 3. Crawl top URLs for full content
+        if self.enable_crawling and self.max_crawl_urls > 0:
             urls_to_crawl = crawl_urls or self._select_urls_to_crawl(result)
             if urls_to_crawl:
                 self._run_crawling(result, urls_to_crawl)
 
-        # 5. Extract PDFs
+        # 4. Extract PDFs
         if self.enable_pdf:
             pdf_targets = pdf_urls or self._find_pdf_urls(result)
             if pdf_targets:
@@ -249,10 +261,13 @@ class WebSearchAgent:
             )
             for resp in responses:
                 result.web_results.extend(resp.results)
+                if resp.failed:
+                    result.failed_stages.add("web_search")
                 if resp.answer and not result.search_answer:
                     result.search_answer = resp.answer
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Web search failed: %s", exc)
+        except Exception:  # noqa: BLE001
+            result.failed_stages.add("web_search")
+            logger.warning("Web search failed")
 
     def _run_scholar_search(
         self, result: WebSearchAgentResult, topic: str
@@ -263,35 +278,36 @@ class WebSearchAgent:
                 topic, limit=self.max_scholar_results
             )
             result.scholar_papers.extend(papers)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Scholar search failed: %s", exc)
+        except Exception:  # noqa: BLE001
+            result.google_scholar_status = "failed"
+            result.failed_stages.add("google_scholar")
+            logger.warning("Scholar search failed")
 
     def _run_crawling(
         self, result: WebSearchAgentResult, urls: list[str]
     ) -> None:
         """Crawl URLs for full content."""
+        urls = urls[: self.max_crawl_urls]
         try:
-            loop = None
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                pass
-
-            if loop and loop.is_running():
-                # We're inside an async context — use sync fallback
-                for url in urls[: self.max_crawl_urls]:
-                    cr = self.crawler.crawl_sync(url)
-                    if cr.has_content:
-                        result.crawled_pages.append(cr)
-            else:
-                crawl_results = asyncio.run(
-                    self.crawler.crawl_many(urls[: self.max_crawl_urls])
-                )
-                result.crawled_pages.extend(
-                    cr for cr in crawl_results if cr.has_content
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Crawling failed: %s", exc)
+            asyncio.get_running_loop()
+        except RuntimeError:
+            use_sync = False
+        else:
+            use_sync = True
+        try:
+            crawl_results = (
+                (self.crawler.crawl_sync(url) for url in urls)
+                if use_sync
+                else asyncio.run(self.crawler.crawl_many(urls))
+            )
+            for cr in crawl_results:
+                if not cr.success:
+                    result.failed_stages.add("crawl")
+                elif cr.has_content:
+                    result.crawled_pages.append(cr)
+        except Exception:  # noqa: BLE001
+            result.failed_stages.add("crawl")
+            logger.warning("Crawling failed")
 
     def _run_pdf_extraction(
         self, result: WebSearchAgentResult, urls: list[str]
@@ -300,10 +316,13 @@ class WebSearchAgent:
         for url in urls[:5]:
             try:
                 pdf = self.pdf_extractor.extract_from_url(url)
-                if pdf.has_content:
+                if not pdf.success:
+                    result.failed_stages.add("pdf_extraction")
+                elif pdf.has_content:
                     result.pdf_extractions.append(pdf)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("PDF extraction failed for %s: %s", url, exc)
+            except Exception:  # noqa: BLE001
+                result.failed_stages.add("pdf_extraction")
+                logger.warning("PDF extraction failed")
 
     # ------------------------------------------------------------------
     # Helpers

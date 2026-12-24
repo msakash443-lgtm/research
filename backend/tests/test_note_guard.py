@@ -1,16 +1,14 @@
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import DatabaseError
 
 from app.database import SessionLocal
-from app.main import app
 from app.models import NoteRevision
+from tests.api_helpers import sign_in
 
 
 def _revision_id():
-    client = TestClient(app)
-    assert client.post("/api/auth/development/login", json={"email": "guard@example.com", "display_name": "G"}).status_code == 200
+    client = sign_in("guard@example.com", "G")
     created = client.post("/api/notes", json={"client_id": "c1", "kind": "typed", "body": "Original text."})
     assert created.status_code == 201
     with SessionLocal() as db:

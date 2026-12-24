@@ -1,23 +1,35 @@
-"""Compare the database's applied Alembic revision against the code's migration head (X.162).
-
-The app starts and serves even when the database is behind the code: a column a newer migration
-adds is simply missing, so the first screen that reads it 500s with no explanation. Reproduced live
-2026-10-29 (X.160 walkthrough): Postgres at `20261020_0086`, code at `20261027_0098`,
-`column tasks.started_at does not exist`. `/ready` (and a start-up log line) use this module to say
-plainly "database is N migration(s) behind" instead of letting the first affected request 500.
-"""
+"""Schema compatibility for web readiness, worker startup, and worker health."""
 
 from __future__ import annotations
 
+import logging
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from alembic.util import CommandError
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
+from app.models import Base
+
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
+
+logger = logging.getLogger(__name__)
+
+
+@cache  # once per process: readiness probes repeat every few seconds
+def _warn_unknown_revision(revision: str) -> None:
+    logger.warning(
+        "Database revision %s is newer than or unknown to this release; continuing because every application "
+        "table exists.", revision,
+    )
+
+
+def _has_application_tables(inspector: Any) -> bool:
+    return Base.metadata.tables.keys() <= set(inspector.get_table_names())
 
 
 def script_directory() -> ScriptDirectory:
@@ -25,48 +37,52 @@ def script_directory() -> ScriptDirectory:
     return ScriptDirectory.from_config(config)
 
 
-def revisions_behind(db_revision: str | None, script: ScriptDirectory) -> int | None:
-    """How many migrations separate `db_revision` from the code's head.
+def database_migration_status(engine: Engine, *, allow_unversioned: bool = False) -> dict[str, Any] | None:
+    """Return the schema issue, or None when usable. Database errors propagate to the caller.
 
-    `None` means "nothing to report": already at head, or the database's revision id is not one the
-    code's migration chain knows (a divergent/corrupted `alembic_version`row) — this check only ever
-    reports a plain "behind" count, never guesses at a more exotic mismatch.
+    Only AUTO_CREATE_SCHEMA development/test databases may omit the Alembic version table.
+    A stamped database must be at the single code head, or at a revision this release does not know
+    while still holding all its tables: a release job has migrated ahead, or the release was rolled back.
     """
-    head = script.get_current_head()
-    if head is None or db_revision == head:
-        return None
-    try:
-        if db_revision is None:
-            return len(list(script.walk_revisions(base="base", head=head)))
-        # `walk_revisions(base, head)` includes `base` itself (it stops *at* it, not *before* it), so
-        # the step already applied must be subtracted to get the count still to apply.
-        steps = list(script.walk_revisions(base=db_revision, head=head))
-        return len(steps) - 1 if len(steps) > 1 else None
-    except Exception:
-        return None
+    with engine.connect() as connection:
+        inspector = inspect(connection)
+        if inspector.has_table("alembic_version"):
+            revisions = connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+        elif allow_unversioned:
+            revisions = None
+        else:
+            revisions = []
 
+        if revisions is not None:
+            if not revisions:
+                return {"message": "database has no applied Alembic revision; run `alembic upgrade head`."}
+            if len(revisions) != 1:
+                return {"message": "database has multiple Alembic revisions; verify the migration history."}
+            try:
+                script = script_directory()
+                head = script.get_current_head()
+            except CommandError:
+                return {"message": "could not determine the application's Alembic head; verify the release image."}
+            if head is None:
+                return {"message": "the application has no Alembic head; verify the release image."}
+            db_revision = revisions[0]
+            if db_revision != head:
+                # Compare whole histories: a path between the two revisions skips the other side of a merge.
+                history = {step.revision for step in script.walk_revisions(head=head)}
+                if db_revision not in history:
+                    if _has_application_tables(inspector):
+                        _warn_unknown_revision(db_revision)
+                        return None
+                    return {"message": "database Alembic revision does not match this release; verify the database and release versions."}
+                behind = len(history - {step.revision for step in script.walk_revisions(head=db_revision)})
+                return {
+                    "behind": behind,
+                    "db_revision": db_revision,
+                    "code_revision": head,
+                    "message": f"database is {behind} migration(s) behind the code; run `alembic upgrade head`.",
+                }
 
-def database_migration_status(engine: Engine) -> dict[str, Any] | None:
-    """`None` when the database is at the code's migration head, not Alembic-managed (e.g.
-    `AUTO_CREATE_SCHEMA` dev/test), or the status can't be determined; otherwise
-    `{"behind": N, "db_revision": ..., "code_revision": ..., "message": ...}`.
-
-    Never raises: a broken diagnostics check must not take `/ready` down with it.
-    """
-    try:
-        script = script_directory()
-        with engine.connect() as connection:
-            if not inspect(connection).has_table("alembic_version"):
-                return None
-            db_revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    except Exception:
-        return None
-    behind = revisions_behind(db_revision, script)
-    if behind is None:
-        return None
-    return {
-        "behind": behind,
-        "db_revision": db_revision,
-        "code_revision": script.get_current_head(),
-        "message": f"database is {behind} migration(s) behind the code; run `alembic upgrade head`.",
-    }
+        # A version stamp alone doesn't prove that any application tables exist.
+        if not _has_application_tables(inspector):
+            return {"message": "database is missing application tables; verify schema initialization and migration history."}
+    return None

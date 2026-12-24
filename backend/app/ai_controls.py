@@ -10,6 +10,7 @@ import uuid
 
 from fastapi import HTTPException, status
 
+from app.agent.embeddings import OpenAICompatibleEmbeddings
 from app.agent.llm import LLMResponseError, OpenAICompatibleLLM
 from app.config import Settings
 from app.llm_usage import ProjectMeter
@@ -94,6 +95,15 @@ def ensure_embeddings_allowed(project: Project) -> None:
         raise AIOffError(LOCAL_ROUTE_EMBEDDINGS_MESSAGE)
 
 
+def web_retrieval_block_reason(project: Project) -> str | None:
+    if project.ai_model_route == AiModelRoute.local:
+        return (
+            "Web retrieval is unavailable for local-model-only projects because it sends the question "
+            "to external search services. Run without web retrieval."
+        )
+    return None
+
+
 def require_ai_on(project: Project, *, embeddings: bool = False) -> None:
     """For request handlers: refuse with 409 (the project's setting is the conflict) instead of queueing work that would only fail."""
     try:
@@ -133,3 +143,27 @@ def extraction_llm_for_project(settings: Settings, project: Project) -> Extracti
     primary = model(settings.extraction_local_llm_model)
     fallback = model(settings.extraction_local_llm_fallback_model) if settings.extraction_local_llm_fallback_model else None
     return ExtractionLLM(primary, fallback)
+
+
+def participant_llm_for_project(
+    settings: Settings, project: Project, *, purpose: str, run_id: uuid.UUID | None = None
+) -> OpenAICompatibleLLM:
+    """The model adapter for prompts that contain participant data: the local endpoint only, metered.
+
+    Raises `AIOffError` when the project's AI is Off and `LLMConfigurationError` when no local model is configured
+    and the deployment requires one for participant data (never a silent fallback to the third-party model).
+    """
+    ensure_ai_on(project)
+    meter = ProjectMeter(project.id, settings, purpose=purpose, run_id=run_id, budget_override=project.token_budget_override)
+    return OpenAICompatibleLLM.for_participant_data(settings, meter=meter)
+
+
+def embedder_for_project(settings: Settings, project: Project, *, purpose: str) -> OpenAICompatibleEmbeddings:
+    """The embedding adapter for one of this project's AI steps, metered against its token budget.
+
+    Raises `AIOffError` when the project's AI is Off or routed to the local model only: embeddings have no
+    local-only variant, so no text may be sent.
+    """
+    ensure_embeddings_allowed(project)
+    meter = ProjectMeter(project.id, settings, purpose=purpose, budget_override=project.token_budget_override)
+    return OpenAICompatibleEmbeddings(settings, meter=meter)

@@ -101,7 +101,8 @@ test("override reasons count Unicode code points like the API (X.165)", async ()
     if (calls.length === 1) return fakeResponse(409, { detail: { message: "locked", recommended: RECOMMENDED, required: [] } });
     return fakeResponse(200, { from_stage: "scoped", to_stage: "search_planned", gate: null });
   };
-  globalThis.window.prompt = () => "😀".repeat(250);
+  const answers = ["😀".repeat(9), "😀".repeat(501), "😀".repeat(300)];
+  globalThis.window.prompt = () => answers.shift() ?? null;
 
   const card = advanceCard(makeCtx([]), { stage: "search_planned", ready: true, gate: null, gate_status: null });
   const button = descendants(card).find((n) => n.tagName === "button");
@@ -109,7 +110,7 @@ test("override reasons count Unicode code points like the API (X.165)", async ()
 
   assert.equal(calls.length, 2);
   assert.deepEqual(JSON.parse(calls[1].options.body).override_reasons, {
-    "EC-2.2": "😀".repeat(250),
+    "EC-2.2": "😀".repeat(300),
   });
 });
 

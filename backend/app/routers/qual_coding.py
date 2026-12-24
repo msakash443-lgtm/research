@@ -17,12 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit, qual_codebook_store, qual_suggest
-from app.agent.llm import LLMConfigurationError, LLMResponseError, OpenAICompatibleLLM
-from app.ai_controls import require_ai_on
+from app.agent.llm import LLMConfigurationError, LLMResponseError
+from app.ai_controls import participant_llm_for_project, require_ai_on
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
-from app.llm_usage import LLMBudgetExceeded, ProjectMeter
+from app.llm_usage import LLMBudgetExceeded
 from app.models import Project, QualExcerpt, QualSuggestion, User, utcnow
 
 router = APIRouter(prefix="/projects/{project_id}/qual", tags=["qual-coding"])
@@ -98,9 +98,8 @@ def suggest(
     if not body.excerpt.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The excerpt is blank; nothing to code.")
     settings = get_settings()
-    meter = ProjectMeter(project.id, settings, purpose="qual_suggest", budget_override=project.token_budget_override)
     try:
-        llm = OpenAICompatibleLLM.for_participant_data(settings, meter=meter)
+        llm = participant_llm_for_project(settings, project, purpose="qual_suggest")
         suggestions = qual_suggest.suggest_codes(llm, _accepted_codes(db, project), body.excerpt)
     except LLMBudgetExceeded as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

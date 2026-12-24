@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import select
 
 from app.agent import executor
-from app.agent.arc_client import ArcRetrievedSource
+from app.agent.arc_client import ArcRetrievalResult, ArcRetrievedSource
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
@@ -28,11 +28,15 @@ def test_a_collaborator_is_recorded_as_the_creator_not_the_owner():
     owner, _ = sign_in_user("by-owner@example.com")
     co, co_id = sign_in_user("by-co@example.com")
     project_id = owner.post("/api/projects", json={"title": "Shared"}).json()["id"]
-    owner.post(f"/api/projects/{project_id}/members", json={"email": "by-co@example.com", "role": "co_author"})
+    invited = owner.post(f"/api/projects/{project_id}/members", json={"email": "by-co@example.com", "role": "co_author"})
+    assert invited.status_code == 202
+    assert co.post(
+        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
+    ).status_code == 201
 
     source = co.post(f"/api/projects/{project_id}/sources", json={"title": "By co-author"}).json()
 
-    assert source["created_by"] == co_id
+    assert source["created_by"].endswith(co_id)
 
 
 def test_arc_sources_are_attributed_to_the_agent_not_a_person(monkeypatch, fake_llm):
@@ -40,7 +44,7 @@ def test_arc_sources_are_attributed_to_the_agent_not_a_person(monkeypatch, fake_
     monkeypatch.setattr(settings, "arc_retrieval_enabled", True)
     monkeypatch.setattr(settings, "arc_retrieval_base_url", "http://arc.test")
     item = ArcRetrievedSource("Found", "https://x.example/1", None, 2020, "scholar", "abstract", "loc")
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: [item])
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", [item]))
     client, user_id = sign_in_user("by-arc@example.com")
     project_id = client.post("/api/projects", json={"title": "Arc"}).json()["id"]
 

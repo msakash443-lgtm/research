@@ -73,7 +73,9 @@ def test_arc_ingest_marks_sources_retrieved(monkeypatch, fake_llm):
     monkeypatch.setattr(settings, "arc_retrieval_enabled", True)
     monkeypatch.setattr(settings, "arc_retrieval_base_url", "http://arc.test")
     item = arc_client.ArcRetrievedSource("Found", "https://x.example/1", None, 2020, "scholar", "abs", "loc")
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: [item])
+    monkeypatch.setattr(
+        executor.ArcRetrievalClient, "retrieve", lambda self, topic: arc_client.ArcRetrievalResult("completed", [item]),
+    )
     client, pid = _new_project()
 
     client.post(f"/api/projects/{pid}/research-runs", json={"question": "A long enough question?", "use_web_retrieval": True})

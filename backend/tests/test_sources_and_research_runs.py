@@ -58,6 +58,7 @@ def test_research_run_needs_evidence_before_configured_llm():
         },
     )
     assert source.status_code == 201
+    assert client.post(f"/api/projects/{project_id}/sources/{source.json()['id']}/verify").status_code == 200
     awaiting_configuration = client.post(
         f"/api/projects/{project_id}/research-runs",
         json={"question": "What does the evidence say about female labour participation?"},
