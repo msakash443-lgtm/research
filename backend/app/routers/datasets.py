@@ -25,6 +25,7 @@ from app.dependencies import APPROVE_ROLES, READ_ROLES, WRITE_ROLES, current_use
 from app.models import DatasetVersion, ExclusionRule, GateCode, PreregisteredAnalysis, Project, User, utcnow
 from app import analysis_preregistration
 from app.gates import gate_is_approved
+from app.research_types import human_participants
 
 router = APIRouter(prefix="/projects/{project_id}/datasets", tags=["datasets"])
 
@@ -93,10 +94,28 @@ def _require_collection_ready(db: Session, project: Project) -> None:
         raise HTTPException(409, "Lock the analysis plan and obtain G8 approval before collecting data.")
 
 
-def _store_raw(db: Session, project: Project, user: User, name: str, csv_text: str, *, source: str) -> DatasetVersion:
+def _require_participant_ethics(db: Session, project: Project) -> None:
+    """Live collection needs a person's G7 ethics approval. For a research type without human participants, G7 only
+    confirms that there are none, so it never covers survey responses."""
+    if not human_participants(project):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This research type has no human participants, so its G7 approval does not cover survey responses.",
+        )
+    if not gate_is_approved(db, project.id, GateCode.G7):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Obtain G7 design and ethics approval before importing survey responses.",
+        )
+
+
+def _store_raw(
+    db: Session, project: Project, user: User, name: str, csv_text: str, *, source: str, live_collection: bool = False,
+) -> DatasetVersion:
     """Parse, hash and store a raw version. `source` goes in the audit log; secrets never do."""
     db.refresh(project, with_for_update=True)
     _require_collection_ready(db, project)
+    if live_collection:  # again under the project lock: G7 may have been reopened during the provider request
+        _require_participant_ethics(db, project)
     try:
         text, columns, rows = datasets.parse(csv_text.encode("utf-8"))
     except ValueError as exc:
@@ -162,28 +181,34 @@ def import_google_forms(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Import one Google Form's responses as a raw dataset (M5.2). Needs the owner's token in settings."""
+    """Import one Google Form's responses as a raw dataset (M5.2).
+
+    Needs the owner's token in settings, this exact form bound to this project, and G7 approval (X.289). All are
+    checked before Google is contacted.
+    """
     _require_collection_ready(db, project)
     settings = get_settings()
     token = settings.google_forms_access_token.get_secret_value() if settings.google_forms_access_token else ""
     if not token.strip():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "Google Forms import is not configured: set GOOGLE_FORMS_ACCESS_TOKEN.")
-    if project.id not in settings.google_forms_allowed_project_ids:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Google Forms import is not enabled for this project: add its id to GOOGLE_FORMS_ALLOWED_PROJECT_IDS.",
-        )
     try:
         form_id = survey_google_forms.check_form_id(body.form_id)
     except survey_google_forms.SurveyError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    if form_id not in settings.google_forms_project_forms.get(project.id, []):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This Google Form is not approved for this project: list its id under the project in "
+            "GOOGLE_FORMS_PROJECT_FORMS.",
+        )
+    _require_participant_ethics(db, project)
     try:
         columns, rows = survey_google_forms.fetch_table(form_id, token)
     except survey_google_forms.SurveyError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     csv_text = datasets.serialise(columns, rows)
-    return _read(_store_raw(db, project, user, body.name, csv_text, source="google_forms"))
+    return _read(_store_raw(db, project, user, body.name, csv_text, source="google_forms", live_collection=True))
 
 
 @router.post("/{dataset_id}/quality")

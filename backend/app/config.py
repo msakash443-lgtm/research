@@ -262,8 +262,9 @@ class Settings(BaseSettings):
     # account (scope: Forms responses read). Env-only; never stored in the database or echoed in errors.
     # Unset = the import route answers 503.
     google_forms_access_token: SecretStr | None = None
-    # Only the projects listed here (JSON list of project UUIDs) may import with that token. Empty = none may.
-    google_forms_allowed_project_ids: list[uuid.UUID] = []
+    # The token can read every form of that account, so each project may import only the exact form ids listed
+    # for it (JSON object: project UUID -> list of form ids). A form belongs to one project. Empty = none may.
+    google_forms_project_forms: dict[uuid.UUID, list[str]] = {}
     # Analysis sandbox (M5.3.3): a Docker image pinned by digest (name@sha256:...). Unset = runs answer 503.
     analysis_sandbox_image: str | None = None
     analysis_sandbox_timeout_seconds: int = 120
@@ -302,6 +303,9 @@ class Settings(BaseSettings):
     def validate_production_settings(self) -> "Settings":
         if self.ui_theme not in registered_themes():
             raise ValueError(f"UI_THEME must be one of: {', '.join(registered_themes())}")
+        bound_forms = [form for forms in self.google_forms_project_forms.values() for form in set(forms)]
+        if len(bound_forms) != len(set(bound_forms)):
+            raise ValueError("GOOGLE_FORMS_PROJECT_FORMS lists the same form under more than one project")
         if bool(self.local_llm_api_base_url) != bool(self.local_llm_model):
             raise ValueError("LOCAL_LLM_API_BASE_URL and LOCAL_LLM_MODEL must be set together")
         if self.local_llm_api_base_url and not self.local_llm_allow_public_host:

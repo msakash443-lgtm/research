@@ -5,6 +5,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Security:** Google Forms import is limited to the exact forms listed for each project and needs G7 design and ethics approval before Google is contacted. **Breaking for operators:** `GOOGLE_FORMS_ALLOWED_PROJECT_IDS` is replaced by `GOOGLE_FORMS_PROJECT_FORMS` (JSON object of project UUID to form ids, default empty). Imports are refused until it is set.
 - **Fixed:** Web retrieval no longer fails a research run when a fetched page contains binary data. Non-text responses are not read as pages; the search snippet is kept.
 - **Fixed:** A release stays ready, and its worker starts, when the database has been migrated ahead of it and its tables are present, so migration jobs and rollbacks no longer take it down.
 - **Fixed:** The Docker Compose worker restarts until the database schema is ready, instead of staying stopped.
