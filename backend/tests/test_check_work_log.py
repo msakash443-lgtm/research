@@ -29,10 +29,13 @@ def commit(tmp_path, monkeypatch):
     archive = tmp_path / "docs" / "plan-archive" / "work-log-old.md"
     archive.parent.mkdir(parents=True)
 
-    def make(live, archived=()):
+    def make(live, archived=(), later_section=()):
         table = "| Date | Who | Tasks | Outcome |\n|---|---|---|---|\n"
         plan = "## 2. Tasks\n| 2026-01-01 | not a log row |\n\n## 5. Work log (append-only)\n" + table
-        (tmp_path / "plan.md").write_text(plan + "".join(f"{row}\n" for row in live), encoding="utf-8")
+        plan += "".join(f"{row}\n" for row in live)
+        if later_section:
+            plan += "\n## 6. Notes\n" + "".join(f"{row}\n" for row in later_section)
+        (tmp_path / "plan.md").write_text(plan, encoding="utf-8")
         archive.write_text("".join(f"{row}\n" for row in archived), encoding="utf-8")
         git("add", "-A")
         git("commit", "-q", "--allow-empty", "-m", "plan")
@@ -74,6 +77,37 @@ def test_a_lost_work_log_row_is_refused_and_named(commit, capsys, live, archived
     assert check_work_log.main([base]) == 1
     error = capsys.readouterr().err
     assert "1 Work Log row(s)" in error and lost in error
+
+
+@pytest.mark.parametrize(
+    ("base_rows", "base_archive", "head_rows", "head_archive"),
+    [
+        ([FIRST, SECOND], [FIRST], [SECOND], [FIRST]),
+        ([FIRST, FIRST], [], [FIRST], [FIRST]),
+    ],
+    ids=["second-copy-removed", "one-of-two-archived"],
+)
+def test_archive_copies_do_not_count_as_lost_rows(commit, base_rows, base_archive, head_rows, head_archive):
+    base = commit(base_rows, base_archive)
+    commit(head_rows, head_archive)
+
+    assert check_work_log.main([base]) == 0
+
+
+def test_losing_one_of_two_identical_rows_is_refused(commit, capsys):
+    base = commit([FIRST, FIRST])
+    commit([FIRST])
+
+    assert check_work_log.main([base]) == 1
+    assert "1 Work Log row(s)" in capsys.readouterr().err
+
+
+def test_a_row_moved_to_a_later_section_of_the_plan_is_refused(commit, capsys):
+    base = commit([FIRST, SECOND])
+    commit([FIRST], later_section=[SECOND])
+
+    assert check_work_log.main([base]) == 1
+    assert SECOND in capsys.readouterr().err
 
 
 def test_a_row_lost_from_the_archive_is_refused(commit, capsys):
