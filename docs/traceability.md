@@ -94,7 +94,7 @@
 ### §5.8 Data collection and management
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
 |---|---|---|---|---|---|
-| 5.8.1–2 | Survey deploy/ingest; response-quality monitoring | M5.2, M5.1 | Google Forms import and rule-based quality endpoints | `test_survey_google_forms.py`, `test_response_quality.py`, `test_survey_api.py`, role tests | M5.2 `[?]` (pagination safety verified; live Google API/token refresh unverified) |
+| 5.8.1–2 | Survey deploy/ingest; response-quality monitoring | M5.2, M5.1 | Google Forms import and rule-based quality endpoints | `test_survey_google_forms.py`, `test_response_quality.py`, `test_survey_api.py`, role tests | M5.2 `[?]` (pagination safety verified; live Google API/token refresh unverified); X.289 `[?]` (form-to-project binding and G7 check) |
 | 5.8.3 | Logged reversible cleaning; immutable raw data | M5.1 | dataset version/content/clean routes | `test_datasets.py`, `test_role_matrix.py` | `[x]` ingestion/cleaning verified; API-level immutability and Q4 participant-analysis limitation remain documented |
 | 5.8.4 | Anonymisation; codebook auto-generation | M5.6, M5.7 | pseudonymisation/codebook endpoints | dataset/codebook/role tests | M5.6 `[?]` local-model participant path absent; M5.7.2 `[x]` codebook accepted |
 | 5.8.5 | Qualitative transcription, anonymisation, storage | M5.7 | transcript anonymisation endpoint | transcript/role tests | M5.7.3 `[x]` anonymisation accepted; M5.7.4 `[!]` no approved speech-to-text service |
