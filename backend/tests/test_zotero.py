@@ -10,6 +10,7 @@ import uuid
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from app import task_runner
@@ -35,13 +36,11 @@ USER_ID = "12345"
 @pytest.fixture
 def zotero(monkeypatch):
     """Zotero sync switched on and configured (the default is off; see test_zotero_not_configured_*)."""
-    monkeypatch.setenv("ZOTERO_SYNC_ENABLED", "true")
-    monkeypatch.setenv("ZOTERO_API_KEY", "test-key")
-    monkeypatch.setenv("ZOTERO_USER_ID", USER_ID)
-    monkeypatch.setenv("ZOTERO_COLLECTION_KEY", "COLL")
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "zotero_sync_enabled", True)
+    monkeypatch.setattr(settings, "zotero_api_key", SecretStr("test-key"))
+    monkeypatch.setattr(settings, "zotero_user_id", USER_ID)
+    monkeypatch.setattr(settings, "zotero_collection_key", "COLL")
 
 
 def make_library(initial_items=(), get_failures=(), post_failures=()):
@@ -80,8 +79,7 @@ def make_library(initial_items=(), get_failures=(), post_failures=()):
 
 
 def _allow(monkeypatch, *project_ids):
-    monkeypatch.setenv("ZOTERO_ALLOWED_PROJECT_IDS", json.dumps(list(project_ids)))
-    get_settings.cache_clear()
+    monkeypatch.setattr(get_settings(), "zotero_allowed_project_ids", [uuid.UUID(p) for p in project_ids])
 
 
 @pytest.fixture
@@ -156,8 +154,7 @@ def test_status_reports_configuration_and_counts(world):
     }
 
 
-def test_endpoints_refuse_with_409_while_not_configured(monkeypatch):
-    get_settings.cache_clear()  # default settings: zotero off
+def test_endpoints_refuse_with_409_while_not_configured():
     client, _ = sign_in_user(f"zot-off-{uuid.uuid4().hex[:8]}@example.com")
     project_id = client.post("/api/projects", json={"title": "Off"}).json()["id"]
 
@@ -167,18 +164,15 @@ def test_endpoints_refuse_with_409_while_not_configured(monkeypatch):
     assert pulled.status_code == 409 and pushed.status_code == 409
     assert "ZOTERO_SYNC_ENABLED" in pulled.json()["detail"]
     assert not sources_of(project_id)
-    get_settings.cache_clear()
 
 
 def test_enabled_without_credentials_is_a_startup_error(monkeypatch):
     monkeypatch.delenv("ZOTERO_API_KEY", raising=False)
     monkeypatch.delenv("ZOTERO_USER_ID", raising=False)
-    get_settings.cache_clear()
     from app.config import Settings
 
     with pytest.raises(ValueError, match="ZOTERO_SYNC_ENABLED=true requires"):
         Settings(zotero_sync_enabled=True, environment="development")
-    get_settings.cache_clear()
 
 
 # --- pull --------------------------------------------------------------------

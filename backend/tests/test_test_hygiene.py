@@ -54,6 +54,20 @@ def test_the_shared_setup_helpers_are_not_redefined_in_test_files():
     assert not copies, f"use tests/api_helpers.py (or name the helper for what it does) instead of: {copies}"
 
 
+def test_no_test_file_clears_the_shared_settings_cache():
+    """Modules keep the settings object they imported, so a cleared cache leaves later tests patching a stale one."""
+    offenders = sorted(
+        path.name
+        for path, tree in _parsed_test_files()
+        if any(
+            isinstance(node, ast.Attribute) and node.attr == "cache_clear"
+            and isinstance(node.value, ast.Name) and node.value.id == "get_settings"
+            for node in ast.walk(tree)
+        )
+    )
+    assert not offenders, f"use monkeypatch.setattr(get_settings(), ...) instead of clearing the cache: {offenders}"
+
+
 def test_migration_cache_database_names_are_unique_per_run_and_postgres_safe():
     first = migration_cache_database_name("research_ai_test", "run_a", "gw0", "20261125_0112")
     concurrent = migration_cache_database_name("research_ai_test", "run_b", "gw0", "20261125_0112")
