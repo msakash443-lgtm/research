@@ -467,21 +467,34 @@ def test_a_failed_retrieval_never_logs_the_research_topic(client, fake_agent, ca
     assert "Retrieval failed" in caplog.text
 
 
-def test_a_non_text_response_is_not_read_as_a_page_and_does_not_fail_the_crawl(client, real_agent, monkeypatch):
-    pdf_url, page_url = "https://e.test/pdf/2301.00001", "https://e.test/page"
-    monkeypatch.setattr(search_module, "safe_urlopen", lambda *a, **kw: _ddg_hits(pdf_url, page_url))
+def test_non_text_response_is_skipped_but_json_pages_are_crawled(client, real_agent, monkeypatch):
+    pdf_url, page_url, json_url, ld_json_url = (
+        "https://e.test/pdf/2301.00001", "https://e.test/page", "https://e.test/data", "https://e.test/linked-data",
+    )
+    monkeypatch.setattr(search_module, "safe_urlopen", lambda *a, **kw: _ddg_hits(pdf_url, page_url, json_url, ld_json_url))
     monkeypatch.setattr(crawler_module, "check_url_ssrf", lambda url: "")
     monkeypatch.setitem(sys.modules, "crawl4ai", None)  # the urllib fallback
+    json_body = '{"abstract": "Sleep improved recall (p < 0.05), and the effect held for ages > 60 in every site."}'
 
     def fetch(request, *, timeout):
-        is_pdf = request.full_url == pdf_url
-        response = _response(("%PDF-1.5 \x00 binary " if is_pdf else "<p>A useful section.</p>") * 20)
-        response.headers = {"Content-Type": "application/pdf" if is_pdf else "text/html; charset=utf-8"}
+        media_type = {
+            pdf_url: "application/pdf",
+            page_url: "text/html; charset=utf-8",
+            json_url: "application/json; charset=utf-8",
+            ld_json_url: "application/ld+json; charset=utf-8",
+        }[request.full_url]
+        body = "%PDF-1.5 \x00 binary " * 20 if request.full_url == pdf_url else (
+            "<p>A useful section.</p>" * 20 if request.full_url == page_url else json_body
+        )
+        response = _response(body)
+        response.headers = {"Content-Type": media_type}
         return response
 
     monkeypatch.setattr(crawler_module, "safe_urlopen", fetch)
 
     data = _assert_outcome(client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0}, headers=AUTH), "completed")
 
-    assert [page["url"] for page in data["crawled_pages"]] == [page_url]
+    assert [page["url"] for page in data["crawled_pages"]] == [page_url, json_url, ld_json_url]
+    # Comparisons in JSON text are not HTML tags: nothing between "<" and ">" may be dropped.
+    assert [page["markdown"] for page in data["crawled_pages"][1:]] == [json_body, json_body]
     assert [hit["url"] for hit in data["web_results"]].count(pdf_url) >= 1

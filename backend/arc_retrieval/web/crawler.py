@@ -239,7 +239,8 @@ class WebCrawler:
         try:
             content_type = resp.headers.get("Content-Type", "")
             media_type = content_type.partition(";")[0].strip().lower()
-            if media_type and not (media_type.startswith("text/") or media_type == "application/xhtml+xml"):
+            is_json = media_type in {"application/json", "application/ld+json"}
+            if media_type and not (media_type.startswith("text/") or media_type == "application/xhtml+xml" or is_json):
                 # Not a page (e.g. a PDF at a URL without ".pdf"): nothing to read, so keep the search
                 # snippet. Not a crawl failure, which would stop synthesis.
                 return CrawlResult(url=url, success=True, elapsed_seconds=time.monotonic() - t0)
@@ -252,10 +253,11 @@ class WebCrawler:
             encoding = content_type.split("charset=")[-1].split(";")[0].strip()
         html = raw.decode(encoding, errors="replace")
 
-        title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
+        title_match = None if is_json else re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
         title = title_match.group(1).strip() if title_match else ""
 
-        markdown = self._html_to_markdown(html)
+        # JSON is not markup: stripping "tags" would delete the text between "<" and ">", as in "p < 0.05 and x > 2".
+        markdown = html.strip() if is_json else self._html_to_markdown(html)
         if len(markdown) > self.max_content_length:
             markdown = markdown[: self.max_content_length] + "\n\n[... truncated]"
 
