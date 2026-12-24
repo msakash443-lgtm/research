@@ -12,8 +12,8 @@ and generated, by whom, with which model and prompt version, and check the files
 * `README.md`: how to read it.
 
 Tables are found from the ORM metadata, so a new project table is exported without changing this file.
-Left out on purpose (listed in the manifest): per-user notes, the task queue, embedding vectors, user
-accounts and emails. Full-text PDFs are never included, only their stored paths.
+Left out on purpose (listed in the manifest): per-user notes, the task queue, notification credentials,
+embedding vectors, user accounts and emails. Full-text PDFs are never included, only their stored paths.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ EXCLUDED_TABLES = {
     "assistant_conversations": "assistant chat is project-private interaction history, not replication data",
     "assistant_messages": "assistant chat messages may contain private research text, not replication data",
     "tasks": "operational job queue; what ran is in the audit log and the run records",
+    "n8n_notification_tokens": "notification credentials (names and token hashes), not replication data",
 }
 # Columns dropped from exported tables, and why.
 EXCLUDED_COLUMNS = {

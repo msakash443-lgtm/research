@@ -14,7 +14,10 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Fixed:** ARC retrieval keeps crawled-page and PDF text when it matches a web search hit, instead of saving only the snippet. Existing sources are not overwritten.
 - **Fixed:** Local-model-only projects cannot send research questions to automated web or scholar search. Runs still queued when the project switches to local-only are refused and logged.
 - **Fixed:** Thematic clustering no longer hangs on projects that have a token budget and need more than one batch of embeddings. If clustering fails partway, a retry reuses the embeddings already paid for.
-- **Fixed:** Manuscript drafts can be recovered from older browser storage, and edits made during a pending save survive navigation. Confirming an older save no longer clears newer unsaved text.
+- **Fixed:** Unsaved manuscript drafts kept in the browser are offered only to the account that wrote them, so co-authors sharing a browser cannot see, replace or discard each other's text. Drafts kept before this update have no recorded author: they stay on the device but are no longer offered. Save open sections before updating.
+- **Fixed:** Manuscript edits made during a pending save survive navigation. Confirming an older save no longer clears newer unsaved text.
+- **Fixed:** If someone signs in to a different account in another tab, an open manuscript section can no longer save or restore under that account. The text stays on the device and is sent when the original account signs in again.
+- **Security:** The replication package no longer lists n8n notification credentials (token names and hashes).
 - **Fixed:** Offline captures and note edits sync only to the account that created them. Older pending captures without an identified owner stay on the device and are never synced automatically.
 - **Fixed:** Google sign-in no longer links an unfamiliar Google account just because it has the same verified email. Established sign-ins still work; recovery links require explicit operator approval and are audited.
 - **Fixed:** `/ready` and the worker refuse empty or incompatible database schemas instead of treating a successful connection as readiness. `/health` remains a liveness probe.

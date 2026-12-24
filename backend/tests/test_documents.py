@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.database import SessionLocal
 from app.main import app
 from app import ledger
-from app.models import AuditEvent, AuthorshipEvent, Document, DocumentVersion, Source
+from app.models import AuditEvent, AuthorshipEvent, Document, DocumentVersion, ProjectMember, ProjectRole, Source
 from tests.api_helpers import create_project, sign_in_user
 
 
@@ -185,6 +185,38 @@ def test_text_written_under_another_persons_name_is_refused():
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "foreign_author"
     assert _version_count(document_id) == 0
+
+
+def test_an_editor_opened_by_another_account_cannot_save_or_restore():
+    """X.320: Bob signs in from another tab while Alice's editor is open. The browser now sends Bob's session, but the
+    editor still names Alice. A deletion carries no author mark, so the ledger rules alone would record it as Bob's."""
+    alice, alice_id, project_id, document_id = _setup("switched")
+    bob, bob_id = sign_in_user("doc-bob-switched@example.com")
+    stranger, _ = sign_in_user("doc-stranger-switched@example.com")
+    with SessionLocal() as db:
+        db.add(ProjectMember(project_id=uuid.UUID(project_id), user_id=uuid.UUID(bob_id), role=ProjectRole.co_author))
+        db.commit()
+    both = _doc(_para(_prov_text("Keep this.", "a-1", by=alice_id)), _para(_prov_text("Cut this.", "a-2", by=alice_id)))
+    assert _save(alice, project_id, document_id, both, base=0).status_code == 201
+    shortened = _doc(both["content"][0])
+    restore = f"/api/projects/{project_id}/documents/{document_id}/versions/1/restore"
+
+    for client in (bob, stranger):  # a non-member gets the same answer, so the editor can explain it
+        own_id = client.headers["X-Capture-Owner"]
+        client.headers["X-Capture-Owner"] = alice_id
+        for response in (
+            _save(client, project_id, document_id, shortened, base=1),
+            client.post(restore, json={"base_number": 1}),
+        ):
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "capture_account_mismatch"
+        client.headers["X-Capture-Owner"] = own_id
+    assert _version_count(document_id) == 1
+
+    assert _save(alice, project_id, document_id, shortened, base=1).status_code == 201
+    # A tab opened before this check existed sends no account; refusing it would strand its text.
+    del bob.headers["X-Capture-Owner"]
+    assert _save(bob, project_id, document_id, shortened, base=2).status_code == 201
 
 
 def test_pasted_text_matching_a_project_source_is_detected_and_returned():

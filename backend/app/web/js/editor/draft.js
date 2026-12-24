@@ -1,50 +1,46 @@
-import { DRAFT_STORE, importLegacyDrafts, workspaceTransaction } from "../workspaceDb.js";
+import { DRAFT_STORE, workspaceTransaction } from "../workspaceDb.js";
 
-// Sequence operations for a section in this tab so reopening it immediately after navigation
-// cannot read before the departing editor's last checkpoint commits.
+// Sequence operations for one account's section in this tab so reopening it immediately after
+// navigation cannot read before the departing editor's last checkpoint commits.
 const pending = new Map();
-let initialized;
 
-function run(documentId, mode, action) {
-  const prior = pending.get(documentId);
-  const next = Promise.resolve(prior).catch(() => {}).then(async () => {
-    initialized ??= importLegacyDrafts().catch((error) => {
-      initialized = undefined;
-      throw error;
-    });
-    await initialized;
-    return workspaceTransaction(DRAFT_STORE, mode, (tx) => action(tx.objectStore(DRAFT_STORE)));
-  }).finally(() => {
-    if (pending.get(documentId) === next) pending.delete(documentId);
+function run(ownerId, documentId, mode, action) {
+  const key = `${ownerId}/${documentId}`;
+  const next = Promise.resolve(pending.get(key)).catch(() => {}).then(
+    () => workspaceTransaction(DRAFT_STORE, mode, (tx) => action(tx.objectStore(DRAFT_STORE))),
+  ).finally(() => {
+    if (pending.get(key) === next) pending.delete(key);
   });
-  pending.set(documentId, next);
+  pending.set(key, next);
   return next;
 }
 
-// Returns true when the draft is on disk.
+// Returns true when the draft is on disk. A draft is only ever offered back to the account in `owner_id`.
 export async function saveDraft(draft) {
+  if (!draft.owner_id) return false;
   try {
-    await run(draft.document_id, "readwrite", (store) => store.put(draft));
+    await run(draft.owner_id, draft.document_id, "readwrite", (store) => store.put(draft));
     return true;
   } catch {
     return false;
   }
 }
 
-export async function loadDraft(documentId) {
+export async function loadDraft(ownerId, documentId) {
   try {
-    return (await run(documentId, "readonly", (store) => store.get(documentId))) || null;
+    return (await run(ownerId, documentId, "readonly", (store) => store.get([ownerId, documentId]))) || null;
   } catch {
     return null;
   }
 }
 
-export async function clearDraft(documentId, clientSaveId) {
+export async function clearDraft(ownerId, documentId, clientSaveId) {
   try {
-    await run(documentId, "readwrite", (store) => {
-      const row = store.get(documentId);
+    await run(ownerId, documentId, "readwrite", (store) => {
+      const key = [ownerId, documentId];
+      const row = store.get(key);
       row.onsuccess = () => {
-        if (row.result?.client_save_id === clientSaveId) store.delete(documentId);
+        if (row.result?.client_save_id === clientSaveId) store.delete(key);
       };
     });
   } catch {

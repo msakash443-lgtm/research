@@ -122,6 +122,9 @@ function addSectionForm(api, ctx, root, sections, isCurrent) {
 async function openSection(root, ctx, section, isCurrent) {
   const api = (suffix = "") => projectApi(ctx.project.id, suffix);
   const me = String(ctx.user?.id || "");
+  // Another tab can sign in as someone else while this editor is open; the server refuses changes sent for `me` then.
+  const editorHeaders = { "Content-Type": "application/json", "X-Capture-Owner": me };
+  const otherAccount = (error) => error.detail?.code === "capture_account_mismatch";
   const documentPath = api(`/documents/${section.id}`);
 
   let latest = null;
@@ -135,7 +138,7 @@ async function openSection(root, ctx, section, isCurrent) {
     }
   }
   if (!isCurrent()) return;
-  const draft = ctx.canWrite ? await loadDraft(section.id) : null;
+  const draft = ctx.canWrite ? await loadDraft(me, section.id) : null;
   if (!isCurrent()) return;
   const base = latest ? latest.number : 0;
   let doc;
@@ -208,7 +211,7 @@ async function openSection(root, ctx, section, isCurrent) {
     if (!s.dirty || !s.view) return null;
     if (!s.checkpoint) {
       const local = {
-        document_id: section.id, base_number: s.base, client_save_id: newSid(),
+        owner_id: me, document_id: section.id, base_number: s.base, client_save_id: newSid(),
         content_json: s.view.state.doc.toJSON(), saved_at: new Date().toISOString(),
       };
       s.checkpoint = { local, kept: saveDraft(local) };
@@ -229,6 +232,7 @@ async function openSection(root, ctx, section, isCurrent) {
     try {
       const result = await request(`${documentPath}/versions`, {
         method: "POST",
+        headers: editorHeaders,
         keepalive,
         body: JSON.stringify({
           base_number: requestBase, client_save_id, client_session_id: s.sessionId,
@@ -245,7 +249,7 @@ async function openSection(root, ctx, section, isCurrent) {
       }
       // Protect a newer edit even if it has not reached the local checkpoint timer yet.
       keepDraft();
-      await clearDraft(section.id, client_save_id);
+      await clearDraft(me, section.id, client_save_id);
       if (!s.view) return;
       setStatus(s.dirty ? "Unsaved changes" : `Saved · version ${s.base}`);
       if (result.detected?.length) {
@@ -255,7 +259,7 @@ async function openSection(root, ctx, section, isCurrent) {
     } catch (error) {
       if (!s.view) return;
       const current = keepDraft();
-      if (error.status === 409) {
+      if (error.status === 409 && !otherAccount(error)) {
         s.paused = true;
         const theirsVersion = error.detail?.current;
         if (theirsVersion) {
@@ -269,9 +273,11 @@ async function openSection(root, ctx, section, isCurrent) {
       } else {
         s.retryAfter = Date.now() + RETRY_MS;
         const onDevice = await current.kept;
-        if (s.view) setStatus(onDevice
-          ? "Not saved: the server is unavailable. Your text is kept on this device and will be sent again."
-          : "Not saved: neither the server nor this browser kept your text. Keep this section open.", true);
+        if (s.view) setStatus(!onDevice
+          ? "Not saved: neither the server nor this browser kept your text. Keep this section open."
+          : otherAccount(error)
+            ? "Not saved: this browser is now signed in to a different account. Your text is kept on this device for the account that wrote it, and will be sent when that account signs in again."
+            : "Not saved: the server is unavailable. Your text is kept on this device and will be sent again.", true);
       }
     } finally {
       s.inFlight = false;
@@ -327,7 +333,7 @@ async function openSection(root, ctx, section, isCurrent) {
       s.paused = false;
       s.dirty = false;
       s.firstDirtyAt = 0;
-      await clearDraft(section.id, mine.local.client_save_id);
+      await clearDraft(me, section.id, mine.local.client_save_id);
       setStatus(`Kept the saved version · version ${s.base}`);
       renderPanel();
       return;
@@ -414,7 +420,7 @@ async function openSection(root, ctx, section, isCurrent) {
     const draftDoc = safeDoc(draft.content_json);
     const same = latest?.client_save_id === draft.client_save_id || draftDoc?.eq(doc);
     if (same) {
-      void clearDraft(section.id, draft.client_save_id);
+      void clearDraft(me, section.id, draft.client_save_id);
     } else if (draftDoc) {
       const older = draft.base_number !== base;
       const useIt = el("button", { type: "button", text: older ? "Use my unsaved text anyway" : "Use my unsaved text" });
@@ -435,7 +441,7 @@ async function openSection(root, ctx, section, isCurrent) {
         banner.hidden = true;
       });
       discard.addEventListener("click", async () => {
-        await clearDraft(section.id, draft.client_save_id);
+        await clearDraft(me, section.id, draft.client_save_id);
         banner.hidden = true;
       });
     }
@@ -1112,7 +1118,7 @@ async function openSection(root, ctx, section, isCurrent) {
     s.inFlight = true;
     try {
       const result = await request(`${documentPath}/versions/${number}/restore`, {
-        method: "POST", body: JSON.stringify({ base_number: s.base }),
+        method: "POST", headers: editorHeaders, body: JSON.stringify({ base_number: s.base }),
       });
       s.base = result.version.number;
       s.latestId = result.version.id;
@@ -1122,7 +1128,7 @@ async function openSection(root, ctx, section, isCurrent) {
       setStatus(s.dirty ? "Unsaved changes" : `Restored version ${number} as version ${s.base}.`);
       renderPanel();
     } catch (error) {
-      if (s.view) toast(error.status === 409 ? "This section changed while you were restoring. Reload it and try again." : error.message);
+      if (s.view) toast(error.status === 409 && !otherAccount(error) ? "This section changed while you were restoring. Reload it and try again." : error.message);
     } finally {
       s.inFlight = false;
     }
