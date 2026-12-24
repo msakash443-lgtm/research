@@ -363,6 +363,26 @@ def test_an_attempt_that_lost_its_lease_stores_no_embeddings(world):
         assert db.scalars(select(SourceEmbedding)).all() == []
 
 
+@pytest.mark.real_db  # rollback mode commits a session closed with unflushed rows; a real one discards them
+def test_a_lease_lost_on_a_later_batch_keeps_only_the_batches_saved_before_it(world):
+    checks = []
+
+    def lost_on_second_batch(db):
+        checks.append(db)
+        if len(checks) == 2:
+            raise TaskOwnershipLost("taken over")
+
+    embedder = FakeEmbedder()
+    with pytest.raises(TaskOwnershipLost):
+        cluster(world, embedder=embedder, batch_size=2, ensure_owned=lost_on_second_batch)
+    assert [len(c) for c in embedder.calls] == [2, 2]
+    with SessionLocal() as db:
+        assert len(db.scalars(select(SourceEmbedding)).all()) == 2  # the first batch, saved while the lease was held
+        assert db.scalars(select(ClusterRun)).all() == []
+    _, retry = cluster(world, batch_size=2)
+    assert [len(c) for c in retry.calls] == [2, 1]
+
+
 def test_too_few_or_too_many_sources_is_refused(world):
     with pytest.raises(ClusteringError, match="at least 6"):
         cluster(world, k=6)
