@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     # `@`; JSON list). Empty = any verified Google account may sign up.
     allowed_sign_in_domains: list[str] = []
     public_origin: str = "http://localhost:8000"
-    allowed_hosts: list[str] = ["localhost", "127.0.0.1", "testserver"]
+    allowed_hosts: list[str] = ["localhost", "127.0.0.1", "testserver", "host.docker.internal"]
     cors_origins: list[str] = []
     auto_create_schema: bool = True
     google_client_id: str | None = None
@@ -233,10 +233,13 @@ class Settings(BaseSettings):
     # is looked up on PATH; a missing or failing renderer makes the preview route return 503, never a placeholder.
     graphviz_dot_path: str = "dot"
     figure_render_timeout_seconds: float = Field(default=10, gt=0)
-    # Thematic clustering (M3.8.1): embeddings from an OpenAI-compatible /embeddings endpoint. Off while
-    # EMBEDDING_MODEL is unset. The base URL and key default to LLM_API_BASE_URL / LLM_API_KEY.
+    # OpenAI-compatible embeddings for clustering and semantic novelty. Off while EMBEDDING_MODEL is unset.
+    # A URL override never inherits the chat credential.
     embedding_model: str | None = None
+    embedding_model_revision: str | None = None
     embedding_api_base_url: str | None = None
+    embedding_api_key: SecretStr | None = None
+    embedding_share_llm_api_key: bool = False
     embedding_batch_size: int = Field(default=64, ge=1, le=2048)
     cluster_max_sources: int = Field(default=1000, ge=2)
     # Obsidian vault export (X.34.1): GET /api/projects/{id}/export/obsidian. Off by default; 404 while off.
@@ -369,6 +372,8 @@ class Settings(BaseSettings):
             raise ValueError("GOOGLE_REDIRECT_URI must start with PUBLIC_ORIGIN")
         if self.llm_api_base_url and urlsplit(self.llm_api_base_url).scheme != "https":
             raise ValueError("LLM_API_BASE_URL must use HTTPS in production (research content is sent there)")
+        if self.embedding_api_base_url and urlsplit(self.embedding_api_base_url).scheme != "https":
+            raise ValueError("EMBEDDING_API_BASE_URL must use HTTPS in production (research content is sent there)")
         if self.local_llm_api_base_url and urlsplit(self.local_llm_api_base_url).scheme != "https" and not self.local_llm_allow_http:
             raise ValueError("LOCAL_LLM_API_BASE_URL must use HTTPS in production; set LOCAL_LLM_ALLOW_HTTP=true for a private-network model that serves plain http")
         if not self.database_tls_opt_out and not _database_requests_tls(self.database_url):

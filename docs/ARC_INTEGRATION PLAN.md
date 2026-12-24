@@ -1,5 +1,7 @@
 # ARC Retrieval Integration
 
+Historical design. Its continue-on-failure behavior is superseded by X.310; use [the deployment runbook](DEPLOYMENT.md#arc-retrieval-service-optional) for the current contract.
+
 ## Context
 
 `research-main` (`research-main/research-main/research/backend`) is a deliberately constrained FastAPI "evidence-first" research platform: its `app.agent.executor.execute_research_run` only synthesizes answers from manually-entered `Source`/`SourceExcerpt` rows, and its README states the boundary explicitly — no web scraping, no arbitrary retrieval, by design, until SSRF/prompt-injection/provenance controls exist.

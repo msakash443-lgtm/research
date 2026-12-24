@@ -81,13 +81,13 @@ class WebCrawler:
         t0 = time.monotonic()
         try:
             return await self._crawl_with_crawl4ai(url, t0)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Crawl4AI failed for %s (%s), trying urllib fallback", url, exc)
+        except Exception:  # noqa: BLE001
+            logger.debug("Crawl4AI failed, trying urllib fallback")
             try:
                 return self._crawl_with_urllib(url, t0)
             except Exception as exc2:  # noqa: BLE001
                 elapsed = time.monotonic() - t0
-                logger.warning("All crawl backends failed for %s: %s", url, exc2)
+                logger.warning("All crawl backends failed")
                 return CrawlResult(url=url, success=False, error=str(exc2), elapsed_seconds=elapsed)
 
     def crawl_sync(self, url: str) -> CrawlResult:
@@ -128,10 +128,10 @@ class WebCrawler:
                     try:
                         raw = await crawler.arun(url=url, config=run_config)
                         elapsed = time.monotonic() - t0
-                        redirect_err = self._crawl4ai_redirect_error(raw)
-                        if redirect_err:
+                        error = self._crawl4ai_response_error(raw)
+                        if error:
                             results.append(CrawlResult(
-                                url=url, success=False, error=redirect_err, elapsed_seconds=elapsed,
+                                url=url, success=False, error=error, elapsed_seconds=elapsed,
                             ))
                         elif raw.success:
                             md = self._extract_markdown(raw)
@@ -184,9 +184,9 @@ class WebCrawler:
             raw = await crawler.arun(url=url, config=run_config)
 
         elapsed = time.monotonic() - t0
-        redirect_err = self._crawl4ai_redirect_error(raw)
-        if redirect_err:
-            return CrawlResult(url=url, success=False, error=redirect_err, elapsed_seconds=elapsed)
+        error = self._crawl4ai_response_error(raw)
+        if error:
+            return CrawlResult(url=url, success=False, error=error, elapsed_seconds=elapsed)
         if raw.success:
             md = self._extract_markdown(raw)
             return CrawlResult(
@@ -202,12 +202,14 @@ class WebCrawler:
         )
 
     @staticmethod
-    def _crawl4ai_redirect_error(raw: Any) -> str:
-        """SSRF error if Crawl4AI's browser ended up on a blocked URL, else "".
+    def _crawl4ai_response_error(raw: Any) -> str:
+        """Refuse HTTP error pages and responses redirected to a blocked URL."""
+        status = getattr(raw, "status_code", None)
+        if isinstance(status, int) and status >= 400:
+            return f"HTTP {status}"
 
-        The browser follows redirects itself, so this can only refuse the
-        result after the fetch; the urllib fallback checks before each hop.
-        """
+        # The browser follows redirects itself, so this can only refuse the
+        # result after the fetch; the urllib fallback checks before each hop.
         final_url = getattr(raw, "redirected_url", None)
         if not isinstance(final_url, str) or not final_url:
             return ""
@@ -236,6 +238,12 @@ class WebCrawler:
         resp = safe_urlopen(req, timeout=self.timeout)
         try:
             content_type = resp.headers.get("Content-Type", "")
+            media_type = content_type.partition(";")[0].strip().lower()
+            is_json = media_type in {"application/json", "application/ld+json"}
+            if media_type and not (media_type.startswith("text/") or media_type == "application/xhtml+xml" or is_json):
+                # Not a page (e.g. a PDF at a URL without ".pdf"): nothing to read, so keep the search
+                # snippet. Not a crawl failure, which would stop synthesis.
+                return CrawlResult(url=url, success=True, elapsed_seconds=time.monotonic() - t0)
             raw = read_capped(resp, self.max_download_bytes)
         finally:
             resp.close()
@@ -245,10 +253,11 @@ class WebCrawler:
             encoding = content_type.split("charset=")[-1].split(";")[0].strip()
         html = raw.decode(encoding, errors="replace")
 
-        title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
+        title_match = None if is_json else re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
         title = title_match.group(1).strip() if title_match else ""
 
-        markdown = self._html_to_markdown(html)
+        # JSON is not markup: stripping "tags" would delete the text between "<" and ">", as in "p < 0.05 and x > 2".
+        markdown = html.strip() if is_json else self._html_to_markdown(html)
         if len(markdown) > self.max_content_length:
             markdown = markdown[: self.max_content_length] + "\n\n[... truncated]"
 

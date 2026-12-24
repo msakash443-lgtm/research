@@ -4,7 +4,7 @@
 import { $, el, emptyCard, formatDate, saveOnce, toast } from "./dom.js";
 import { request } from "./api.js";
 import { errorCard } from "./steps/common.js";
-import { enqueueNoteEdit, rebaseEdit, resolveConflict } from "./offlineOutbox.js";
+import { enqueueNoteEdit, rebaseEdit, resolveConflict, sendCapture } from "./offlineOutbox.js";
 import {
   canEditNote,
   decisionRows,
@@ -260,14 +260,14 @@ function editForm(note) {
 
 async function sendEdit(note, body, baseRevision, conflictBox) {
   try {
-    await request(`/api/notes/${note.id}`, { method: "PATCH", body: JSON.stringify({ body, base_revision: baseRevision }) });
+    await sendCapture(note.owner_id, `/api/notes/${note.id}`, { body, base_revision: baseRevision }, "PATCH");
     toast("Saved.");
     await rerender();
   } catch (error) {
     const conflict = editConflict(error);
     if (conflict) return showEditConflict(note, body, conflict.current, conflictBox);
     if (!isOfflineFailure(error)) return toast(error.message);
-    const queued = await enqueueNoteEdit({ id: note.id, revision: baseRevision }, body);
+    const queued = await enqueueNoteEdit(note.owner_id, { id: note.id, revision: baseRevision }, body);
     toast(queued ? "You're offline: the edit is saved on this device and will sync when you're back online." : "Can't reach the server, and this browser can't hold the edit offline. Keep this page open and try again.");
     if (queued) await rerender();
   }

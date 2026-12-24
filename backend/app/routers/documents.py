@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -52,6 +52,20 @@ from app.models import (
 router = APIRouter(prefix="/projects/{project_id}/documents", tags=["documents"])
 
 AI_TARGET_KIND = "document"  # AI suggestions on a section use this target kind (X.31.11 builds the producer)
+
+
+def _editor_user(
+    user: User = Depends(current_user), editor: str | None = Header(default=None, alias="X-Capture-Owner"),
+) -> User:
+    """The signed-in user, unless the editor was opened by another account: a sign-in in a second tab changes the
+    session under an open editor (X.320). List this before `project_access` so a non-member gets this answer too.
+    A request that names no account is allowed: tabs opened before this check would otherwise strand their text."""
+    if editor is not None and editor != str(user.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "code": "capture_account_mismatch",
+            "message": "This section was opened by a different account. Sign in to that account again to change it here.",
+        })
+    return user
 
 
 class DocumentCreate(BaseModel):
@@ -426,8 +440,8 @@ def save_version(
     document_id: uuid.UUID,
     payload: VersionSave,
     response: Response,
+    user: User = Depends(_editor_user),
     project: Project = Depends(project_access(WRITE_ROLES)),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     document = project_document_or_404(db, project, document_id)
@@ -470,8 +484,8 @@ def restore_version(
     document_id: uuid.UUID,
     number: int,
     payload: RestoreIn,
+    user: User = Depends(_editor_user),
     project: Project = Depends(project_access(WRITE_ROLES)),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """Copy an older version into a new latest version. Nothing is deleted; the copy's spans are `restored`."""

@@ -11,6 +11,7 @@ import { clearDraft, loadDraft, saveDraft } from "../editor/draft.js";
 import { planConflictResolution, textOf } from "../editor/conflictLogic.js";
 import { flagsFor, institutionalCheck, summaryLine } from "../similarityLogic.js";
 import { sourceFlagsPlugin, unlinkedRanges } from "../editor/sourceFlags.js";
+import { RECOVERY_DECIDED, recoveryKey, recoveryLock } from "../editor/recoveryLock.js";
 import { citableSources, citedIdsIn, pickerMatches, sourceLabel } from "../sourcePanelLogic.js";
 import { matchingNumbers, numberLabel, runLabel, statAttrs } from "../numberPanelLogic.js";
 import { renderReport } from "../provenanceReport.js";
@@ -20,8 +21,7 @@ import { originStorage, readOriginColors, writeOriginColors } from "../originCol
 // The writing editor (X.31.4). A section is saved as versions: the editor sends the whole document with the version
 // it was built on (`base_number`), and the server adds the next version or refuses (409 when someone else saved first,
 // 422 when a rule fails). The editor mirrors the server's provenance rules (editor/provenance.js) so typical saves pass.
-// Autosave: 2 s after the last change, at least every 20 s while typing, and when the tab is hidden. Before each
-// network save the text is kept in this browser (editor/draft.js). Nothing here is shared between people.
+// Network saves run after 2 s idle, every 20 s while typing, or on exit. Local checkpoints run independently.
 const IDLE_MS = 2000;
 const MAX_UNSAVED_MS = 20000;
 const TICK_MS = 1000;
@@ -46,18 +46,34 @@ const SIMILARITY_POLL_TIMES = 20;
 const SIMILARITY_POLL_MS = 1000;
 
 let active = null;
+let activeRoot = null;
+let generation = 0;
 
-export async function render(root, ctx, selectId = null) {
+function leave() {
+  generation += 1;
   active?.stop();
   active = null;
+  activeRoot?.replaceChildren();
+  activeRoot = null;
+}
+
+export async function render(root, ctx, selectId = null) {
+  leave();
+  const token = generation;
+  const isCurrent = () => token === generation;
   const api = (suffix = "") => projectApi(ctx.project.id, suffix);
   let sections;
   try {
     sections = await request(api("/documents"));
   } catch (error) {
-    root.replaceChildren(errorCard(error.message, () => render(root, ctx, selectId)));
+    if (isCurrent()) {
+      activeRoot = root;
+      root.replaceChildren(errorCard(error.message, () => render(root, ctx, selectId)));
+    }
     return;
   }
+  if (!isCurrent()) return;
+  activeRoot = root;
   root.replaceChildren(el("p", { className: "muted small write-head", text: "Each save adds a version. Nothing is deleted, and any earlier version can be restored." }));
 
   const sectionsBar = el("div", { className: "write-sections" });
@@ -67,7 +83,7 @@ export async function render(root, ctx, selectId = null) {
       ? "Add a section to start writing."
       : "The owner or a co-author adds sections. You can read them here once they exist."));
   }
-  if (ctx.canWrite) sectionsBar.append(addSectionForm(api, ctx, root, sections));
+  if (ctx.canWrite) sectionsBar.append(addSectionForm(api, ctx, root, sections, isCurrent));
   if (sections.length === 0) return;
 
   const chosen = sections.find((section) => section.id === selectId) || sections[0];
@@ -77,10 +93,11 @@ export async function render(root, ctx, selectId = null) {
   picker.addEventListener("change", () => render(root, ctx, picker.value));
   sectionsBar.prepend(el("label", { className: "write-picker", children: [el("span", { text: "Section" }), picker] }));
 
-  active = await openSection(root, ctx, chosen);
+  const session = await openSection(root, ctx, chosen, isCurrent);
+  if (isCurrent()) active = session;
 }
 
-function addSectionForm(api, ctx, root, sections) {
+function addSectionForm(api, ctx, root, sections, isCurrent) {
   const title = el("input", { attrs: { "aria-label": "New section title", maxlength: "300", placeholder: "New section title" } });
   const button = el("button", { type: "button", className: "quiet-button", text: "Add section" });
   const nextPosition = sections.reduce((highest, section) => Math.max(highest, section.position), 0) + 1;
@@ -92,6 +109,7 @@ function addSectionForm(api, ctx, root, sections) {
     }
     try {
       const created = await request(api("/documents"), { method: "POST", body: JSON.stringify({ title: name, position: nextPosition }) });
+      if (!isCurrent()) return;
       toast(`Section "${created.title}" added.`);
       await render(root, ctx, created.id);
     } catch (error) {
@@ -102,27 +120,34 @@ function addSectionForm(api, ctx, root, sections) {
 }
 
 // Opens one section in the editor and wires autosave. Returns the session so the next render can stop it.
-async function openSection(root, ctx, section) {
+async function openSection(root, ctx, section, isCurrent) {
   const api = (suffix = "") => projectApi(ctx.project.id, suffix);
   const me = String(ctx.user?.id || "");
+  // Another tab can sign in as someone else while this editor is open; the server refuses changes sent for `me` then.
+  const editorHeaders = { "Content-Type": "application/json", "X-Capture-Owner": me };
+  const otherAccount = (error) => error.detail?.code === "capture_account_mismatch";
   const documentPath = api(`/documents/${section.id}`);
 
   let latest = null;
   try {
     latest = await request(documentPath);
   } catch (error) {
+    if (!isCurrent()) return;
     if (error.status !== 404) {
       root.append(errorCard(error.message, () => render(root, ctx, section.id)));
-      return { stop() {} };
+      return;
     }
   }
+  if (!isCurrent()) return;
+  const draft = ctx.canWrite ? await loadDraft(me, section.id) : null;
+  if (!isCurrent()) return;
   const base = latest ? latest.number : 0;
   let doc;
   try {
     doc = PM.model.Node.fromJSON(schema, latest ? latest.content_json : EMPTY_SECTION);
   } catch (error) {
     root.append(errorCard(`This section can't be opened: ${error.message}`, () => render(root, ctx, section.id)));
-    return { stop() {} };
+    return;
   }
 
   const status = el("p", { className: "write-status", attrs: { role: "status", "aria-live": "polite" } });
@@ -161,7 +186,7 @@ async function openSection(root, ctx, section) {
 
   const s = {
     base, dirty: false, firstDirtyAt: 0, lastChangeAt: 0, inFlight: false, paused: false,
-    refusedSnapshot: null, retryAfter: 0, tab: "record", historyFor: null, sessionId: newSid(), view: null, stop: null,
+    checkpoint: null, refusedId: null, retryAfter: 0, tab: "record", historyFor: null, sessionId: newSid(), view: null, stop: null,
     resultsEl: null, pollTimer: null, similarityTimer: null,
     // The last saved version's id and plain text: a similarity flag's offsets point into this text (X.31.14).
     latestId: latest?.id ?? null, latestText: latest?.content_text ?? "",
@@ -177,65 +202,83 @@ async function openSection(root, ctx, section) {
   const markDirty = () => {
     const now = Date.now();
     s.dirty = true;
+    s.checkpoint = null;
     s.lastChangeAt = now;
     if (!s.firstDirtyAt) s.firstDirtyAt = now;
     if (!s.paused) setStatus("Unsaved changes");
   };
 
+  const keepDraft = () => {
+    if (!s.dirty || !s.view) return null;
+    if (!s.checkpoint) {
+      const local = {
+        owner_id: me, document_id: section.id, base_number: s.base, client_save_id: newSid(),
+        content_json: s.view.state.doc.toJSON(), saved_at: new Date().toISOString(),
+      };
+      s.checkpoint = { local, kept: saveDraft(local) };
+    }
+    return s.checkpoint;
+  };
+
   const save = async ({ keepalive = false } = {}) => {
     if (!s.dirty || s.inFlight || s.paused || !s.view) return;
-    const content = s.view.state.doc.toJSON();
-    const snapshot = JSON.stringify(content);
-    if (snapshot === s.refusedSnapshot) return;
-    const clientSaveId = newSid();
+    const submitted = keepDraft();
+    const { client_save_id, saved_at, content_json } = submitted.local;
+    if (client_save_id === s.refusedId) return;
+    const requestBase = s.base;
     s.inFlight = true;
     setStatus("Saving…");
-    const kept = await saveDraft({
-      document_id: section.id, base_number: s.base, client_save_id: clientSaveId, content_json: content,
-      saved_at: new Date().toISOString(),
-    });
-    if (!kept) toast("This browser could not keep a local copy of your text. The server save still goes ahead.");
+    const kept = await submitted.kept;
+    if (!kept && s.view) toast("This browser could not keep a local copy of your text. The server save still goes ahead.");
     try {
       const result = await request(`${documentPath}/versions`, {
         method: "POST",
+        headers: editorHeaders,
         keepalive,
         body: JSON.stringify({
-          base_number: s.base, client_save_id: clientSaveId, client_session_id: s.sessionId,
-          client_saved_at: new Date().toISOString(), content_json: content,
+          base_number: requestBase, client_save_id, client_session_id: s.sessionId,
+          client_saved_at: saved_at, content_json,
         }),
       });
       s.base = result.version.number;
       s.latestId = result.version.id;
       s.latestText = result.version.content_text;
       s.retryAfter = 0;
-      if (!s.view) return; // the person left the step while this save was in flight
-      if (JSON.stringify(s.view.state.doc.toJSON()) === snapshot) {
+      if (s.checkpoint === submitted) {
         s.dirty = false;
         s.firstDirtyAt = 0;
-        await clearDraft(section.id);
-      } else {
-        s.firstDirtyAt = Date.now();
       }
+      // Protect a newer edit even if it has not reached the local checkpoint timer yet.
+      keepDraft();
+      await clearDraft(me, section.id, client_save_id);
+      if (!s.view) return;
       setStatus(s.dirty ? "Unsaved changes" : `Saved · version ${s.base}`);
       if (result.detected?.length) {
         toast(`${result.detected.length} pasted passage(s) match this project's sources. Check them in Record.`);
       }
       renderPanel();
     } catch (error) {
-      if (error.status === 409) {
+      if (!s.view) return;
+      const current = keepDraft();
+      if (error.status === 409 && !otherAccount(error)) {
         s.paused = true;
         const theirsVersion = error.detail?.current;
         if (theirsVersion) {
-          showConflict(content, theirsVersion);
+          showConflict(current.local.content_json, theirsVersion);
         } else {
           setStatus("Saved elsewhere: this section has a newer version. Reload the section to continue; your text stays in this browser.", true);
         }
       } else if (error.status === 422) {
-        s.refusedSnapshot = snapshot;
-        setStatus(`Not saved: ${error.message}. Fix it and keep writing, or see Record.`, true);
+        s.refusedId = client_save_id;
+        if (current === submitted) setStatus(`Not saved: ${error.message}. Fix it and keep writing, or see Record.`, true);
       } else {
         s.retryAfter = Date.now() + RETRY_MS;
-        setStatus("Not saved: no connection. Your text is kept here and it will be sent again.", true);
+        const onDevice = await current.kept;
+        if (s.view) setStatus(!onDevice
+          ? "Not saved: neither the server nor this browser kept your text. Keep this section open."
+          : otherAccount(error)
+            ? "Not saved: this browser is now signed in to a different account. Your text is kept on this device for the account that wrote it, and will be sent when that account signs in again."
+            : "Not saved: the server is unavailable. Your text is kept on this device and will be sent again.", true);
       }
     } finally {
       s.inFlight = false;
@@ -267,17 +310,19 @@ async function openSection(root, ctx, section) {
     );
     conflictBanner.hidden = false;
     setStatus("Saved elsewhere: this section has a newer version. Compare below and choose what to keep; your text stays in this browser until you decide.", true);
-    keepMine.addEventListener("click", () => resolveVersionConflict(mineJson, theirsVersion, "mine"));
-    keepTheirs.addEventListener("click", () => resolveVersionConflict(mineJson, theirsVersion, "theirs"));
-    keepBoth.addEventListener("click", () => resolveVersionConflict(mineJson, theirsVersion, "both"));
+    keepMine.addEventListener("click", () => resolveVersionConflict(theirsVersion, "mine"));
+    keepTheirs.addEventListener("click", () => resolveVersionConflict(theirsVersion, "theirs"));
+    keepBoth.addEventListener("click", () => resolveVersionConflict(theirsVersion, "both"));
   };
 
   // Applies the researcher's keep-mine/keep-theirs/keep-both choice (`editor/conflictLogic.js`, reusing
   // `offlineOutbox.js`'s generic `resolveConflict` from X.31.5 — the first real caller it gets). "theirs" shows the
   // server's text and stops; "mine"/"both" put the resulting text in the editor and immediately retry the save
   // against the server's new base_number.
-  const resolveVersionConflict = async (mineJson, theirsVersion, choice) => {
-    const plan = planConflictResolution(mineJson, theirsVersion.content_json, choice);
+  const resolveVersionConflict = async (theirsVersion, choice) => {
+    const mine = keepDraft();
+    if (!mine) return;
+    const plan = planConflictResolution(mine.local.content_json, theirsVersion.content_json, choice);
     s.base = theirsVersion.number;
     conflictBanner.hidden = true;
     conflictBanner.replaceChildren();
@@ -289,7 +334,7 @@ async function openSection(root, ctx, section) {
       s.paused = false;
       s.dirty = false;
       s.firstDirtyAt = 0;
-      await clearDraft(section.id);
+      await clearDraft(me, section.id, mine.local.client_save_id);
       setStatus(`Kept the saved version · version ${s.base}`);
       renderPanel();
       return;
@@ -306,13 +351,17 @@ async function openSection(root, ctx, section) {
 
   const tick = () => {
     if (!editorEl.isConnected) return s.stop();
-    if (!s.dirty || s.inFlight || s.paused) return;
+    if (!s.dirty) return;
+    keepDraft();
+    if (s.inFlight || s.paused) return;
     const now = Date.now();
     if (now < s.retryAfter) return;
     if (now - s.lastChangeAt >= IDLE_MS || now - s.firstDirtyAt >= MAX_UNSAVED_MS) save();
   };
-  const onHidden = () => {
-    if (document.visibilityState === "hidden") save({ keepalive: true });
+  const onHidden = (event) => {
+    if (event.type !== "pagehide" && document.visibilityState !== "hidden") return;
+    keepDraft();
+    save({ keepalive: true });
   };
   const timer = window.setInterval(tick, TICK_MS);
   document.addEventListener("visibilitychange", onHidden);
@@ -321,11 +370,23 @@ async function openSection(root, ctx, section) {
   s.stop = () => {
     window.clearInterval(timer);
     window.clearInterval(s.pollTimer);
+    window.clearTimeout(s.similarityTimer);
     document.removeEventListener("visibilitychange", onHidden);
     window.removeEventListener("pagehide", onHidden);
-    if (s.dirty && !s.paused) save({ keepalive: true });
+    keepDraft();
+    save({ keepalive: true });
     s.view?.destroy();
     s.view = null;
+  };
+
+  // A local copy that differs from the saved version is offered back. Until the person decides, the document is
+  // locked: any change would be checkpointed over the only stored copy of that text.
+  const draftDoc = draft ? safeDoc(draft.content_json) : null;
+  const draftSaved = draft && (latest?.client_save_id === draft.client_save_id || draftDoc?.eq(doc));
+  const awaitingRecovery = () => {
+    if (!recoveryKey.getState(s.view.state)) return false;
+    toast("Choose what to do with your unsaved text first.");
+    return true;
   };
 
   const keys = {
@@ -344,6 +405,7 @@ async function openSection(root, ctx, section) {
       PM.keymap.keymap(PM.commands.baseKeymap),
       provenancePlugin({ actor: me }),
       sourceFlagsPlugin({ onAt: openSourcesForAt }),
+      recoveryLock(Boolean(draftDoc) && !draftSaved),
       PM.dropcursor.dropCursor(),
       PM.gapcursor.gapCursor(),
     ],
@@ -353,10 +415,12 @@ async function openSection(root, ctx, section) {
     editable: () => ctx.canWrite,
     attributes: { role: "textbox", "aria-multiline": "true", "aria-label": `Text of ${section.title}`, class: "write-prose" },
     dispatchTransaction(tr) {
-      const next = s.view.state.apply(tr);
+      const previous = s.view.state;
+      const next = previous.apply(tr);
       s.view.updateState(next);
       const meta = tr.getMeta(PROVENANCE_META);
-      if (tr.docChanged && meta !== "load") markDirty();
+      // `next` is `previous` when the recovery lock refused the transaction.
+      if (next !== previous && tr.docChanged && meta !== "load") markDirty();
       if (meta === "resolve") {
         renderPanel();
         save();
@@ -366,13 +430,10 @@ async function openSection(root, ctx, section) {
   });
 
   // Drafts: a local copy is offered back, never loaded without the person asking.
-  const draft = await loadDraft(section.id);
   if (draft) {
-    const draftDoc = safeDoc(draft.content_json);
-    const same = draftDoc && JSON.stringify(draftDoc.toJSON()) === JSON.stringify(doc.toJSON());
-    if (!draftDoc || same) {
-      await clearDraft(section.id);
-    } else {
+    if (draftSaved) {
+      void clearDraft(me, section.id, draft.client_save_id);
+    } else if (draftDoc) {
       const older = draft.base_number !== base;
       const useIt = el("button", { type: "button", text: older ? "Use my unsaved text anyway" : "Use my unsaved text" });
       const discard = el("button", { type: "button", className: "quiet-button", text: "Discard it" });
@@ -381,19 +442,24 @@ async function openSection(root, ctx, section) {
       const warning = older
         ? " It is from before the latest saved version. Using it replaces the current text here, but the current version stays in Versions."
         : "";
+      const locked = ctx.canWrite ? " The section is read only until you choose." : "";
       banner.replaceChildren(
-        el("span", { text: kept + warning }),
+        el("span", { text: kept + warning + locked }),
         useIt,
         discard,
       );
       banner.hidden = false;
-      useIt.addEventListener("click", () => {
-        replaceText(draftDoc, { dirty: true });
+      const decided = () => {
+        s.view?.dispatch(s.view.state.tr.setMeta(RECOVERY_DECIDED, true));
         banner.hidden = true;
+      };
+      useIt.addEventListener("click", () => {
+        decided();
+        replaceText(draftDoc, { dirty: true });
       });
       discard.addEventListener("click", async () => {
-        await clearDraft(section.id);
-        banner.hidden = true;
+        await clearDraft(me, section.id, draft.client_save_id);
+        decided();
       });
     }
   }
@@ -527,7 +593,7 @@ async function openSection(root, ctx, section) {
   }
 
   function insertCite(source) {
-    if (!ctx.canWrite || !s.view) return;
+    if (!ctx.canWrite || !s.view || awaitingRecovery()) return;
     const { state } = s.view;
     const { empty, from } = state.selection;
     let tr = state.tr;
@@ -587,7 +653,7 @@ async function openSection(root, ctx, section) {
   }
 
   function insertStat(option) {
-    if (!ctx.canWrite || !s.view) return;
+    if (!ctx.canWrite || !s.view || awaitingRecovery()) return;
     const tr = s.view.state.tr.replaceSelectionWith(schema.nodes.stat.create(statAttrs(option)), false).scrollIntoView();
     s.view.dispatch(tr);
     s.view.focus();
@@ -978,6 +1044,7 @@ async function openSection(root, ctx, section) {
   // Replaces the selected text with the accepted wording. The text is labelled ai_edited (editor/provenance.js) and
   // the old wording stays in the previous version, so the record shows what changed and who chose it.
   function insertAccepted(suggestion) {
+    if (awaitingRecovery()) return;
     const { from, to } = s.view.state.selection;
     if (from === to) return toast("Select the sentence you want to replace first.");
     if (!s.view.state.doc.resolve(from).sameParent(s.view.state.doc.resolve(to))) return toast("Select text within one paragraph.");
@@ -993,6 +1060,7 @@ async function openSection(root, ctx, section) {
   // is labelled ai_suggested (editor/provenance.js), not ai_edited, because it is AI wording inserted whole, not an
   // edit of the researcher's own words (Q27: the researcher must still choose to keep it, same as any suggestion).
   function insertDraftAccepted(suggestion) {
+    if (awaitingRecovery()) return;
     const pos = s.view.state.selection.to;
     const paragraph = schema.nodes.paragraph.create(null, schema.text(suggestion.accepted_text));
     const tr = s.view.state.tr
@@ -1029,6 +1097,7 @@ async function openSection(root, ctx, section) {
   }
 
   function resolve(sid, paste) {
+    if (awaitingRecovery()) return;
     s.view.dispatch(resolvePaste(s.view.state, sid, paste));
   }
 
@@ -1062,23 +1131,26 @@ async function openSection(root, ctx, section) {
 
   async function restoreVersion(number) {
     if (s.dirty) await save();
-    if (s.dirty) {
+    if (s.dirty || s.inFlight || !s.view) {
       toast("Save your changes before restoring, then try again.");
       return;
     }
+    s.inFlight = true;
     try {
       const result = await request(`${documentPath}/versions/${number}/restore`, {
-        method: "POST", body: JSON.stringify({ base_number: s.base }),
+        method: "POST", headers: editorHeaders, body: JSON.stringify({ base_number: s.base }),
       });
-      replaceText(PM.model.Node.fromJSON(schema, result.version.content_json), { dirty: false });
       s.base = result.version.number;
       s.latestId = result.version.id;
       s.latestText = result.version.content_text;
-      await clearDraft(section.id);
-      setStatus(`Restored version ${number} as version ${s.base}.`);
+      if (!s.view) return;
+      if (!s.dirty) replaceText(PM.model.Node.fromJSON(schema, result.version.content_json), { dirty: false });
+      setStatus(s.dirty ? "Unsaved changes" : `Restored version ${number} as version ${s.base}.`);
       renderPanel();
     } catch (error) {
-      toast(error.status === 409 ? "This section changed while you were restoring. Reload it and try again." : error.message);
+      if (s.view) toast(error.status === 409 && !otherAccount(error) ? "This section changed while you were restoring. Reload it and try again." : error.message);
+    } finally {
+      s.inFlight = false;
     }
   }
 
@@ -1100,4 +1172,4 @@ function excerpt(text, length = 80) {
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
 
-export default { render };
+export default { render, leave };

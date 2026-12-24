@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from arc_retrieval.middleware.auth import TokenAuthMiddleware
-from arc_retrieval.web.agent import WebSearchAgent
+from arc_retrieval.web.agent import WebSearchAgent, WebSearchAgentResult
 
 logger = logging.getLogger(__name__)
 
@@ -103,13 +103,22 @@ def _doi_from_pdf_metadata(metadata: dict | None) -> str | None:
     return None
 
 
-def _serialize(result) -> dict:
-    return {
+def _has_text(value: str | None) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_http_url(value: str | None) -> bool:
+    return isinstance(value, str) and value.strip().lower().startswith(("http://", "https://"))
+
+
+def _serialize(result: WebSearchAgentResult) -> dict:
+    data: dict = {
         "topic": result.topic,
         "elapsed_seconds": result.elapsed_seconds,
         "web_results": [
             {"title": r.title, "url": r.url, "snippet": r.snippet, "content": _truncate(r.content)}
             for r in result.web_results[:MAX_ITEMS_PER_KIND]
+            if _has_text(r.title) and _has_http_url(r.url)
         ],
         "google_scholar_status": result.google_scholar_status,
         "scholar_papers": [
@@ -122,11 +131,12 @@ def _serialize(result) -> dict:
                 "doi": _doi_from_url(p.url),
             }
             for p in result.scholar_papers[:MAX_ITEMS_PER_KIND]
+            if _has_text(p.title)
         ],
         "crawled_pages": [
             {"url": c.url, "title": c.title or None, "markdown": _truncate(c.markdown)}
             for c in result.crawled_pages[:MAX_ITEMS_PER_KIND]
-            if c.has_content
+            if c.success and c.has_content and _has_http_url(c.url)
         ],
         # PDFContent stores the source URL in ``path`` (see PDFExtractor.extract_from_url).
         "pdf_extractions": [
@@ -139,9 +149,16 @@ def _serialize(result) -> dict:
                 "doi": _doi_from_pdf_metadata(getattr(d, "metadata", None)) or _doi_from_url(d.path),
             }
             for d in result.pdf_extractions[:MAX_ITEMS_PER_KIND]
-            if d.success
+            if d.success and _has_http_url(d.path)
         ],
     }
+    has_results = any(data[key] for key in ("web_results", "scholar_papers", "crawled_pages", "pdf_extractions"))
+    if result.failed_stages:
+        data["status"] = "partial" if has_results else "failed"
+    else:
+        data["status"] = "completed" if has_results else "no_hits"
+    data["failed_stages"] = sorted(result.failed_stages)
+    return data
 
 
 def create_retrieval_app(token: str | None = None) -> FastAPI:
@@ -160,19 +177,19 @@ def create_retrieval_app(token: str | None = None) -> FastAPI:
 
     @app.post("/v1/retrieve")
     async def retrieve(payload: RetrieveRequest) -> dict:
-        agent = WebSearchAgent(
-            tavily_api_key=os.environ.get("TAVILY_API_KEY", ""),
-            max_web_results=min(payload.max_web_results, MAX_WEB_RESULTS),
-            max_scholar_results=min(payload.max_scholar_results, MAX_SCHOLAR_RESULTS),
-            max_crawl_urls=min(payload.max_crawl_urls, MAX_CRAWL_URLS),
-        )
         try:
+            agent = WebSearchAgent(
+                tavily_api_key=os.environ.get("TAVILY_API_KEY", ""),
+                max_web_results=min(payload.max_web_results, MAX_WEB_RESULTS),
+                max_scholar_results=min(payload.max_scholar_results, MAX_SCHOLAR_RESULTS),
+                max_crawl_urls=min(payload.max_crawl_urls, MAX_CRAWL_URLS),
+            )
             # search_and_extract is synchronous and can block for tens of seconds.
             result = await run_in_threadpool(agent.search_and_extract, payload.topic)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Retrieval failed for a topic of %d characters", len(payload.topic))
-            raise HTTPException(status_code=502, detail="Retrieval failed") from exc
-        return _serialize(result)
+            return _serialize(result)
+        except Exception:  # noqa: BLE001
+            logger.error("Retrieval failed for a topic of %d characters", len(payload.topic))
+            raise HTTPException(status_code=502, detail="Retrieval failed") from None
 
     return app
 

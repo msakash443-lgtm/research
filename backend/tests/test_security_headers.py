@@ -22,6 +22,11 @@ def test_hsts_is_not_sent_in_development(monkeypatch):
     assert response.headers["X-Frame-Options"] == "DENY"
 
 
+def test_docker_desktop_host_is_trusted_by_default():
+    response = TestClient(main.app, base_url="http://host.docker.internal").get("/health")
+    assert response.status_code == 200
+
+
 def test_microphone_policy_allows_same_origin_capture_only():
     response = TestClient(main.app).get("/health")
     assert response.headers["Permissions-Policy"] == "camera=(), microphone=(self), geolocation=()"

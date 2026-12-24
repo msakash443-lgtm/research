@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit
@@ -41,6 +42,22 @@ def google_client() -> Any:
     return oauth.google
 
 
+def _google_user(db: Session, subject: str) -> User | None:
+    return db.scalar(
+        select(User)
+        .join(ExternalIdentity)
+        .where(ExternalIdentity.provider == "google", ExternalIdentity.subject == subject)
+    )
+
+
+def _refuse_email_collision() -> None:
+    security_logger.warning("security_event=auth_failure reason=identity_link_required provider=google")
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This Google account is not linked. Sign in with your original Google account or contact support.",
+    )
+
+
 def user_from_google_claims(claims: dict[str, Any], db: Session) -> User:
     subject = claims.get("sub")
     email = claims.get("email")
@@ -52,21 +69,27 @@ def user_from_google_claims(claims: dict[str, Any], db: Session) -> User:
         security_logger.warning("security_event=auth_failure reason=domain_not_allowed provider=google")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This Google account is not allowed to sign in here.")
 
-    identity = db.scalar(
-        select(ExternalIdentity).where(ExternalIdentity.provider == "google", ExternalIdentity.subject == subject)
-    )
-    if identity:
-        return identity.user
+    user = _google_user(db, subject)
+    if user is not None:
+        return user
 
-    user = db.scalar(select(User).where(User.email == email.lower()))
-    if user is None:
-        user = User(email=email.lower(), display_name=claims.get("name"))
-        db.add(user)
-        db.flush()
+    email = email.lower()
+    if db.scalar(select(User.id).where(User.email == email)) is not None:
+        _refuse_email_collision()
 
-    db.add(ExternalIdentity(user_id=user.id, provider="google", subject=subject))
-    db.commit()
-    db.refresh(user)
+    # The unique constraints decide concurrent signups; roll back both inserts if either loses.
+    try:
+        with db.begin_nested():
+            user = User(email=email, display_name=claims.get("name"))
+            user.external_identities.append(ExternalIdentity(provider="google", subject=subject))
+            db.add(user)
+    except IntegrityError:
+        user = _google_user(db, subject)
+        if user is not None:
+            return user
+        if db.scalar(select(User.id).where(User.email == email)) is not None:
+            _refuse_email_collision()
+        raise
     return user
 
 
@@ -106,11 +129,12 @@ async def callback(request: Request, db: Session = Depends(get_db)):
         security_logger.warning("security_event=auth_failure reason=missing_userinfo provider=google")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google did not provide a verified identity")
     user = user_from_google_claims(claims, db)
-    request.session["user_id"] = str(user.id)
-    request.session["session_epoch"] = user.session_epoch
-    request.session["issued_at"] = int(time.time())
-    audit.record(db, actor=audit.user_actor(user), action="user.signed_in", payload={"provider": "google"})
+    user_id, session_epoch = str(user.id), user.session_epoch
+    audit.record(db, actor=user_id, action="user.signed_in", payload={"provider": "google"})
     db.commit()
+    request.session["user_id"] = user_id
+    request.session["session_epoch"] = session_epoch
+    request.session["issued_at"] = int(time.time())
     return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
 
 

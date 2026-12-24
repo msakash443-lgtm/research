@@ -14,9 +14,12 @@ import signal
 import threading
 from typing import Callable
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.config import get_settings
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.gates import release_tasks_for_approved_gates
+from app.migration_status import database_migration_status
 from app.models import utcnow
 from app.query_alerts import sweep_due_alerts
 from app.privacy_profile import effective_privacy
@@ -123,8 +126,21 @@ def run_forever(stop: threading.Event | None = None) -> None:
     logger.info("Worker stopped")
 
 
-if __name__ == "__main__":
+def main() -> int:
     configure_logging()
+    try:
+        migration = database_migration_status(engine, allow_unversioned=get_settings().auto_create_schema)
+    except SQLAlchemyError:
+        logger.exception("Worker startup refused: could not inspect the database")
+        return 1
+    if migration is not None:
+        logger.error("Worker startup refused: %s", migration["message"])
+        return 1
     stop_event = threading.Event()
     _install_shutdown_handlers(stop_event)
     run_forever(stop_event)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

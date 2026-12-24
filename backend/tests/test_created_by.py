@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import select
 
 from app.agent import executor
-from app.agent.arc_client import ArcRetrievedSource
+from app.agent.arc_client import ArcRetrievalResult, ArcRetrievedSource
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
@@ -44,7 +44,7 @@ def test_arc_sources_are_attributed_to_the_agent_not_a_person(monkeypatch, fake_
     monkeypatch.setattr(settings, "arc_retrieval_enabled", True)
     monkeypatch.setattr(settings, "arc_retrieval_base_url", "http://arc.test")
     item = ArcRetrievedSource("Found", "https://x.example/1", None, 2020, "scholar", "abstract", "loc")
-    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: [item])
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", [item]))
     client, user_id = sign_in_user("by-arc@example.com")
     project_id = client.post("/api/projects", json={"title": "Arc"}).json()["id"]
 

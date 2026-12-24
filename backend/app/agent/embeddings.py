@@ -6,6 +6,7 @@ the step (plan rule 22); there is no zero vector or other stand-in for a missing
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from typing import Any
@@ -19,21 +20,28 @@ from app.config import Settings
 class OpenAICompatibleEmbeddings:
     def __init__(self, settings: Settings, *, meter: Any = None):
         self.model = settings.embedding_model
-        self._base_url = settings.embedding_api_base_url or settings.llm_api_base_url
-        self._api_key = settings.llm_api_key
+        base_url = (settings.embedding_api_base_url or settings.llm_api_base_url or "").rstrip("/")
+        self._url = base_url if not base_url or base_url.endswith("/embeddings") else f"{base_url}/embeddings"
+        revision = (settings.embedding_model_revision or "").strip()
+        self.embedding_space_id = (
+            hashlib.sha256(json.dumps([self._url, self.model, revision]).encode()).hexdigest()
+            if self._url and self.model and revision else None
+        )
+        self._api_key = settings.embedding_api_key
+        if not self._api_key and settings.embedding_share_llm_api_key and not settings.embedding_api_base_url:
+            self._api_key = settings.llm_api_key
         self._timeout_seconds = settings.llm_timeout_seconds
         self._meter = meter  # same interface as the chat adapter's: before_call() / after_call(model, response)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        if not self.model or not self._base_url:
+        if not self.model or not self._url:
             raise LLMConfigurationError(
                 "Thematic clustering needs an embedding model. Set EMBEDDING_MODEL (and EMBEDDING_API_BASE_URL "
                 "if it isn't served from LLM_API_BASE_URL)."
             )
         if not texts:
             return []
-        base_url = self._base_url.rstrip("/")
-        url = base_url if base_url.endswith("/embeddings") else f"{base_url}/embeddings"
+        url = self._url
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key.get_secret_value()}"

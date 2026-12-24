@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.ai_controls import require_ai_on
+from app.ai_controls import require_ai_on, web_retrieval_block_reason
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
@@ -40,6 +40,8 @@ def create_research_run(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Web retrieval is not enabled on this deployment.",
         )
+    if payload.use_web_retrieval and (reason := web_retrieval_block_reason(project)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
     since = utcnow() - timedelta(days=1)
     recent_count = db.scalar(
         select(func.count(ResearchRun.id)).where(ResearchRun.project_id == project.id, ResearchRun.created_at >= since)

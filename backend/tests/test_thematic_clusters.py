@@ -1,3 +1,5 @@
+import hashlib
+import json
 import math
 import types
 import uuid
@@ -14,10 +16,11 @@ from app.agent.embeddings import OpenAICompatibleEmbeddings, parse_embeddings
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.config import get_settings
 from app.database import SessionLocal
+from app.llm_usage import ProjectMeter
 from app.main import app
 from app.models import Artifact, AuditEvent, ClusterRun, Project, ProjectStage, ScreeningDecision, Source, SourceEmbedding
-from app.task_registry import ClaimedTask, PermanentTaskError
-from app.thematic_clusters import ClusteringError, _fill_empty, clusterable_sources, kmeans, run_clustering
+from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost
+from app.thematic_clusters import ClusteringError, _fill_empty, clusterable_sources, kmeans, run_clustering, source_text
 
 # Two clear themes: titles mentioning "sleep" point one way, "remote work" the other.
 TOPICS = {"sleep": [1.0, 0.1, 0.0], "remote": [0.0, 0.2, 1.0]}
@@ -25,6 +28,7 @@ TOPICS = {"sleep": [1.0, 0.1, 0.0], "remote": [0.0, 0.2, 1.0]}
 
 class FakeEmbedder:
     model = "test-embedding"
+    embedding_space_id = "test-embedding-space"
 
     def __init__(self, fail_with=None):
         self.calls = []
@@ -141,7 +145,37 @@ def test_the_client_posts_to_embeddings_and_needs_a_model(monkeypatch):
     monkeypatch.setattr(settings, "embedding_model", "emb-1")
     assert OpenAICompatibleEmbeddings(settings).embed(["x"]) == [[0.5, 0.5]]
     assert str(seen[0].url) == "http://llm.test/v1/embeddings"
-    assert seen[0].headers["Authorization"] == "Bearer k"
+    assert "Authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize("override, embedding_key, share, expected_key", [
+    ("https://embeddings.test/v1", "embedding-only", False, "embedding-only"),
+    ("https://embeddings.test/v1", None, True, None),
+    ("https://llm.test/other/v1", None, True, None),
+    ("https://llm.test/v1", None, True, None),
+    (None, None, True, "chat-only"),
+    (None, "embedding-only", True, "embedding-only"),
+], ids=["dedicated", "separate-no-chat-key", "same-host-other-path", "explicit-override", "shared-opt-in", "dedicated-preferred"])
+def test_embedding_bearer_credentials_follow_the_selected_route(monkeypatch, override, embedding_key, share, expected_key):
+    chat_base = "https://llm.test/v1"
+
+    def respond(request):
+        assert str(request.url) == f"{override or chat_base}/embeddings"
+        assert request.headers.get("Authorization") == (f"Bearer {expected_key}" if expected_key else None)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0]}]})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(embeddings_module, "httpx", types.SimpleNamespace(
+        Client=lambda **kw: httpx.Client(transport=transport, **kw), HTTPError=httpx.HTTPError))
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_api_base_url", chat_base)
+    monkeypatch.setattr(settings, "llm_api_key", SecretStr("chat-only"))
+    monkeypatch.setattr(settings, "embedding_model", "emb-1")
+    monkeypatch.setattr(settings, "embedding_api_base_url", override)
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr(embedding_key) if embedding_key else None)
+    monkeypatch.setattr(settings, "embedding_share_llm_api_key", share)
+
+    assert OpenAICompatibleEmbeddings(settings).embed(["x"]) == [[1.0, 0.0]]
 
 
 # ---- running a clustering -----------------------------------------------------------------------
@@ -177,6 +211,79 @@ def test_embeddings_are_reused_and_only_changed_text_is_embedded_again(world):
     assert len(after_edit.calls) == 1 and len(after_edit.calls[0]) == 1 and "sleep and recall" in after_edit.calls[0][0]
 
 
+@pytest.mark.parametrize("changed_setting, changed_value", [
+    ("embedding_api_base_url", "https://another-provider.test/v1"),
+    ("embedding_model_revision", "revision-2"),
+], ids=["provider", "revision"])
+def test_clustering_reembeds_after_embedding_space_changes(world, monkeypatch, changed_setting, changed_value):
+    synthetic = FakeEmbedder()
+
+    def respond(request):
+        vectors = synthetic.embed(json.loads(request.content)["input"])
+        return httpx.Response(200, json={"data": [{"index": i, "embedding": vector} for i, vector in enumerate(vectors)]})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(embeddings_module, "httpx", types.SimpleNamespace(
+        Client=lambda **kw: httpx.Client(transport=transport, **kw), HTTPError=httpx.HTTPError))
+    settings = get_settings()
+    monkeypatch.setattr(settings, "embedding_api_base_url", "https://embeddings.test/v1")
+    monkeypatch.setattr(settings, "embedding_model", "test-embedding")
+    monkeypatch.setattr(settings, "embedding_model_revision", "revision-1")
+    with SessionLocal() as db:
+        # The same source, model and text existed before provider/revision provenance was recorded.
+        source = db.get(Source, uuid.UUID(world["ids"][0]))
+        db.add(SourceEmbedding(project_id=source.project_id, source_id=source.id, model="test-embedding",
+                               text_hash=hashlib.sha256(source_text(source).encode()).hexdigest(), dims=3, vector=[0, 0, 1]))
+        db.commit()
+
+    first, _ = cluster(world, embedder=OpenAICompatibleEmbeddings(settings))
+    cluster(world, embedder=OpenAICompatibleEmbeddings(settings))
+    assert [len(batch) for batch in synthetic.calls] == [5]
+
+    monkeypatch.setattr(settings, changed_setting, changed_value)
+    second, _ = cluster(world, embedder=OpenAICompatibleEmbeddings(settings))
+    cluster(world, embedder=OpenAICompatibleEmbeddings(settings))
+    assert [len(batch) for batch in synthetic.calls] == [5, 5]
+
+    with SessionLocal() as db:
+        first_space = db.get(ClusterRun, first).embedding_space_id
+        second_space = db.get(ClusterRun, second).embedding_space_id
+    assert first_space and second_space and first_space != second_space
+
+
+def test_a_later_batch_with_changed_dimensions_does_not_poison_the_cache(world):
+    class ChangesDimensions(FakeEmbedder):
+        def embed(self, texts):
+            vectors = super().embed(texts)
+            return vectors if len(self.calls) == 1 else [vector[:2] for vector in vectors]
+
+    with pytest.raises(ClusteringError, match="dimensions changed"):
+        cluster(world, embedder=ChangesDimensions(), batch_size=2)
+
+    with SessionLocal() as db:
+        assert db.scalars(select(SourceEmbedding.dims)).all() == [3, 3]
+        assert db.scalars(select(ClusterRun)).all() == []
+    _, retry = cluster(world, batch_size=2)
+    assert [len(batch) for batch in retry.calls] == [2, 1]
+
+
+def test_dimensions_stay_fixed_even_when_the_new_text_has_no_cached_vectors(world):
+    cluster(world)
+    with SessionLocal() as db:
+        for source in db.scalars(select(Source).where(Source.project_id == uuid.UUID(world["pid"]))):
+            source.abstract = "A revised abstract."
+        db.commit()
+
+    class ShortVectors(FakeEmbedder):
+        def embed(self, texts):
+            return [vector[:2] for vector in super().embed(texts)]
+
+    with pytest.raises(ClusteringError, match="dimensions changed"):
+        cluster(world, embedder=ShortVectors(), batch_size=2)
+    with SessionLocal() as db:
+        assert db.scalars(select(SourceEmbedding.dims)).all() == [3] * 5
+
+
 def test_embedding_happens_in_batches(world):
     _, embedder = cluster(world, batch_size=2)
     assert [len(c) for c in embedder.calls] == [2, 2, 1]
@@ -206,6 +313,76 @@ def test_an_embedding_failure_stores_nothing(world):
         assert db.scalars(select(ClusterRun)).all() == [] and db.scalars(select(SourceEmbedding)).all() == []
 
 
+class MeteredEmbedder(FakeEmbedder):
+    """Checks the token budget before each call, in the meter's own session, as the real adapter does."""
+
+    def __init__(self, meter):
+        super().__init__()
+        self.meter = meter
+
+    def embed(self, texts):
+        ticket = self.meter.before_call()
+        vectors = super().embed(texts)
+        self.meter.after_call(self.model, {"usage": {"total_tokens": 1}}, ticket)
+        return vectors
+
+
+@pytest.mark.real_db  # the budget check locks the project row from a second connection
+def test_a_budgeted_project_can_be_embedded_in_several_batches(world):
+    meter = ProjectMeter(uuid.UUID(world["pid"]), get_settings(), purpose="clustering", budget_override=100_000)
+    run_id, embedder = cluster(world, embedder=MeteredEmbedder(meter), batch_size=2)
+    assert [len(c) for c in embedder.calls] == [2, 2, 1]
+    assert groups(world, run_id)[1]["n_sources"] == 5
+
+
+def test_a_retry_after_a_late_failure_embeds_only_what_is_missing(world):
+    class FailsOnSecondBatch(FakeEmbedder):
+        def embed(self, texts):
+            if self.calls:
+                raise LLMResponseError("down")
+            return super().embed(texts)
+
+    with pytest.raises(LLMResponseError):
+        cluster(world, embedder=FailsOnSecondBatch(), batch_size=2)
+    with SessionLocal() as db:
+        assert db.scalars(select(ClusterRun)).all() == []  # nothing is clustered from a partial set
+    _, retry = cluster(world, batch_size=2)
+    assert [len(c) for c in retry.calls] == [2, 1]
+
+
+@pytest.mark.real_db  # rollback mode commits a session closed with unflushed rows; a real one discards them
+def test_an_attempt_that_lost_its_lease_stores_no_embeddings(world):
+    def lost(db):
+        raise TaskOwnershipLost("taken over")
+
+    embedder = FakeEmbedder()
+    with pytest.raises(TaskOwnershipLost):
+        cluster(world, embedder=embedder, batch_size=2, ensure_owned=lost)
+    assert len(embedder.calls) == 1  # stopped at the first batch, not after paying for all of them
+    with SessionLocal() as db:
+        assert db.scalars(select(SourceEmbedding)).all() == []
+
+
+@pytest.mark.real_db  # rollback mode commits a session closed with unflushed rows; a real one discards them
+def test_a_lease_lost_on_a_later_batch_keeps_only_the_batches_saved_before_it(world):
+    checks = []
+
+    def lost_on_second_batch(db):
+        checks.append(db)
+        if len(checks) == 2:
+            raise TaskOwnershipLost("taken over")
+
+    embedder = FakeEmbedder()
+    with pytest.raises(TaskOwnershipLost):
+        cluster(world, embedder=embedder, batch_size=2, ensure_owned=lost_on_second_batch)
+    assert [len(c) for c in embedder.calls] == [2, 2]
+    with SessionLocal() as db:
+        assert len(db.scalars(select(SourceEmbedding)).all()) == 2  # the first batch, saved while the lease was held
+        assert db.scalars(select(ClusterRun)).all() == []
+    _, retry = cluster(world, batch_size=2)
+    assert [len(c) for c in retry.calls] == [2, 1]
+
+
 def test_too_few_or_too_many_sources_is_refused(world):
     with pytest.raises(ClusteringError, match="at least 6"):
         cluster(world, k=6)
@@ -222,8 +399,20 @@ def test_asking_while_clustering_is_off_is_refused_and_queues_nothing(world):
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "clusters.requested")) is None
 
 
+def test_clustering_does_not_queue_without_a_pinned_revision(world, monkeypatch):
+    monkeypatch.setattr(get_settings(), "embedding_model", "test-embedding")
+    monkeypatch.setattr(get_settings(), "embedding_model_revision", " ")
+    response = world["owner"].post(f"/api/projects/{world['pid']}/clusters", json={"k": 2})
+    assert response.status_code == 409 and "EMBEDDING_MODEL_REVISION" in response.json()["detail"]
+    with SessionLocal() as db:
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "clusters.requested")) is None
+    with pytest.raises(ClusteringError, match="EMBEDDING_MODEL_REVISION"):
+        cluster(world, embedder=OpenAICompatibleEmbeddings(get_settings()))
+
+
 def test_asking_queues_a_task_with_the_run_id(world, monkeypatch):
     monkeypatch.setattr(get_settings(), "embedding_model", "test-embedding")
+    monkeypatch.setattr(get_settings(), "embedding_model_revision", "revision-1")
     response = world["owner"].post(f"/api/projects/{world['pid']}/clusters", json={"k": 2, "seed": 5})
     assert response.status_code == 202, response.text
     body = response.json()
