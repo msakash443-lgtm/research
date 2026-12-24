@@ -79,24 +79,28 @@ def test_a_lost_work_log_row_is_refused_and_named(commit, capsys, live, archived
     assert "1 Work Log row(s)" in error and lost in error
 
 
+def test_an_archived_row_copied_back_into_the_plan_is_refused(commit, capsys):
+    base = commit([SECOND], [FIRST])
+    commit([FIRST, SECOND], [FIRST])
+
+    assert check_work_log.main([base]) == 1
+    error = capsys.readouterr().err
+    assert "are now in both" in error and FIRST in error and "missing or edited" not in error
+
+
 @pytest.mark.parametrize(
     ("base_rows", "base_archive", "head_rows", "head_archive"),
     [
-        ([FIRST, SECOND], [FIRST], [SECOND], [FIRST]),
-        ([FIRST, FIRST], [], [FIRST], [FIRST]),
+        ([FIRST, FIRST], [], [FIRST], []),
+        ([], [FIRST, FIRST], [], [FIRST]),
+        ([FIRST], [FIRST], [], [FIRST]),
+        ([FIRST], [FIRST], [FIRST], []),
     ],
-    ids=["second-copy-removed", "one-of-two-archived"],
+    ids=["both-live", "both-archived", "live-one-lost", "archived-one-lost"],
 )
-def test_archive_copies_do_not_count_as_lost_rows(commit, base_rows, base_archive, head_rows, head_archive):
+def test_losing_one_of_two_identical_rows_is_refused(commit, capsys, base_rows, base_archive, head_rows, head_archive):
     base = commit(base_rows, base_archive)
     commit(head_rows, head_archive)
-
-    assert check_work_log.main([base]) == 0
-
-
-def test_losing_one_of_two_identical_rows_is_refused(commit, capsys):
-    base = commit([FIRST, FIRST])
-    commit([FIRST])
 
     assert check_work_log.main([base]) == 1
     assert "1 Work Log row(s)" in capsys.readouterr().err

@@ -1,9 +1,11 @@
-"""Exit 1 when a commit loses Work Log rows that its base commit has (X.329).
+"""Exit 1 when a commit loses Work Log rows that its base commit has, or copies archived ones back (X.329).
 
 Usage: python scripts/check_work_log.py BASE [HEAD]
 
 The Work Log is append-only: a row may move verbatim from plan.md to docs/plan-archive/ (scripts/plan_archive.py),
-but it may not be edited or removed. Correct a row by adding a new one. Reads commits, not the working tree.
+but it may not be edited or removed. Correct a row by adding a new one. Every row counts, including identical ones.
+A row may not become both live and archived: nothing could then tell a stray copy from a second, identical entry.
+Reads commits, not the working tree.
 """
 import argparse
 import subprocess
@@ -40,18 +42,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("base")
     parser.add_argument("head", nargs="?", default="HEAD")
     args = parser.parse_args(argv)
-    # Identical rows in one place are separate entries. A row that is both live and archived is one entry stored
-    # twice (a bad merge can bring archived rows back), so removing either copy loses nothing.
     base_live, base_archived = work_log_rows(args.base)
     head_live, head_archived = work_log_rows(args.head)
-    lost = list(((base_live | base_archived) - (head_live + head_archived)).elements())
-    if not lost:
+    lost = (base_live + base_archived) - (head_live + head_archived)
+    copied = (head_live & head_archived) - (base_live & base_archived)
+    for rows, problem in (
+        (lost, f"in {args.base} are missing or edited in {args.head}"),
+        (copied, f"in {args.head} are now in both {PLAN} and {ARCHIVE}"),
+    ):
+        if rows:
+            listing = "\n".join(f"  {row[:160]}" for row in rows.elements())
+            print(f"{rows.total()} Work Log row(s) {problem}:\n{listing}", file=sys.stderr)
+    if not lost and not copied:
         return 0
     print(
-        f"{len(lost)} Work Log row(s) in {args.base} are missing or edited in {args.head}:\n"
-        + "\n".join(f"  {row[:160]}" for row in lost)
-        + f"\nMerge current main and keep the Work Log rows from both sides of {PLAN}. Rows are append-only: correct one "
-        "by adding a new row, and archive old ones with scripts/plan_archive.py.",
+        f"Merge current main, keep the new Work Log rows from both sides of {PLAN}, and leave out rows that are already "
+        "archived. Rows are append-only: correct one by adding a new row, and archive old ones with scripts/plan_archive.py.",
         file=sys.stderr,
     )
     return 1
