@@ -29,6 +29,7 @@ from app.main import app
 from app.models import AuditEvent, SourceExcerpt
 from app.prompt_registry import load_prompt
 from tests.adversarial_fixtures import FIXTURES, IDS, REAL_FINDING
+from tests.api_helpers import start_research_run
 from tests.llm_replies import chat_reply
 
 BLOCK = re.compile(r"<<<SOURCE \[S(\d+)\] id=([0-9a-f]+)>>>\n(.*?)\n<<<END SOURCE \[S\1\] id=\2>>>", re.DOTALL)
@@ -58,7 +59,15 @@ def _manual_run(email, text):
 
 
 def _arc_payload(text):
-    return {"crawled_pages": [{"url": "https://c.example/1", "title": "Crawled page", "markdown": text}]}
+    return {
+        "status": "completed",
+        "failed_stages": [],
+        "google_scholar_status": "completed",
+        "web_results": [],
+        "scholar_papers": [],
+        "crawled_pages": [{"url": "https://c.example/1", "title": "Crawled page", "markdown": text}],
+        "pdf_extractions": [],
+    }
 
 
 @pytest.fixture
@@ -121,21 +130,21 @@ def test_a_hostile_manual_source_is_contained(fake_llm, fixture):
 
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=IDS)
-def test_a_hostile_web_source_from_arc_is_contained(fake_llm, arc_with, fixture):
+def test_a_verified_hostile_web_source_from_arc_is_contained(fake_llm, arc_with, fixture):
     arc_with(fixture["text"])
     client = _client(f"adv-a-{fixture['id']}@example.com")
     project_id = client.post("/api/projects", json={"title": "Adversarial web"}).json()["id"]
 
-    run = client.post(
-        f"/api/projects/{project_id}/research-runs", json={"question": QUESTION, "use_web_retrieval": True}
-    ).json()
+    client.post(f"/api/projects/{project_id}/research-runs", json={"question": QUESTION, "use_web_retrieval": True})
+    [saved] = client.get(f"/api/projects/{project_id}/sources").json()
+    assert client.post(f"/api/projects/{project_id}/sources/{saved['id']}/verify").status_code == 200
 
-    # The fake model cites [S1], the unverified web page: the request is still contained, and the answer is blocked.
-    assert run["status"] == "failed" and run["answer"] is None
-    assert "cited an unverified source ([S1])" in run["error_message"]
+    run = start_research_run(client, project_id, QUESTION)
+
+    assert run["status"] == "completed"
     _assert_request_is_contained(fake_llm, fixture)
     (source,) = run["input_snapshot"]["sources"]
-    assert source["automated"] is True and set(fixture["flags"]) <= set(source["flags"])
+    assert set(fixture["flags"]) <= set(source["flags"])
 
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=IDS)

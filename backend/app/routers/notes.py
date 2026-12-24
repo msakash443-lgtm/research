@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -61,6 +61,19 @@ from app.schemas import (
 router = APIRouter(prefix="/notes", tags=["notes"])
 
 
+def _capture_user(
+    user: User = Depends(current_user), owner: str | None = Header(default=None, alias="X-Capture-Owner"),
+) -> User:
+    # Validate against the principal authenticating this exact request, not an earlier /auth/me.
+    # Unbound requests from old browser tabs cannot replay their account-less queue.
+    if owner != str(user.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={
+            "code": "capture_account_mismatch",
+            "message": "This capture needs its original account and an up-to-date workspace. Reload and sign in to that account.",
+        })
+    return user
+
+
 def _load_own_note(db: Session, note_id: uuid.UUID, user: User) -> Note:
     """The caller's own note, or 404 (existence is not revealed to anyone else)."""
     note = db.get(Note, note_id)
@@ -98,7 +111,7 @@ def _readable_projects(db: Session, user: User) -> list[Project]:
 
 @router.post("", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
 def capture_note(
-    payload: NoteCreate, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)
+    payload: NoteCreate, response: Response, user: User = Depends(_capture_user), db: Session = Depends(get_db)
 ):
     """Save a capture. Posting the same `client_id` again with the same content returns the existing note
     (200, not created again), so a retried offline submit can't double-save. Posting the same `client_id`
@@ -396,7 +409,7 @@ def list_note_revisions(note_id: uuid.UUID, user: User = Depends(current_user), 
 
 @router.patch("/{note_id}", response_model=NoteRead)
 def edit_note(
-    note_id: uuid.UUID, payload: NotePatch, user: User = Depends(current_user), db: Session = Depends(get_db)
+    note_id: uuid.UUID, payload: NotePatch, user: User = Depends(_capture_user), db: Session = Depends(get_db)
 ):
     """Edit the body. Writes a new revision; the old one stays in `/revisions` forever.
     `base_revision` must match the note's current revision, or the edit is refused (409) with

@@ -95,6 +95,15 @@ def ensure_embeddings_allowed(project: Project) -> None:
         raise AIOffError(LOCAL_ROUTE_EMBEDDINGS_MESSAGE)
 
 
+def web_retrieval_block_reason(project: Project) -> str | None:
+    if project.ai_model_route == AiModelRoute.local:
+        return (
+            "Web retrieval is unavailable for local-model-only projects because it sends the question "
+            "to external search services. Run without web retrieval."
+        )
+    return None
+
+
 def require_ai_on(project: Project, *, embeddings: bool = False) -> None:
     """For request handlers: refuse with 409 (the project's setting is the conflict) instead of queueing work that would only fail."""
     try:

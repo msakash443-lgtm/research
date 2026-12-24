@@ -1,20 +1,25 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app import google_identity_admin
 from app.database import SessionLocal
-from app.models import ExternalIdentity, User
+from app.main import app
+from app.models import AuditEvent, ExternalIdentity, User
 from app.routers.auth import user_from_google_claims
+from tests.api_helpers import sign_in_user
 
 
-def test_google_identity_creates_and_reuses_one_user():
-    db = SessionLocal()
+def test_google_identity_uses_subject_even_when_the_verified_email_changes():
     claims = {"sub": "google-123", "email": "Researcher@Example.com", "email_verified": True, "name": "Researcher"}
+    with SessionLocal() as db:
+        first = user_from_google_claims(claims, db)
+        second = user_from_google_claims({**claims, "email": "new-address@example.com"}, db)
 
-    first = user_from_google_claims(claims, db)
-    second = user_from_google_claims(claims, db)
-
-    assert first.id == second.id
-    assert first.email == "researcher@example.com"
-    assert db.query(User).count() == 1
-    assert db.query(ExternalIdentity).count() == 1
-    db.close()
+        assert first.id == second.id
+        assert second.email == "researcher@example.com"
+        assert db.query(User).count() == 1
+        assert db.query(ExternalIdentity).count() == 1
 
 
 def _fake_google(monkeypatch, *, token=None, error=None):
@@ -29,11 +34,98 @@ def _fake_google(monkeypatch, *, token=None, error=None):
     monkeypatch.setattr(auth_module, "google_client", lambda: Client())
 
 
+@pytest.mark.parametrize("already_linked", [False, True])
+def test_google_sign_in_requires_a_known_subject_for_an_existing_email(monkeypatch, caplog, already_linked):
+    email = "binding@example.com"
+    owner_claims = {"sub": "original-binding", "email": email, "email_verified": True}
+    if already_linked:
+        _fake_google(monkeypatch, token={"userinfo": owner_claims})
+        owner_client = TestClient(app)
+        assert owner_client.get("/api/auth/callback", follow_redirects=False).status_code == 303
+        user_id = owner_client.get("/api/auth/me").json()["id"]
+    else:
+        owner_client, user_id = sign_in_user(email)
+
+    _fake_google(monkeypatch, token={
+        "userinfo": {**owner_claims, "sub": "unlinked-binding", "email": email.upper()},
+    })
+    client = TestClient(app)
+    response = client.get("/api/auth/callback", follow_redirects=False)
+    assert response.status_code == 409
+    assert client.get("/api/auth/me").status_code == 401
+    assert owner_client.get("/api/auth/me").json()["id"] == user_id
+    assert "reason=identity_link_required" in caplog.text
+    assert email not in caplog.text and "unlinked-binding" not in caplog.text
+    with SessionLocal() as db:
+        subjects = db.scalars(select(ExternalIdentity.subject)).all()
+        assert subjects == (["original-binding"] if already_linked else [])
+        sign_ins = db.scalars(select(AuditEvent).where(AuditEvent.action == "user.signed_in")).all()
+        assert len(sign_ins) == int(already_linked)
+
+
+def test_approved_google_recovery_links_and_audits_without_removing_the_original(monkeypatch, capsys):
+    claims = {"sub": "original-recovery", "email": "recover@example.com", "email_verified": True}
+    _fake_google(monkeypatch, token={"userinfo": claims})
+    original = TestClient(app)
+    assert original.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    user_id = original.get("/api/auth/me").json()["id"]
+
+    monkeypatch.setattr(google_identity_admin, "getpass", lambda _: "approved-recovery")
+    args = ["link", "--user-id", user_id, "--email", claims["email"], "--operator", "staff-17", "--case", "ID-42"]
+    assert google_identity_admin.main(args) == 0
+
+    _fake_google(monkeypatch, token={"userinfo": {**claims, "sub": "approved-recovery"}})
+    recovered = TestClient(app)
+    assert recovered.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    assert recovered.get("/api/auth/me").json()["id"] == user_id
+
+    _fake_google(monkeypatch, token={"userinfo": claims})
+    original = TestClient(app)
+    assert original.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    assert original.get("/api/auth/me").json()["id"] == user_id
+
+    assert google_identity_admin.main(["review"]) == 0
+    stdout = capsys.readouterr().out
+    assert f"{user_id} 2" in stdout
+    assert claims["email"] not in stdout and "approved-recovery" not in stdout
+    with SessionLocal() as db:
+        identity = db.scalar(select(ExternalIdentity).where(ExternalIdentity.subject == "approved-recovery"))
+        event = db.scalars(select(AuditEvent).where(AuditEvent.action == "user.identity_linked")).one()
+        assert event.actor == "operator:staff-17"
+        assert event.payload_json == {
+            "provider": "google", "user_id": user_id, "identity_id": str(identity.id), "case": "ID-42",
+        }
+
+
+@pytest.mark.parametrize(
+    ("email", "reason"),
+    [
+        ("wrong@example.com", "does not match"),
+        ("selected@example.com", "already linked"),
+    ],
+)
+def test_google_recovery_refuses_wrong_account_details_or_an_existing_subject(monkeypatch, capsys, email, reason):
+    claims = {"sub": "linked-elsewhere", "email": "original@example.com", "email_verified": True}
+    _fake_google(monkeypatch, token={"userinfo": claims})
+    original = TestClient(app)
+    assert original.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    original_user_id = original.get("/api/auth/me").json()["id"]
+    _, user_id = sign_in_user("selected@example.com")
+
+    monkeypatch.setattr(google_identity_admin, "getpass", lambda _: claims["sub"])
+    with pytest.raises(SystemExit) as refused:
+        google_identity_admin.main(["link", "--user-id", user_id, "--email", email, "--operator", "staff-17", "--case", "ID-43"])
+
+    assert refused.value.code == 1
+    assert reason in capsys.readouterr().err
+    with SessionLocal() as db:
+        identity = db.scalars(select(ExternalIdentity)).one()
+        assert str(identity.user_id) == original_user_id
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.identity_linked")) is None
+
+
 def test_an_oauth_error_on_callback_is_a_logged_401_not_a_500(monkeypatch, caplog):
     from authlib.integrations.base_client import OAuthError
-    from fastapi.testclient import TestClient
-
-    from app.main import app
 
     _fake_google(monkeypatch, error=OAuthError(error="access_denied"))
 
@@ -46,10 +138,6 @@ def test_an_oauth_error_on_callback_is_a_logged_401_not_a_500(monkeypatch, caplo
 
 
 def test_a_callback_without_id_token_claims_is_refused(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-
     _fake_google(monkeypatch, token={"access_token": "x"})
     client = TestClient(app)
 
@@ -60,7 +148,6 @@ def test_a_callback_without_id_token_claims_is_refused(monkeypatch):
 
 
 def test_sign_in_is_refused_for_a_domain_outside_the_allow_list_even_for_an_existing_user(monkeypatch):
-    import pytest
     from fastapi import HTTPException
 
     from app.config import get_settings
@@ -82,12 +169,6 @@ def test_sign_in_is_refused_for_a_domain_outside_the_allow_list_even_for_an_exis
 
 
 def test_a_successful_callback_records_user_signed_in(monkeypatch):
-    from fastapi.testclient import TestClient
-    from sqlalchemy import select
-
-    from app.main import app
-    from app.models import AuditEvent
-
     claims = {"sub": "g-cb-1", "email": "callback@example.com", "email_verified": True, "name": "Cb"}
     _fake_google(monkeypatch, token={"userinfo": claims})
     client = TestClient(app)

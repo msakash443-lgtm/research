@@ -21,7 +21,11 @@ out = {}
 for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
     r = client.options(
         "/api/projects",
-        headers={"Origin": "https://ui.example", "Access-Control-Request-Method": method},
+        headers={
+            "Origin": "https://ui.example",
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "X-Capture-Owner" if method in ("POST", "PATCH") else "Content-Type",
+        },
     )
     out[method] = r.status_code
 print(json.dumps(out))

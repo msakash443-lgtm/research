@@ -4,7 +4,7 @@ import json
 import uuid
 
 from tests.test_citation_guard import (  # noqa: F401  (fixtures + helpers of the real citation pipeline)
-    add_source, assert_blocked, automatic_check, rejections, research, services, world,
+    add_source, automatic_check, research, services, world,
 )
 
 
@@ -20,7 +20,7 @@ def set_peer_reviewed_only(c, pid, enabled):
     return c.put(f"/api/projects/{pid}/screening/peer-reviewed-only", json={"enabled": enabled})
 
 
-def test_with_peer_reviewed_only_on_a_run_citing_a_preprint_is_rejected(world, services, fake_llm):
+def test_with_peer_reviewed_only_on_a_preprint_is_not_sent_to_synthesis(world, services, fake_llm):
     c, pid = world
     sid = add_source(c, pid)
     assert automatic_check(c, pid, sid)["metadata_verified"] is True
@@ -29,8 +29,8 @@ def test_with_peer_reviewed_only_on_a_run_citing_a_preprint_is_rejected(world, s
 
     run = research(c, pid)
 
-    assert_blocked(run, rejections(c, pid), 1, "preprint_citation", "cited a preprint ([S1])")
-    assert run["input_snapshot"]["sources"][0]["preprint_blocked"] is True
+    assert run["status"] == "needs_sources" and run["answer"] is None
+    assert fake_llm.requests == []
     audits = [e["action"] for e in c.get(f"/api/projects/{pid}/audit").json()]
     assert "screening.peer_reviewed_only_changed" in audits
 

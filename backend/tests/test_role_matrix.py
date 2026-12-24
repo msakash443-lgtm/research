@@ -79,6 +79,10 @@ MATRIX = [
     ("GET", "/api/projects/{p}/sources/by-citations", ALL, 200),
     ("GET", "/api/projects/{p}/prisma/checklist", ALL, 200),
     ("GET", "/api/projects/{p}/usage", ALL, 200),
+    ("GET", "/api/projects/{p}/n8n/tokens", MANAGE, 200),
+    ("POST", "/api/projects/{p}/n8n/tokens", MANAGE, 201),
+    ("DELETE", "/api/projects/{p}/n8n/tokens/{token_id}", MANAGE, 204),
+    ("GET", "/api/projects/{p}/n8n/task-events", ALL, 200),
     ("PUT", "/api/projects/{p}/usage/budget", MANAGE, 200),  # owner only: sets this project's own token-budget override
     ("GET", "/api/projects/{p}/observability", MANAGE, 200),  # owner only (X.136): cost and call figures
     ("GET", "/api/projects/{p}/ai-settings", ALL, 200),
@@ -388,6 +392,7 @@ MATRIX = [
 ]
 
 BODIES = {
+    ("POST", "/api/projects/{p}/n8n/tokens"): {"name": "Role matrix n8n"},
     ("POST", "/api/projects/{p}/assistant/conversations"): {"title": "Matrix assistant"},
     ("POST", "/api/projects/{p}/assistant/conversations/{conv}/messages"): {"content": "What next?"},
     ("POST", "/api/projects/{p}/assistant/ideas/refine"): {"content": "An idea", "conversation_id": "{conv}", "message_id": "{msg}", "stage": "idea"},
@@ -517,6 +522,7 @@ def _patch_matrix_runtime(mp, store=None, uploads=None):
     mp.setattr(get_settings(), "zotero_api_key", SecretStr("matrix-key"))
     mp.setattr(get_settings(), "zotero_user_id", "12345")
     mp.setattr(get_settings(), "embedding_model", "test-embedding")  # only POST /clusters checks it; nothing is embedded here
+    mp.setattr(get_settings(), "embedding_model_revision", "revision-1")
     if store is not None:
         mp.setattr(extraction_routes, "get_object_store", lambda settings: store)
         mp.setattr(evidence_routes, "get_object_store", lambda settings: store)
@@ -850,6 +856,11 @@ def _call(world, principal, method, template):
         route_path = route_path.replace("{provider}", "orcid")
     if "{figure_suggestion_id}" in route_path:
         route_path = route_path.replace("{figure_suggestion_id}", world["figure_suggestion"])
+    if (method, template) == ("DELETE", "/api/projects/{p}/n8n/tokens/{token_id}"):
+        created = world["clients"]["owner"].post(
+            f"/api/projects/{world['ids']['p']}/n8n/tokens", json={"name": "Role matrix revoke"}
+        ).json()
+        route_path = route_path.replace("{token_id}", created["id"])
     path = route_path.format(**world["ids"])
     if (method, template) in (
         ("POST", "/api/projects/{p}/archive"), ("POST", "/api/projects/{p}/unarchive"), ("DELETE", "/api/projects/{p}"),

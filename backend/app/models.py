@@ -1813,6 +1813,22 @@ class Task(Timestamped, Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+
+class N8nNotificationToken(Timestamped, Base):
+    """Hashed project-scoped credential for read-only n8n task notifications."""
+
+    __tablename__ = "n8n_notification_tokens"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_n8n_notification_token_hash"),
+        Index("ix_n8n_notification_tokens_project", "project_id"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(100))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 class ArtifactStatus(str, enum.Enum):
     current = "current"
     stale = "stale"  # produced from work the scholar has since gone back on; must be re-run
@@ -1927,19 +1943,30 @@ class AiCall(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class EmbeddingSpace(Base):
+    """A fixed vector dimension for one provider endpoint and pinned model revision."""
+
+    __tablename__ = "embedding_spaces"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dims: Mapped[int] = mapped_column()
+
+
 class SourceEmbedding(Base):
-    """One source's embedding (M3.8.1). Kept per (model, text hash), so changed text or a new model re-embeds.
+    """One source's embedding (M3.8.1). Changed text or embedding space re-embeds.
 
     The vector is stored as a JSON list of floats; pgvector can replace it
     when similarity search over many projects is needed.
     """
 
     __tablename__ = "source_embeddings"
-    __table_args__ = (UniqueConstraint("source_id", "model", "text_hash", name="uq_source_embedding"),)
+    __table_args__ = (UniqueConstraint("source_id", "embedding_space_id", "text_hash", name="uq_source_embedding"),)
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id"), index=True)
     model: Mapped[str] = mapped_column(String(255))
+    embedding_space_id: Mapped[str | None] = mapped_column(
+        ForeignKey("embedding_spaces.id", name="fk_source_embeddings_embedding_space")
+    )
     text_hash: Mapped[str] = mapped_column(String(64))  # sha256 of the exact text that was embedded
     dims: Mapped[int] = mapped_column()
     vector: Mapped[list] = mapped_column(JSON)
@@ -1954,6 +1981,9 @@ class ClusterRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     model_id: Mapped[str] = mapped_column(String(255))  # embedding model
+    embedding_space_id: Mapped[str | None] = mapped_column(
+        ForeignKey("embedding_spaces.id", name="fk_cluster_runs_embedding_space")
+    )
     k: Mapped[int] = mapped_column()
     seed: Mapped[int] = mapped_column()
     n_sources: Mapped[int] = mapped_column()

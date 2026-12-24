@@ -6,16 +6,17 @@ Google Scholar search, citation graph traversal, and author lookup.
 Usage::
 
     client = GoogleScholarClient()
-    papers = client.search("attention is all you need", limit=5)
+    papers = list(client.search("attention is all you need", limit=5))
     citing = client.get_citations(papers[0].scholar_id, limit=10)
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 try:
@@ -96,24 +97,18 @@ class GoogleScholarClient:
         """Always True — scholarly is installed as a dependency."""
         return True
 
-    def search(self, query: str, *, limit: int = 10) -> list[ScholarPaper]:
-        """Search Google Scholar for papers matching query."""
+    def search(self, query: str, *, limit: int = 10) -> Iterator[ScholarPaper]:
+        """Yield papers as they arrive, propagating provider failures."""
+        if limit <= 0:
+            return
         self._rate_limit()
-        results: list[ScholarPaper] = []
-        try:
-            search_gen = scholarly.search_pubs(query)
-            for i, pub in enumerate(search_gen):
-                if i >= limit:
-                    break
-                results.append(self._parse_pub(pub))
-                if i < limit - 1:
-                    self._rate_limit()
-
-            logger.info("Google Scholar: found %d papers for %r", len(results), query)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Google Scholar search failed: %s", exc)
-
-        return results
+        for i, pub in enumerate(islice(scholarly.search_pubs(query), limit)):
+            paper = self._parse_pub(pub)
+            if not isinstance(paper.title, str) or not paper.title.strip():
+                raise ValueError("Unrecognized Google Scholar result")
+            yield paper
+            if i < limit - 1:
+                self._rate_limit()
 
     def get_citations(self, scholar_id: str, *, limit: int = 20) -> list[ScholarPaper]:
         """Get papers that cite the given paper (citation graph traversal)."""

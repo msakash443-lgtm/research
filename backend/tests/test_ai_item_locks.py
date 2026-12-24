@@ -269,6 +269,7 @@ def test_clustering_never_embeds_a_locked_source(world):
 
     class Embedder:
         model = "test-embedding"
+        embedding_space_id = "test-embedding-space"
 
         def __init__(self):
             self.texts = []

@@ -7,7 +7,7 @@ import { aiLevel } from "./js/aiLevels.js";
 import { renderInbox, refreshInboxAfterSync } from "./js/inbox.js";
 import { parseInboxRoute } from "./js/inboxLogic.js";
 import { readMemoryCollapsed, writeMemoryCollapsed } from "./js/memoryPanelLogic.js";
-import { enqueueCapture, flushOutbox, pendingCount, registerOfflineSync } from "./js/offlineOutbox.js";
+import { enqueueCapture, flushOutbox, pendingCount, registerOfflineSync, sendCapture } from "./js/offlineOutbox.js";
 import { renderPrivacy } from "./js/privacy.js";
 import { parsePrivacyRoute } from "./js/privacyLogic.js";
 import { answerStageQuestion, stageAssistantState } from "./js/stageAssistantLogic.js";
@@ -317,20 +317,26 @@ async function saveAssistantNote() {
 }
 
 
-async function sendOutbox(path, payload, method = "POST") {
-  return request(path, { method, body: JSON.stringify(payload) });
-}
+const captureSyncs = new Map();
 
-async function syncOfflineCaptures() {
-  const chooseConflict = () => {
-    const answer = window.prompt("Offline capture conflict. Choose mine, theirs, or both.", "mine");
-    return ["mine", "theirs", "both"].includes(answer) ? answer : "mine";
-  };
-  const result = await flushOutbox(sendOutbox, chooseConflict);
-  if (result.sent) toast(`Synced ${result.sent} offline capture${result.sent === 1 ? "" : "s"}.`);
-  // A sent or conflict-resolved edit changes the note the Inbox shows; the Inbox decides whether it can redraw (X.94).
-  await refreshInboxAfterSync(result);
-  return result;
+function syncOfflineCaptures() {
+  const ownerId = state.user?.id;
+  if (!ownerId) return;
+  if (!captureSyncs.has(ownerId)) {
+    const chooseConflict = () => {
+      if (state.user?.id !== ownerId) return null;
+      const answer = window.prompt("Offline capture conflict. Choose mine, theirs, or both.", "mine");
+      return ["mine", "theirs", "both"].includes(answer) ? answer : null;
+    };
+    const sync = flushOutbox(ownerId, chooseConflict).then(async (result) => {
+      if (state.user?.id !== ownerId) return;
+      if (result.sent) toast(`Synced ${result.sent} offline capture${result.sent === 1 ? "" : "s"}.`);
+      // Keep open Inbox edit forms intact when replay changes a note (X.94).
+      await refreshInboxAfterSync(result);
+    }).finally(() => captureSyncs.delete(ownerId));
+    captureSyncs.set(ownerId, sync);
+  }
+  return captureSyncs.get(ownerId);
 }
 
 registerOfflineSync(syncOfflineCaptures);
@@ -478,6 +484,7 @@ const STEP_DEPENDENCIES = {
 
 async function renderStep(stepId) {
   const step = STEPS.find((s) => s.id === stepId) || STEPS[0];
+  if (step.id !== "write") write.leave();
   const screenStages = SCREEN_STAGE[step.id];
   const stageNames = Array.isArray(screenStages) ? screenStages : [screenStages];
   const chain = state.summary.stage?.chain || [];
@@ -581,6 +588,7 @@ function parseInboxHash() {
 }
 
 async function showInbox(tab, projectId = null) {
+  write.leave();
   window.clearTimeout(state.pollTimer);
   state.activeProject = null;
   state.role = null;
@@ -605,6 +613,7 @@ async function showInbox(tab, projectId = null) {
 
 // `#/privacy`: the account privacy screen (X.85). Like the Inbox it is not tied to a project, so the project rail is cleared.
 async function showPrivacy() {
+  write.leave();
   resetAssistant();
   window.clearTimeout(state.pollTimer);
   state.activeProject = null;
@@ -629,6 +638,7 @@ async function showPrivacy() {
 }
 
 function showEmpty() {
+  write.leave();
   resetAssistant();
   state.activeProject = null;
   state.role = null;
@@ -651,6 +661,7 @@ function showEmpty() {
 }
 
 async function selectProject(id, stepId = "overview") {
+  write.leave();
   if (state.activeProject?.id !== id) resetAssistant();
   window.clearTimeout(state.pollTimer);
   try {
@@ -851,11 +862,21 @@ $("#idea-form").addEventListener("submit", (event) => {
 // Quick capture (X.31.1): always available once signed in, no project required. The capture
 // dialog assigns one client-generated id per open, so retrying a failed Save after a network
 // blip can't create a second note.
+function closeCaptureDialog() {
+  const form = $("#capture-form");
+  $("#capture-dialog").close();
+  form.reset();
+  delete form.dataset.ownerId;
+}
+
 function openCaptureDialog() {
+  const ownerId = state.user?.id;
+  if (!ownerId) return;
   const form = $("#capture-form");
   form.reset();
   form.elements.kind.value = "typed";
   form.dataset.clientId = crypto.randomUUID();
+  form.dataset.ownerId = ownerId;
   $$(".tab-button[data-capture-kind]", form).forEach((button) => button.classList.toggle("active", button.dataset.captureKind === "typed"));
   $("#capture-link-field").hidden = true;
   $("#capture-quote-field").hidden = true;
@@ -884,9 +905,11 @@ $("#capture-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   saveOnce(form, async () => {
+    const { ownerId, clientId } = form.dataset;
+    if (!ownerId || ownerId !== state.user?.id) return;
     const data = Object.fromEntries(new FormData(form));
     data.ai_locked = form.elements.ai_locked.checked;
-    data.client_id = form.dataset.clientId;
+    data.client_id = clientId;
     data.captured_at = new Date().toISOString();
     // The link/quote inputs are only hidden on the Note tab, so drop anything left in them from the Web link tab.
     if (data.kind !== "clip") {
@@ -896,18 +919,17 @@ $("#capture-form").addEventListener("submit", (event) => {
     if (!data.body) delete data.body;
     if (!data.source_url) delete data.source_url;
     if (!data.quoted_text) delete data.quoted_text;
+    const stillOpen = () => state.user?.id === ownerId && form.dataset.clientId === clientId;
     try {
-      await request("/api/notes", { method: "POST", body: JSON.stringify(data) });
-      $("#capture-dialog").close();
-      form.reset();
+      await sendCapture(ownerId, "/api/notes", data);
+      if (!stillOpen()) return;
+      closeCaptureDialog();
       toast("Saved to your Inbox.");
     } catch (error) {
-      if (!error.status) {
-        const queued = await enqueueCapture(data);
-        toast(queued ? "No connection. Capture queued on this device." : error.message);
-      } else {
-        toast(error.message);
-      }
+      const queued = !error.status && await enqueueCapture(ownerId, data);
+      if (!stillOpen()) return;
+      if (queued) closeCaptureDialog();
+      toast(queued ? "No connection. Capture queued on this device for this account." : error.message);
     }
   });
 });
@@ -1107,6 +1129,7 @@ async function authenticate() {
     $("#nav-toggle").hidden = false;
     $("#account-name").textContent = state.user.display_name || state.user.email;
     await loadProjects();
+    await syncOfflineCaptures();
     return;
   }
   const methods = await request("/api/auth/methods");
@@ -1139,17 +1162,20 @@ $("#logout").addEventListener("click", async () => {
 
 // Offline captures are synced first; if some remain on this device the user decides before the account changes (X.85 reuses this).
 async function confirmNoPendingCaptures(action) {
-  const pending = await pendingCount();
-  if (!pending) return true;
+  const ownerId = state.user?.id;
+  if (!(await pendingCount(ownerId))) return state.user?.id === ownerId;
+  if (state.user?.id !== ownerId) return false;
   await syncOfflineCaptures();
-  const remaining = await pendingCount();
+  const remaining = await pendingCount(ownerId);
+  if (state.user?.id !== ownerId) return false;
   if (!remaining) return true;
-  return window.confirm(`${remaining} offline capture${remaining === 1 ? "" : "s"} remain on this device. ${action} anyway?`);
+  return window.confirm(`${remaining} offline capture${remaining === 1 ? "" : "s"} remain on this device for this account. ${action} anyway?`);
 }
 
 // Back to the sign-in screen. The message, if any, is shown after the account change (sign out, erasure) (X.85).
 async function endSession(message) {
   state.user = null;
+  closeCaptureDialog();
   showEmpty();
   setDrawer(null);
   $("#account").hidden = true;

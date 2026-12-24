@@ -15,10 +15,11 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.request import Request
 from urllib.parse import quote_plus
+from urllib.request import Request
 
 from arc_retrieval.web._ssrf import read_capped, safe_urlopen
 
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 # Cap on the DuckDuckGo results page (it is normally well under 100 KB).
 DDG_MAX_BYTES = 2 * 1024 * 1024
+_DDG_NO_RESULTS = re.compile(
+    r"""\bclass\s*=\s*["'][^"']*(?<![^\s"'])(?:no-results|no-results__message|result--no-result)(?=[\s"'])""",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -59,6 +64,7 @@ class WebSearchResponse:
     answer: str = ""  # Tavily can provide a direct AI answer
     elapsed_seconds: float = 0.0
     source: str = ""  # "tavily" | "duckduckgo"
+    failed: bool = False
 
     @property
     def has_results(self) -> bool:
@@ -112,10 +118,16 @@ class WebSearchClient:
         if self.api_key:
             try:
                 return self._search_tavily(query, limit, include_domains, exclude_domains, t0)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Tavily search failed, falling back to DuckDuckGo: %s", exc)
+            except Exception:  # noqa: BLE001
+                logger.warning("Tavily search failed, falling back to DuckDuckGo")
 
-        return self._search_duckduckgo(query, limit, t0)
+        try:
+            return self._search_duckduckgo(query, limit, t0)
+        except Exception:  # noqa: BLE001
+            logger.warning("DuckDuckGo search failed")
+            return WebSearchResponse(
+                query=query, elapsed_seconds=time.monotonic() - t0, source="duckduckgo", failed=True,
+            )
 
     def search_multi(
         self,
@@ -123,9 +135,8 @@ class WebSearchClient:
         *,
         max_results: int | None = None,
         inter_query_delay: float = 1.0,
-    ) -> list[WebSearchResponse]:
-        """Run multiple search queries with cross-query deduplication."""
-        responses = []
+    ) -> Iterator[WebSearchResponse]:
+        """Yield search responses with cross-query deduplication."""
         seen_urls: set[str] = set()
 
         for i, query in enumerate(queries):
@@ -135,9 +146,7 @@ class WebSearchClient:
             unique_results = [r for r in resp.results if r.url not in seen_urls]
             seen_urls.update(r.url for r in unique_results)
             resp.results = unique_results
-            responses.append(resp)
-
-        return responses
+            yield resp
 
     # ------------------------------------------------------------------
     # Tavily backend (primary — uses installed tavily-python SDK)
@@ -170,23 +179,41 @@ class WebSearchClient:
         response = client.search(**kwargs)
         elapsed = time.monotonic() - t0
 
+        items = response.get("results")
+        if not isinstance(items, list):
+            raise ValueError("Unrecognized Tavily search response")
         results = []
-        for item in response.get("results", []):
+        failed = False
+        for item in items:
+            if not isinstance(item, dict):
+                failed = True
+                continue
+            url, title, content = item.get("url"), item.get("title"), item.get("content") or ""
+            if not (
+                isinstance(url, str) and url.strip()
+                and isinstance(title, str) and title.strip()
+                and isinstance(content, str)
+            ):
+                failed = True
+                continue
             results.append(SearchResult(
-                title=item.get("title", ""),
-                url=item.get("url", ""),
-                snippet=item.get("content", "")[:500],
-                content=item.get("content", ""),
+                title=title,
+                url=url,
+                snippet=content[:500],
+                content=content,
                 score=item.get("score", 0.0),
                 source="tavily",
             ))
+        if failed and not results:
+            raise ValueError("Unrecognized Tavily search results")
 
         return WebSearchResponse(
             query=query,
             results=results,
-            answer=response.get("answer", ""),
+            answer=response.get("answer") or "",
             elapsed_seconds=elapsed,
             source="tavily",
+            failed=failed,
         )
 
     # ------------------------------------------------------------------
@@ -205,15 +232,18 @@ class WebSearchClient:
                           "Chrome/120.0.0.0 Safari/537.36",
         })
 
+        resp = safe_urlopen(req, timeout=15)
         try:
-            resp = safe_urlopen(req, timeout=15)
+            content_type = resp.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+            if content_type and content_type not in {"text/html", "application/xhtml+xml"}:
+                raise ValueError("Unsupported DuckDuckGo search response")
             html = read_capped(resp, DDG_MAX_BYTES).decode("utf-8", errors="replace")
-        except Exception as exc:  # noqa: BLE001
-            elapsed = time.monotonic() - t0
-            logger.warning("DuckDuckGo search failed: %s", exc)
-            return WebSearchResponse(query=query, elapsed_seconds=elapsed, source="duckduckgo")
+        finally:
+            resp.close()
 
         results = self._parse_ddg_html(html, limit)
+        if not results and not _DDG_NO_RESULTS.search(html):
+            raise ValueError("Unrecognized DuckDuckGo search response")
         elapsed = time.monotonic() - t0
         return WebSearchResponse(query=query, results=results, elapsed_seconds=elapsed, source="duckduckgo")
 
@@ -243,6 +273,7 @@ class WebSearchClient:
                     url = _unquote(_uddg[0])
                 else:
                     continue
-            results.append(SearchResult(title=title, url=url, snippet=snippet, source="duckduckgo"))
+            if url and title:
+                results.append(SearchResult(title=title, url=url, snippet=snippet, source="duckduckgo"))
 
         return results

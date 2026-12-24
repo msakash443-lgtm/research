@@ -2,8 +2,9 @@
 
 from pathlib import Path
 
-from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+
+from app.config import get_settings
 
 
 def worker_process_alive() -> bool:
@@ -15,20 +16,19 @@ def worker_process_alive() -> bool:
     return b"app.worker" in arguments
 
 
-def database_available() -> bool:
-    """Return whether the configured database accepts a simple query."""
+def database_ready() -> bool:
+    """Return whether the configured database has a compatible schema."""
     from app.database import engine
+    from app.migration_status import database_migration_status
 
     try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+        return database_migration_status(engine, allow_unversioned=get_settings().auto_create_schema) is None
     except SQLAlchemyError:
         return False
-    return True
 
 
 def main() -> int:
-    return 0 if worker_process_alive() and database_available() else 1
+    return 0 if worker_process_alive() and database_ready() else 1
 
 
 if __name__ == "__main__":

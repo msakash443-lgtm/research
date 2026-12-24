@@ -57,6 +57,11 @@ alembic -c /app/alembic.ini upgrade head
 ```
 
 Never rely on `Base.metadata.create_all()` in production. Set `AUTO_CREATE_SCHEMA=false`.
+`/health` stays live even if PostgreSQL is unavailable. `/ready` returns HTTP 503 and the worker
+exits before polling unless the database has the release's Alembic revision and application tables.
+Use the reported reason to identify the correct database and release; don't stamp an empty or
+incompatible database as current. For local `AUTO_CREATE_SCHEMA=true` use without Alembic, start
+web and wait for `/ready` before starting the worker on a fresh database.
 
 ## Required production configuration
 
@@ -110,6 +115,7 @@ The application refuses to start in production (`ENVIRONMENT=production`) if:
 - `AUTO_CREATE_SCHEMA` is true;
 - `PUBLIC_ORIGIN` is not `https://`, or `GOOGLE_REDIRECT_URI` does not start with it;
 - the Google OAuth client id or secret is missing;
+- a configured `EMBEDDING_API_BASE_URL` does not use HTTPS;
 - `ARC_RETRIEVAL_ENABLED=true` and `ARC_RETRIEVAL_BASE_URL` is not `https://`, or `ARC_RETRIEVAL_TOKEN` is shorter than 16 characters.
 - `CONNECTORS_ENABLED` names a connector that is not in the catalogue (`backend/app/connectors/access.py`; the check is `config.py::validate_production_settings`);
 - `core` is enabled without `CORE_API_KEY`, or `scopus`, `web_of_science` or `ieee_xplore` is enabled without `SCOPUS_API_KEY`, `WEB_OF_SCIENCE_API_KEY` or `IEEE_XPLORE_API_KEY`.
@@ -122,9 +128,14 @@ The application refuses to start in production (`ENVIRONMENT=production`) if:
 | `SESSION_SECRET` | web | Rotating it signs every user out. |
 | `GOOGLE_CLIENT_SECRET` | web | |
 | `LLM_API_KEY` | worker (and web only if `RUN_RESEARCH_INLINE=true`) | Set provider-side spend limits too. |
+| `EMBEDDING_API_KEY` | web and worker when embeddings are enabled | Separate credential for clustering and semantic novelty. Omit for a keyless endpoint. |
 | `ARC_RETRIEVAL_TOKEN` | worker **and** the ARC service (same value) | Only when retrieval is enabled. Rotate both sides together. |
 | `TAVILY_API_KEY` | ARC service only | Optional; without it ARC uses its keyless search fallback (open question Q7 in `plan.md`). |
 | Connector keys (`SEMANTIC_SCHOLAR_API_KEY`, `NCBI_API_KEY`, `CORE_API_KEY`, `SCOPUS_API_KEY`, `SCOPUS_INST_TOKEN`, `WEB_OF_SCIENCE_API_KEY`, `IEEE_XPLORE_API_KEY`, `OPENCITATIONS_ACCESS_TOKEN`) | worker (the connectors run there; the web process only reads `CONNECTORS_ENABLED`) | Optional, except the keys named in the start-up checks above. Licensed indexes (Scopus, Web of Science, IEEE Xplore) need an institutional licence. |
+
+When `EMBEDDING_MODEL` is set, use `EMBEDDING_API_KEY` (or `EMBEDDING_API_KEY_FILE`) for an authenticated embedding endpoint. A configured `EMBEDDING_API_BASE_URL` never receives `LLM_API_KEY`, even if both URLs name the same host. For deployments intentionally sharing the chat endpoint and credential, leave both embedding URL and key unset and set `EMBEDDING_SHARE_LLM_API_KEY=true`. Existing deployments relying on automatic key sharing must explicitly select one of these modes. If a separate provider previously received the chat key, rotate that key.
+
+Thematic clustering also requires `EMBEDDING_MODEL_REVISION`: use the immutable model revision or deployment version, and change it before replacing a model or changing model routing behind the same URL and name. Old cached vectors with no known revision are not reused; existing cluster results are preserved. The first clustering for a new endpoint or revision re-embeds its sources. Semantic novelty does not use this cache and does not require the revision.
 
 ### Supplying secrets from files
 
@@ -178,9 +189,11 @@ The worker (`python -m app.worker`) loops: reap expired task leases, release tas
 
 ## ARC retrieval service (optional)
 
-Automated web/scholar retrieval is provided by the AutoResearchClaw (ARC) retrieval microservice, a **separate deployment** from a separate repository (`AutoResearchClaw-main`). research-main only calls it over HTTP (`POST /v1/retrieve`); it never imports ARC code. It is off unless `ARC_RETRIEVAL_ENABLED=true`, and even then it only runs when a user ticks "Use automated web/scholar retrieval" on a run.
+Automated web/scholar retrieval runs as a **separate service**. research-main calls it over HTTP (`POST /v1/retrieve`); the web app and worker never import ARC code. It is off unless `ARC_RETRIEVAL_ENABLED=true`, and even then it only runs when a user ticks "Use automated web/scholar retrieval" on a run.
 
-**Build and run** (from the ARC repository root):
+The outcome contract is implemented in this repository's vendored service. Run `python -m arc_retrieval.retrieval_api` from `backend/` in the separate service environment. An external ARC image is compatible only if it implements the same contract; its historical entry point is shown below.
+
+**External ARC build and run** (from its repository root, after checking compatibility):
 
 ```text
 Image:   docker build -f Dockerfile.retrieval -t arc-retrieval:latest .
@@ -198,11 +211,16 @@ Env:     ARC_RETRIEVAL_TOKEN   required, 16+ characters; the service refuses to 
 - It needs outbound internet access (search APIs, crawled pages, PDFs). It needs no database and no LLM credentials; do not give it any.
 - research-main calls it with redirects disabled and a timeout of `ARC_RETRIEVAL_TIMEOUT_SECONDS`, and asks for at most the `ARC_MAX_*` results. The service also enforces its own hard caps (10 web results, 5 scholar results, 5 crawled URLs, 20 items per kind, 6,000 characters per field).
 
+Local-model-only projects cannot opt in to ARC. If the project switches to local-only while an opted-in run is queued, the worker refuses it and records the refusal without sending the question to ARC.
+
+Google Scholar is optional in the vendored service. On a deployment intentionally running without it, set `ARC_MAX_SCHOLAR_RESULTS=0` on the worker; leaving Scholar enabled when its dependency is unavailable counts as an incomplete retrieval.
+
 **What research-main does with the results**
 
 - Retrieved items are saved as automated sources with `metadata_verified=false`, ranked below researcher-entered sources, and labelled "Auto-retrieved, unverified" in the UI.
-- Their text is treated as untrusted data: cleaned and fenced in the prompt, never followed as instructions.
-- If ARC fails or is unreachable, the run continues without it and the retrieval failure is recorded on the run and in the audit log.
+- When a web hit and fetched page or PDF share a URL, the fetched excerpt replaces the search snippet if available. Existing sources are unchanged.
+- New discoveries stay in the project for review and are not sent to the synthesis model until verified. Eligible excerpts are cleaned and fenced as untrusted data; without any eligible excerpt, the run does not call the model.
+- A successful search with no hits is recorded separately and can still use existing eligible evidence. If a requested stage fails but ARC returns usable discoveries, the run saves them unverified for review and stops before synthesis. Total failures, timeouts, and unrecognized service responses also stop synthesis. The run and audit log record the retrieval outcome; an opted-in run never silently switches to saved evidence after an incomplete search.
 
 **Before enabling it in production** (status on 2026-10-20; `plan.md` is the source of truth):
 
@@ -211,7 +229,7 @@ Env:     ARC_RETRIEVAL_TOKEN   required, 16+ characters; the service refuses to 
 - [x] M1.1.11: ARC hardening (SSRF re-check on redirects, response-size caps, writable cache dir for the non-root user).
 - [x] X.1.2: ARC retrieval tests in CI. The tests are vendored in `backend/tests/test_arc_retrieval_api.py` and run in the `test` job's `pytest -q` on GitHub Actions (first confirmed green on 2026-10-20, CI run 39431524427).
 
-All four items above are closed. Turning ARC on in production is still an owner decision that has not been made: until it is, keep `ARC_RETRIEVAL_ENABLED=false` in production.
+All four historical checks above are closed. Keep `ARC_RETRIEVAL_ENABLED=false` until the current ARC review gates on the task board are closed and the owner approves enablement. Upgrade both deployments while ARC is disabled: the worker requires the service to distinguish completed retrieval, zero hits, partial results, and failure. Verify that contract before enabling retrieval; `/api/health` alone does not verify it.
 
 ## Database and network
 
@@ -229,6 +247,31 @@ All four items above are closed. Turning ARC on in production is still an owner 
 - Configure only the production hostname in `ALLOWED_HOSTS`.
 - Keep `CORS_ORIGINS=[]` while the dashboard and API remain same-origin.
 - Do not enable the development-login route in production; it is automatically unavailable there.
+
+### Google account recovery
+
+Sign-in follows the Google subject already linked to an account. A shared verified email is not
+authorization to link a different subject. If a user still controls the original Google account,
+have them sign in with it. There is no public link or recovery endpoint.
+
+Before approving recovery, use a restricted deployment-operator session to review accounts with
+multiple external identities: run `python -m app.google_identity_admin review` from `backend/`
+(or in the app image). It prints account IDs and counts, and does not change links. Investigate
+existing links before touching them; do not bulk unlink or select a subject by email alone.
+
+For an approved recovery case, verify ownership of the existing app account independently of the
+matching email, and obtain the new subject and verified email from a trusted Google identity record.
+Record the approval in the case before running:
+
+```text
+python -m app.google_identity_admin link --user-id ACCOUNT_UUID --email VERIFIED_EMAIL --operator OPERATOR_ID --case CASE_ID
+```
+
+Enter the verified subject at the private prompt. The command requires deployment-shell and database
+write access; the supplied operator ID and case reference are recorded in the same transaction as the
+link. Use the authenticated operator's ID and a non-sensitive case reference. The command checks that
+the email matches the selected active account and refuses subjects already linked to any account.
+It never moves or deletes existing links.
 
 ## Security: encryption, proxy and rate limits
 
@@ -284,7 +327,7 @@ These records contain no email, user ID, client address, OAuth provider error te
 1. Run `pytest -q` and build the container image.
 2. Apply the database migration as a release job. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
 3. Deploy one web service and one worker service from the same image.
-4. Configure health checks: `/health` for web liveness, `/ready` for web/database readiness, and the Compose worker check for worker PID-1 identity plus database connectivity.
+4. Configure health checks: `/health` for web liveness, `/ready` for web/schema readiness, and the Compose worker check for worker PID-1 identity plus schema readiness.
 5. Verify Google sign-in and sign-out on the HTTPS domain.
 6. Create a test project, save a source excerpt, and start one research run.
 7. Confirm that the worker completes the run and that a model error is safely shown without leaking credentials.

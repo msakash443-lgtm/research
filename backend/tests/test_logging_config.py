@@ -4,6 +4,7 @@ import logging
 import uuid
 
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import audit, erasure, main, task_runner
 from app.agent import executor
@@ -34,7 +35,7 @@ def test_configure_logging_gives_the_root_logger_one_stderr_handler_at_info(monk
 def test_a_failed_readiness_check_logs_why_and_still_answers_503(monkeypatch, caplog):
     class DownEngine:
         def connect(self):
-            raise RuntimeError("connection refused")
+            raise SQLAlchemyError("connection refused")
 
     monkeypatch.setattr(main, "engine", DownEngine())
 

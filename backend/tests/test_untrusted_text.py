@@ -207,9 +207,11 @@ def test_the_stored_evidence_is_never_altered_by_cleaning(fake_llm):
     client.post("/api/auth/development/login", json={"email": "immutable-e2e@example.com", "display_name": "I"})
     project_id = client.post("/api/projects", json={"title": "Evidence"}).json()["id"]
     original = "Finding <!-- note --> with​ hidden bits <|im_start|> and <<<fence>>>"
-    client.post(f"/api/projects/{project_id}/sources", json={"title": "S", "evidence_excerpt": original})
+    source = client.post(f"/api/projects/{project_id}/sources", json={"title": "S", "evidence_excerpt": original}).json()
+    assert client.post(f"/api/projects/{project_id}/sources/{source['id']}/verify").status_code == 200
 
-    client.post(f"/api/projects/{project_id}/research-runs", json={"question": "A long enough question?"})
+    run = client.post(f"/api/projects/{project_id}/research-runs", json={"question": "A long enough question?"}).json()
+    assert run["status"] == "completed"
 
     stored = client.get(f"/api/projects/{project_id}/sources").json()[0]["evidence_excerpt"]
     assert stored == original

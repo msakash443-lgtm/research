@@ -173,7 +173,8 @@ def test_merged_sources_are_left_out_of_the_prompt(world, fake_llm):
     c, pid = world
     a = add(c, pid, title="Remote work and output", doi="10.1234/one", evidence_excerpt="quote one")
     b = add(c, pid, title="Remote work and output", doi="10.1234/one", evidence_excerpt="quote two")
-    merge(c, pid, [a, b])
+    assert merge(c, pid, [a, b], keep=a).status_code == 200
+    assert c.post(f"/api/projects/{pid}/sources/{a}/verify").status_code == 200
     r = c.post(f"/api/projects/{pid}/research-runs", json={"question": "What does the evidence say?"})
     assert r.status_code == 202
     user = json.loads(fake_llm.requests[0].content)["messages"][1]["content"]

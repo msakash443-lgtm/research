@@ -20,6 +20,7 @@ def sign_in(email: str, display_name: str = "Tester") -> TestClient:
     response = client.post("/api/auth/development/login", json={"email": email, "display_name": display_name})
     assert response.status_code == 200, response.text
     client.user_id = response.json()["id"]
+    client.headers["X-Capture-Owner"] = client.user_id
     return client
 
 

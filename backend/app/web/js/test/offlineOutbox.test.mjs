@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveConflict } from "../offlineOutbox.js";
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { enqueueCapture, enqueueNoteEdit, flushOutbox, listOutbox, noteEditItem, pendingCount, rebaseEdit, resolveConflict } from "../offlineOutbox.js";
 
 test("conflict resolver keeps the local capture when the researcher chooses mine", () => {
   const mine = { client_id: "c1", body: "local" };
@@ -23,8 +25,6 @@ test("conflict resolver preserves both copies without losing either body", () =>
   assert.match(resolved.payload.body, /server/);
 });
 
-import { noteEditItem, rebaseEdit } from "../offlineOutbox.js";
-
 test("an offline note edit is keyed to the revision it was made from", () => {
   const item = noteEditItem({ id: "n1", revision: 3 }, "new text");
   assert.deepEqual(item, { clientId: "edit-n1-3", payload: { body: "new text", base_revision: 3 } });
@@ -36,69 +36,83 @@ test("a kept edit is rebased onto the server's current revision so the retry can
   assert.deepEqual(rebaseEdit(mine, undefined), mine);
 });
 
-// Minimal in-memory IndexedDB: just the calls offlineOutbox.js makes (open/upgrade, put, getAll, delete).
-function installFakeIndexedDb() {
-  const rows = new Map();
-  let nextId = 1;
-  const store = {
-    createIndex() {},
-    put(item) {
-      const id = item.id ?? nextId++;
-      rows.set(id, { ...item, id });
-      return { result: id };
-    },
-    getAll: () => ({ result: [...rows.values()] }),
-    delete(id) {
-      rows.delete(id);
-      return {};
-    },
-  };
-  globalThis.indexedDB = {
-    open() {
-      const request = {};
-      const db = {
-        objectStoreNames: { contains: () => false },
-        createObjectStore: () => store,
-        close() {},
-        transaction() {
-          const tx = { objectStore: () => store };
-          setTimeout(() => tx.oncomplete?.(), 0);
-          return tx;
-        },
-      };
-      setTimeout(() => {
-        request.result = db;
-        request.onupgradeneeded?.();
-        request.onsuccess?.();
-      }, 0);
-      return request;
-    },
-  };
+function installFakeIndexedDb(t) {
+  const original = globalThis.indexedDB;
+  t.after(() => { globalThis.indexedDB = original; });
+  globalThis.indexedDB = new IDBFactory();
 }
 
-test("an offline note edit is replayed as PATCH; a 409 rebases it onto the server revision for the next sync", async () => {
-  installFakeIndexedDb();
-  const { enqueueNoteEdit, flushOutbox, listOutbox } = await import("../offlineOutbox.js");
-  assert.equal(await enqueueNoteEdit({ id: "n1", revision: 3 }, "offline words"), true);
+test("an offline note edit is replayed as PATCH; a 409 rebases it onto the server revision for the next sync", async (t) => {
+  installFakeIndexedDb(t);
+  assert.equal(await enqueueNoteEdit("alice", { id: "n1", revision: 3 }, "offline words"), true);
 
   const calls = [];
   const conflict = Object.assign(new Error("changed"), { status: 409, detail: { code: "note_conflict", current: { revision: 5, body: "server words" } } });
-  const first = await flushOutbox(async (path, payload, method) => { calls.push([path, payload, method]); throw conflict; }, () => "mine");
-  assert.deepEqual(calls[0], ["/api/notes/n1", { body: "offline words", base_revision: 3 }, "PATCH"]);
+  const first = await flushOutbox("alice", () => "mine", async (...args) => { calls.push(args); throw conflict; });
+  assert.deepEqual(calls[0], ["alice", "/api/notes/n1", { body: "offline words", base_revision: 3 }, "PATCH"]);
   assert.equal(first.blocked, 1);
-  assert.deepEqual((await listOutbox())[0].payload, { body: "offline words", base_revision: 5 });
+  assert.deepEqual((await listOutbox("alice"))[0].payload, { body: "offline words", base_revision: 5 });
 
-  const second = await flushOutbox(async (path, payload, method) => { calls.push([path, payload, method]); return {}; });
+  const second = await flushOutbox("alice", undefined, async (...args) => { calls.push(args); });
   assert.equal(second.sent, 1);
-  assert.deepEqual(calls[1][1], { body: "offline words", base_revision: 5 });
-  assert.equal((await listOutbox()).length, 0);
+  assert.deepEqual(calls[1][2], { body: "offline words", base_revision: 5 });
+  assert.equal(await pendingCount("alice"), 0);
 });
 
-test("choosing the saved version drops the queued edit", async () => {
-  installFakeIndexedDb();
-  const { enqueueNoteEdit, flushOutbox, listOutbox } = await import("../offlineOutbox.js");
-  await enqueueNoteEdit({ id: "n2", revision: 1 }, "mine");
+test("choosing the saved version drops the queued edit", async (t) => {
+  installFakeIndexedDb(t);
+  await enqueueNoteEdit("alice", { id: "n2", revision: 1 }, "mine");
   const conflict = Object.assign(new Error("changed"), { status: 409, detail: { current: { revision: 2, body: "theirs" } } });
-  await flushOutbox(async () => { throw conflict; }, () => "theirs");
-  assert.equal((await listOutbox()).length, 0);
+  await flushOutbox("alice", () => "theirs", async () => { throw conflict; });
+  assert.equal(await pendingCount("alice"), 0);
+});
+
+test("account switches cannot see, replace or replay another account's captures", async (t) => {
+  installFakeIndexedDb(t);
+  await enqueueCapture("alice", { client_id: "same", body: "alice's note" });
+  await enqueueCapture("bob", { client_id: "same", body: "bob's note" });
+  assert.equal(await enqueueCapture(null, { client_id: "anonymous", body: "unowned new note" }), false);
+
+  const sent = [];
+  const send = async (owner, _path, payload) => sent.push([owner, payload.body]);
+  await flushOutbox(null, undefined, send);
+  await flushOutbox("bob", undefined, send);
+  assert.equal(await pendingCount("bob"), 0);
+  assert.equal(await pendingCount("alice"), 1);
+  await flushOutbox("alice", undefined, send);
+
+  assert.deepEqual(sent, [["bob", "bob's note"], ["alice", "alice's note"]]);
+});
+
+test("interrupted replay stops at a session change and resumes only under the originating account", async (t) => {
+  installFakeIndexedDb(t);
+  let now = 100;
+  t.mock.method(Date, "now", () => now);
+  assert.equal(await enqueueCapture("alice", { client_id: "one" }), true);
+  assert.equal(await enqueueCapture("alice", { client_id: "two" }), true);
+  now -= 1; // The next capture still belongs after the two in the same millisecond.
+  assert.equal(await enqueueCapture("alice", { client_id: "three" }), true);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_path, options) => {
+    requests.push([options.headers["X-Capture-Owner"], JSON.parse(options.body).client_id]);
+    if (requests.length === 2) {
+      return new Response(JSON.stringify({ detail: { code: "capture_account_mismatch" } }), { status: 409 });
+    }
+    return new Response("{}", { status: 201 });
+  });
+  await flushOutbox("alice");
+  assert.equal(await pendingCount("alice"), 2);
+  await flushOutbox("bob");
+  assert.equal(requests.length, 2);
+  await flushOutbox("alice");
+  assert.equal(await pendingCount("alice"), 0);
+  assert.deepEqual(requests, [["alice", "one"], ["alice", "two"], ["alice", "two"], ["alice", "three"]]);
+});
+
+test("an acknowledgement cannot delete a newer edit queued during replay", async (t) => {
+  installFakeIndexedDb(t);
+  const note = { id: "n3", revision: 1 };
+  await enqueueNoteEdit("alice", note, "previous edit");
+  await flushOutbox("alice", undefined, async () => enqueueNoteEdit("alice", note, "newest edit"));
+  assert.deepEqual((await listOutbox("alice")).map((item) => item.payload.body), ["newest edit"]);
 });

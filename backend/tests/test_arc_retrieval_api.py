@@ -1,7 +1,11 @@
-"""retrieval_api: auth, server-side caps, 502 on failure, PDFContent.path serialisation, DOI derivation."""
+"""Retrieval API auth, caps, wire outcomes, and provider failure propagation."""
 
 from __future__ import annotations
 
+import sys
+from contextlib import nullcontext
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +21,10 @@ from arc_retrieval.retrieval_api import (
     create_retrieval_app,
 )
 from arc_retrieval.web import agent as agent_module
+from arc_retrieval.web import crawler as crawler_module
+from arc_retrieval.web import pdf_extractor as pdf_module
+from arc_retrieval.web import scholar as scholar_module
+from arc_retrieval.web import search as search_module
 from arc_retrieval.web.agent import WebSearchAgentResult
 from arc_retrieval.web.crawler import CrawlResult
 from arc_retrieval.web.pdf_extractor import PDFContent
@@ -56,6 +64,36 @@ def fake_agent(monkeypatch):
 @pytest.fixture
 def client():
     return TestClient(create_retrieval_app(TOKEN), raise_server_exceptions=False)
+
+
+@pytest.fixture
+def real_agent(fake_agent, monkeypatch):
+    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(search_module, "time", SimpleNamespace(
+        monotonic=search_module.time.monotonic, sleep=lambda _: None,
+    ))
+
+
+def _response(body):
+    response = BytesIO(body.encode() if isinstance(body, str) else body)
+    response.headers = {}
+    return response
+
+
+def _ddg_hits(*urls):
+    return _response("".join(f'<a class="result__a" href="{url}">{url}</a>' for url in urls))
+
+
+def _assert_outcome(response, status, *failed_stages):
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == status
+    assert sorted(data["failed_stages"]) == sorted(failed_stages)
+    if status in {"failed", "no_hits"}:
+        for key in ("web_results", "scholar_papers", "crawled_pages", "pdf_extractions"):
+            assert data[key] == []
+    return data
 
 
 # --- auth -----------------------------------------------------------------
@@ -124,7 +162,7 @@ def test_response_items_and_fields_are_truncated(client, fake_agent):
         topic="t",
         web_results=[SearchResult(title=f"w{i}", url=f"https://e.test/{i}", content=long) for i in range(n)],
     )
-    data = client.post("/v1/retrieve", json=BODY, headers=AUTH).json()
+    data = _assert_outcome(client.post("/v1/retrieve", json=BODY, headers=AUTH), "completed")
     assert len(data["web_results"]) == MAX_ITEMS_PER_KIND
     assert len(data["web_results"][0]["content"]) == MAX_FIELD_CHARS
 
@@ -132,65 +170,187 @@ def test_response_items_and_fields_are_truncated(client, fake_agent):
 # --- serialisation ------------------------------------------------------------
 
 
-def test_missing_scholarly_is_reported_without_discarding_web_results(client, monkeypatch):
-    def missing_scholar():
-        raise ImportError("scholarly is not installed")
-
-    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
-    monkeypatch.setattr(agent_module, "GoogleScholarClient", missing_scholar)
-    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
-                        lambda self, result, queries: result.web_results.append(
-                            SearchResult(title="Web hit", url="https://example.org", snippet="Found")
-                        ))
-    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_crawling",
-                        lambda self, result, urls: None)
-    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["google_scholar_status"] == "unavailable"
-    assert response.json()["scholar_papers"] == []
-    assert response.json()["web_results"][0]["title"] == "Web hit"
+def test_unusable_rows_do_not_turn_a_no_hit_response_into_completed(client, fake_agent):
+    fake_agent.result = WebSearchAgentResult(
+        topic="t",
+        web_results=[SearchResult(title="Paper", url=""), SearchResult(title=" ", url="https://e.test")],
+        scholar_papers=[SimpleNamespace(title=" ", url="https://e.test")],
+        crawled_pages=[CrawlResult(url="https://e.test/thin", markdown="tiny", success=True)],
+        pdf_extractions=[PDFContent(path="not a URL", success=True)],
+    )
+    _assert_outcome(client.post("/v1/retrieve", json=BODY, headers=AUTH), "no_hits")
 
 
-def test_zero_requested_scholar_results_is_not_reported_as_unavailable(client, monkeypatch):
-    def unexpected_scholar():
-        raise AssertionError("disabled search must not load scholarly")
+def test_missing_scholarly_is_reported_without_discarding_web_results(client, real_agent, monkeypatch):
+    monkeypatch.setattr(scholar_module, "HAS_SCHOLARLY", False)
+    monkeypatch.setattr(search_module, "safe_urlopen", lambda *a, **kw: _ddg_hits("https://e.test/web"))
+    response = client.post("/v1/retrieve", json={**BODY, "max_crawl_urls": 0}, headers=AUTH)
+    data = _assert_outcome(response, "partial", "google_scholar")
+    assert data["google_scholar_status"] == "unavailable"
+    assert data["scholar_papers"] == []
+    assert [r["url"] for r in data["web_results"]] == ["https://e.test/web"]
 
-    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
-    monkeypatch.setattr(agent_module, "GoogleScholarClient", unexpected_scholar)
-    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
-                        lambda self, result, queries: None)
+
+def test_disabled_stages_do_not_make_requests(client, real_agent, monkeypatch):
+    def unexpected_request(*args, **kwargs):
+        raise AssertionError("disabled search must not contact a provider")
+
+    monkeypatch.setattr(agent_module, "GoogleScholarClient", unexpected_request)
+    monkeypatch.setattr(search_module, "safe_urlopen", unexpected_request)
+    response = client.post("/v1/retrieve", json={**BODY, "max_web_results": 0, "max_scholar_results": 0}, headers=AUTH)
+    data = _assert_outcome(response, "no_hits")
+    assert data["google_scholar_status"] == "not_requested"
+
+
+@pytest.mark.parametrize("outcome", ["no_hits", "failed", "partial", "completed"])
+def test_scholarly_iterator_outcomes(client, real_agent, monkeypatch, caplog, outcome):
+    def publications(query):
+        if outcome in {"partial", "completed"}:
+            yield {"bib": {"title": "Retained paper", "author": "Jane Smith"}, "pub_url": "https://e.test/paper"}
+        if outcome != "no_hits":
+            raise RuntimeError("provider detail must not leak")
+
+    monkeypatch.setattr(scholar_module, "HAS_SCHOLARLY", True)
+    monkeypatch.setattr(scholar_module, "scholarly", SimpleNamespace(search_pubs=publications))
+    monkeypatch.setattr(scholar_module.GoogleScholarClient, "_rate_limit", lambda self: None)
+    response = client.post("/v1/retrieve", json={
+        **BODY, "max_web_results": 0, "max_scholar_results": 1 if outcome == "completed" else 5,
+    }, headers=AUTH)
+    failed = outcome in {"failed", "partial"}
+    data = _assert_outcome(response, outcome, *(["google_scholar"] if failed else []))
+    assert data["google_scholar_status"] == ("failed" if failed else "completed")
+    assert [p["title"] for p in data["scholar_papers"]] == (
+        ["Retained paper"] if outcome in {"partial", "completed"} else []
+    )
+    assert "provider detail" not in response.text
+    assert "provider detail" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "provider_response,status",
+    [("transport", "failed"), ("unsupported", "failed"), ("no_results", "no_hits")],
+)
+def test_duckduckgo_failure_is_distinct_from_no_hits(client, real_agent, monkeypatch, provider_response, status):
+    def fetch(request, *, timeout):
+        if provider_response == "transport":
+            raise TimeoutError("private provider URL")
+        if provider_response == "unsupported":
+            return _response("<html><h1>Verify that you are human</h1></html>")
+        return _response('<html><div class="results no-results__message">No results found.</div></html>')
+
+    monkeypatch.setattr(search_module, "safe_urlopen", fetch)
     response = client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0}, headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["google_scholar_status"] == "not_requested"
+    _assert_outcome(response, status, *(["web_search"] if status == "failed" else []))
+    assert "private provider URL" not in response.text
 
 
-def test_completed_scholar_search_with_no_matches_is_not_unavailable(client, monkeypatch):
-    class EmptyScholar:
-        def search(self, topic, *, limit):
-            return []
+def test_web_query_failures_keep_hits_from_other_queries(client, real_agent, monkeypatch):
+    first = "https://e.test/first"
+    last = "https://e.test/last"
+    responses = iter([_ddg_hits(first), TimeoutError(), _ddg_hits(first, last)])
 
-    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
-    monkeypatch.setattr(agent_module, "GoogleScholarClient", EmptyScholar)
-    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
-                        lambda self, result, queries: None)
-    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["google_scholar_status"] == "completed"
-    assert response.json()["scholar_papers"] == []
+    def fetch(request, *, timeout):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(search_module, "safe_urlopen", fetch)
+
+    async def unexpected_crawl(*args, **kwargs):
+        raise AssertionError("disabled crawling must not contact a provider")
+
+    monkeypatch.setattr(crawler_module.WebCrawler, "crawl_many", unexpected_crawl)
+    response = client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0, "max_crawl_urls": 0}, headers=AUTH)
+    data = _assert_outcome(response, "partial", "web_search")
+    assert [r["url"] for r in data["web_results"]] == [first, last]
 
 
-def test_failed_scholar_search_is_not_reported_as_completed(client, monkeypatch):
-    class BrokenScholar:
-        def search(self, topic, *, limit):
-            raise RuntimeError("search service unavailable")
+@pytest.mark.parametrize(
+    "tavily_response, fallback_html, status, web_urls",
+    [
+        ({"results": []}, None, "no_hits", []),
+        ({"unexpected": []}, "<h1>Failed upstream</h1>", "failed", []),
+        ({"unexpected": []}, '<div class="no-results">No results found.</div>', "no_hits", []),
+        ({"results": [{"title": "Paper", "url": "https://e.test/paper"}, {}]}, None, "partial", ["https://e.test/paper"]),
+    ],
+)
+def test_tavily_empty_results_and_unsupported_responses(
+    client, real_agent, monkeypatch, tavily_response, fallback_html, status, web_urls,
+):
+    def fallback(*args, **kwargs):
+        assert fallback_html is not None
+        return _response(fallback_html)
 
-    monkeypatch.setattr(retrieval_api, "WebSearchAgent", agent_module.WebSearchAgent)
-    monkeypatch.setattr(agent_module, "GoogleScholarClient", BrokenScholar)
-    monkeypatch.setattr(agent_module.WebSearchAgent, "_run_web_search",
-                        lambda self, result, queries: None)
-    response = client.post("/v1/retrieve", json=BODY, headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["google_scholar_status"] == "failed"
+    monkeypatch.setenv("TAVILY_API_KEY", "mock-key")
+    monkeypatch.setitem(sys.modules, "tavily", SimpleNamespace(
+        TavilyClient=lambda **kw: SimpleNamespace(search=lambda **query: tavily_response),
+    ))
+    monkeypatch.setattr(search_module, "safe_urlopen", fallback)
+    response = client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0, "max_crawl_urls": 0}, headers=AUTH)
+    data = _assert_outcome(response, status, *(["web_search"] if status in {"failed", "partial"} else []))
+    assert [r["url"] for r in data["web_results"]] == web_urls
+
+
+def test_returned_crawl_and_pdf_failures_are_unique_and_do_not_discard_hits(client, real_agent, monkeypatch, caplog):
+    web_url, pdf_url = "https://e.test/web", "https://e.test/paper.pdf"
+    urls = [
+        web_url, "https://e.test/failed", "https://e.test/unavailable",
+        pdf_url, "https://e.test/invalid.pdf", "https://e.test/timeout.pdf",
+    ]
+    monkeypatch.setattr(search_module, "safe_urlopen", lambda *a, **kw: _ddg_hits(*urls))
+    monkeypatch.setattr(crawler_module, "check_url_ssrf", lambda url: "")
+    monkeypatch.setattr(pdf_module, "check_url_ssrf", lambda url: "")
+
+    class Crawl4AI:
+        def __init__(self, *, config):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def arun(self, *, url, config):
+            if url == web_url:
+                return SimpleNamespace(success=True, markdown="A useful section. " * 10, title="Crawled")
+            if url.endswith("/unavailable"):
+                return SimpleNamespace(success=True, status_code=503, markdown="Service unavailable. " * 10)
+            return SimpleNamespace(success=False, error_message="private crawl detail")
+
+    def download(request, *, timeout):
+        if request.full_url.endswith("/timeout.pdf"):
+            raise OSError("private download detail")
+        return _response(b"paper" if request.full_url == pdf_url else b"not a PDF")
+
+    pdf_text = "Successfully extracted content. " * 10
+
+    class Document:
+        page_count = 1
+        metadata = {"title": "Extracted paper"}
+
+        def __getitem__(self, index):
+            return SimpleNamespace(get_text=lambda: pdf_text)
+
+    def open_pdf(path):
+        if Path(path).read_bytes() != b"paper":
+            raise ValueError("private parse detail")
+        return nullcontext(Document())
+
+    monkeypatch.setitem(sys.modules, "crawl4ai", SimpleNamespace(
+        AsyncWebCrawler=Crawl4AI, CrawlerRunConfig=SimpleNamespace, BrowserConfig=SimpleNamespace,
+    ))
+    monkeypatch.setattr(pdf_module, "safe_urlopen", download)
+    monkeypatch.setattr(pdf_module, "HAS_FITZ", True)
+    monkeypatch.setattr(pdf_module, "fitz", SimpleNamespace(open=open_pdf))
+    response = client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0}, headers=AUTH)
+    data = _assert_outcome(response, "partial", "crawl", "pdf_extraction")
+    assert [r["url"] for r in data["web_results"]] == urls
+    assert [r["url"] for r in data["crawled_pages"]] == [web_url]
+    assert [(r["url"], r["text"]) for r in data["pdf_extractions"]] == [(pdf_url, pdf_text)]
+    assert "private" not in response.text
+    assert "private" not in caplog.text
 
 
 def test_pdf_url_comes_from_path_and_failed_extractions_are_dropped(client, fake_agent):

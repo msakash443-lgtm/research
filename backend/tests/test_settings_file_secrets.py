@@ -8,15 +8,19 @@ SECRET = "file-secret-value-that-is-long-enough-1234"
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("SESSION_SECRET", "SESSION_SECRET_FILE", "DATABASE_URL", "DATABASE_URL_FILE", "LLM_API_KEY_FILE", "LLM_MODEL_FILE"):
+    for name in (
+        "SESSION_SECRET", "SESSION_SECRET_FILE", "DATABASE_URL", "DATABASE_URL_FILE",
+        "LLM_API_KEY_FILE", "LLM_MODEL_FILE", "EMBEDDING_API_KEY", "EMBEDDING_API_KEY_FILE",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_secret_is_read_from_file_and_newline_stripped(monkeypatch, tmp_path):
-    path = tmp_path / "session_secret"
+@pytest.mark.parametrize("name", ["SESSION_SECRET", "EMBEDDING_API_KEY"])
+def test_secret_is_read_from_file_and_newline_stripped(monkeypatch, tmp_path, name):
+    path = tmp_path / name.lower()
     path.write_text(SECRET + "\n", encoding="utf-8")
-    monkeypatch.setenv("SESSION_SECRET_FILE", str(path))
-    assert Settings(_env_file=None).session_secret.get_secret_value() == SECRET
+    monkeypatch.setenv(f"{name}_FILE", str(path))
+    assert getattr(Settings(_env_file=None), name.lower()).get_secret_value() == SECRET
 
 
 def test_database_url_can_come_from_file(monkeypatch, tmp_path):

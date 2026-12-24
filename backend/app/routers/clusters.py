@@ -1,6 +1,6 @@
 """Thematic clusters (M3.8.1): ask for a clustering, read the results, rename a cluster.
 
-Clustering is off until an embedding model is configured (EMBEDDING_MODEL); while off, asking for one
+Clustering is off until an embedding model and revision are configured; while off, asking for one
 is refused with 409 and nothing is queued. Labels are written only by people.
 """
 
@@ -22,7 +22,7 @@ from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_acce
 from app.models import Artifact, Cluster, ClusterRun, Project, Source, User, utcnow
 from app.task_handlers import THEMATIC_CLUSTERING
 from app.task_queue import enqueue_task
-from app.thematic_clusters import ARTIFACT_KIND, MAX_K, MIN_K, ai_clusterable_sources
+from app.thematic_clusters import ARTIFACT_KIND, EMBEDDING_SPACE_REQUIRED, MAX_K, MIN_K, ai_clusterable_sources
 
 router = APIRouter(prefix="/projects/{project_id}/clusters", tags=["clusters"])
 
@@ -125,6 +125,8 @@ def request_clustering(
     require_ai_on(project, embeddings=True)
     if not settings.embedding_model:
         raise HTTPException(status.HTTP_409_CONFLICT, "Thematic clustering is off: no embedding model is configured (EMBEDDING_MODEL).")
+    if not (settings.embedding_model_revision or "").strip():
+        raise HTTPException(status.HTTP_409_CONFLICT, EMBEDDING_SPACE_REQUIRED)
     n = len(ai_clusterable_sources(db, project))
     if n < payload.k:
         raise HTTPException(

@@ -1,38 +1,30 @@
-// Local draft of the section being written (X.31.4). The editor writes it to IndexedDB before every network save, so a
-// crash or a closed tab loses at most the last couple of seconds. It is per browser: the server never reads it, and it
-// is unencrypted on the device. Every call is wrapped: if storage is unavailable the editor still saves to the server
-// and says so, instead of failing.
-const DB_NAME = "research-workspace";
-const STORE = "drafts";
+import { DRAFT_STORE, importLegacyDrafts, workspaceTransaction } from "../workspaceDb.js";
 
-function openDb() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "document_id" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+// Sequence operations for a section in this tab so reopening it immediately after navigation
+// cannot read before the departing editor's last checkpoint commits.
+const pending = new Map();
+let initialized;
+
+function run(documentId, mode, action) {
+  const prior = pending.get(documentId);
+  const next = Promise.resolve(prior).catch(() => {}).then(async () => {
+    initialized ??= importLegacyDrafts().catch((error) => {
+      initialized = undefined;
+      throw error;
+    });
+    await initialized;
+    return workspaceTransaction(DRAFT_STORE, mode, (tx) => action(tx.objectStore(DRAFT_STORE)));
+  }).finally(() => {
+    if (pending.get(documentId) === next) pending.delete(documentId);
   });
-}
-
-function run(mode, action) {
-  return openDb().then((db) => new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE, mode);
-    const request = action(transaction.objectStore(STORE));
-    transaction.oncomplete = () => {
-      db.close();
-      resolve(request ? request.result : undefined);
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(transaction.error);
-    };
-  }));
+  pending.set(documentId, next);
+  return next;
 }
 
 // Returns true when the draft is on disk.
 export async function saveDraft(draft) {
   try {
-    await run("readwrite", (store) => store.put(draft));
+    await run(draft.document_id, "readwrite", (store) => store.put(draft));
     return true;
   } catch {
     return false;
@@ -41,16 +33,21 @@ export async function saveDraft(draft) {
 
 export async function loadDraft(documentId) {
   try {
-    return (await run("readonly", (store) => store.get(documentId))) || null;
+    return (await run(documentId, "readonly", (store) => store.get(documentId))) || null;
   } catch {
     return null;
   }
 }
 
-export async function clearDraft(documentId) {
+export async function clearDraft(documentId, clientSaveId) {
   try {
-    await run("readwrite", (store) => store.delete(documentId));
+    await run(documentId, "readwrite", (store) => {
+      const row = store.get(documentId);
+      row.onsuccess = () => {
+        if (row.result?.client_save_id === clientSaveId) store.delete(documentId);
+      };
+    });
   } catch {
-    // Nothing to do: a stale draft is caught on the next open by comparing it with the saved version.
+    // If local storage fails, compare this draft with the server version on the next open.
   }
 }

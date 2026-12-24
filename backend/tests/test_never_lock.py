@@ -7,7 +7,6 @@ The read endpoints are taken from the live route table, so a new GET route is co
 import uuid
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import artifacts as art
@@ -15,6 +14,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
 from app.models import GateStatus, OwnPaperLookup, Project, ProjectStage, Task, TaskStatus
+from tests.api_helpers import sign_in
 
 
 STAGES = list(ProjectStage)
@@ -61,8 +61,7 @@ READ_PATHS = _project_read_paths()
 @pytest.fixture
 def world():
     tag = uuid.uuid4().hex[:8]
-    client = TestClient(app)
-    client.post("/api/auth/development/login", json={"email": f"nolock-{tag}@example.com", "display_name": "N"})
+    client = sign_in(f"nolock-{tag}@example.com", "N")
     project_id = client.post("/api/projects", json={"title": "Never lock"}).json()["id"]
     lookup_task_id = uuid.uuid4()  # a resolved own-paper lookup so GET .../sources/own/lookup?task_id= has something to read
     with SessionLocal() as db:

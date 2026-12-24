@@ -34,6 +34,30 @@ def test_capture_requires_authentication():
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("bound", [False, True], ids=["legacy-unbound", "different-account"])
+def test_capture_and_edit_require_the_account_bound_to_the_request(bound):
+    alice = sign_in("offline-alice@example.com")
+    bob = sign_in("offline-bob@example.com")
+    payload = {"client_id": "account-bound", "kind": "typed", "body": "Queued note"}
+    note_id = bob.post("/api/notes", json={**payload, "client_id": "existing"}).json()["id"]
+    headers = {"X-Capture-Owner": alice.user_id} if bound else {}
+    stale = TestClient(app, cookies=bob.cookies)
+
+    response = stale.post("/api/notes", json=payload, headers=headers)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "capture_account_mismatch"
+    response = stale.patch(f"/api/notes/{note_id}", json={"body": "Queued edit", "base_revision": 1}, headers=headers)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "capture_account_mismatch"
+    assert [note["id"] for note in bob.get("/api/notes").json()] == [note_id]
+    assert bob.get(f"/api/notes/{note_id}").json()["revision"] == 1
+
+    original = alice.post("/api/notes", json=payload)
+    assert original.status_code == 201
+    assert original.json()["owner_id"] == alice.user_id
+    assert alice.post("/api/notes", json=payload).json()["id"] == original.json()["id"]
+
+
 def test_capture_is_audited():
     client = sign_in("capture2@example.com")
     note_id = client.post("/api/notes", json={"client_id": "c1", "kind": "typed", "body": "An idea"}).json()["id"]
