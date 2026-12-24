@@ -47,3 +47,8 @@ def test_local_compose_routes_web_and_worker_to_owner_selected_ollama_model():
     assert lines.count("      LOCAL_LLM_API_BASE_URL: http://host.docker.internal:11434/v1") == 2
     assert lines.count("      LOCAL_LLM_MODEL: qwen2.5:latest") == 2
     assert lines.count("      EXTRACTION_LOCAL_LLM_MODEL: qwen2.5:latest") == 2
+
+
+def test_a_worker_that_refuses_to_start_is_restarted():
+    # The worker exits while the schema is missing or behind; without this it stays down after the migration.
+    assert _compose()["services"]["worker"]["restart"] == "unless-stopped"

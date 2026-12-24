@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,20 @@ from app.models import Base
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
+logger = logging.getLogger(__name__)
+
+
+@cache  # once per process: readiness probes repeat every few seconds
+def _warn_unknown_revision(revision: str) -> None:
+    logger.warning(
+        "Database revision %s is newer than or unknown to this release; continuing because every application "
+        "table exists.", revision,
+    )
+
+
+def _has_application_tables(inspector: Any) -> bool:
+    return Base.metadata.tables.keys() <= set(inspector.get_table_names())
+
 
 def script_directory() -> ScriptDirectory:
     config = Config(str(ALEMBIC_INI))
@@ -25,7 +41,8 @@ def database_migration_status(engine: Engine, *, allow_unversioned: bool = False
     """Return the schema issue, or None when usable. Database errors propagate to the caller.
 
     Only AUTO_CREATE_SCHEMA development/test databases may omit the Alembic version table.
-    A stamped database always has to match the single code head.
+    A stamped database must be at the single code head, or at a revision this release does not know
+    while still holding all its tables: a release job has migrated ahead, or the release was rolled back.
     """
     with engine.connect() as connection:
         inspector = inspect(connection)
@@ -53,6 +70,9 @@ def database_migration_status(engine: Engine, *, allow_unversioned: bool = False
                 # Compare whole histories: a path between the two revisions skips the other side of a merge.
                 history = {step.revision for step in script.walk_revisions(head=head)}
                 if db_revision not in history:
+                    if _has_application_tables(inspector):
+                        _warn_unknown_revision(db_revision)
+                        return None
                     return {"message": "database Alembic revision does not match this release; verify the database and release versions."}
                 behind = len(history - {step.revision for step in script.walk_revisions(head=db_revision)})
                 return {
@@ -63,6 +83,6 @@ def database_migration_status(engine: Engine, *, allow_unversioned: bool = False
                 }
 
         # A version stamp alone doesn't prove that any application tables exist.
-        if not Base.metadata.tables.keys() <= set(inspector.get_table_names()):
+        if not _has_application_tables(inspector):
             return {"message": "database is missing application tables; verify schema initialization and migration history."}
     return None

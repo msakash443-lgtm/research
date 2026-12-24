@@ -238,6 +238,11 @@ class WebCrawler:
         resp = safe_urlopen(req, timeout=self.timeout)
         try:
             content_type = resp.headers.get("Content-Type", "")
+            media_type = content_type.partition(";")[0].strip().lower()
+            if media_type and not (media_type.startswith("text/") or media_type == "application/xhtml+xml"):
+                # Not a page (e.g. a PDF at a URL without ".pdf"): nothing to read, so keep the search
+                # snippet. Not a crawl failure, which would stop synthesis.
+                return CrawlResult(url=url, success=True, elapsed_seconds=time.monotonic() - t0)
             raw = read_capped(resp, self.max_download_bytes)
         finally:
             resp.close()

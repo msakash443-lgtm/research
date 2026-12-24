@@ -108,7 +108,8 @@ def _parse_result(data: Any) -> ArcRetrievalResult:
 
 
 def _text(value: Any) -> str | None:
-    return value.strip() or None if isinstance(value, str) else None
+    # PostgreSQL text cannot hold NUL, which binary content fetched as a page contains.
+    return value.replace("\x00", "").strip() or None if isinstance(value, str) else None
 
 
 def _http_url(value: Any) -> str | None:
@@ -119,13 +120,13 @@ def _http_url(value: Any) -> str | None:
 def _authors(value: Any) -> list[str] | None:
     if not isinstance(value, list):
         return None
-    names = [name.strip() for name in value if isinstance(name, str) and name.strip()]
+    names = [name for item in value if (name := _text(item))]
     return names or None
 
 
 def _doi(value: Any) -> str | None:
     try:
-        return normalize_doi(value) if isinstance(value, str) else None
+        return normalize_doi(_text(value)) if _text(value) else None
     except ValueError:
         return None  # a malformed DOI from the service is dropped, never stored
 

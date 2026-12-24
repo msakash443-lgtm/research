@@ -5,11 +5,15 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** Web retrieval no longer fails a research run when a fetched page contains binary data. Non-text responses are not read as pages; the search snippet is kept.
+- **Fixed:** A release stays ready, and its worker starts, when the database has been migrated ahead of it and its tables are present, so migration jobs and rollbacks no longer take it down.
+- **Fixed:** The Docker Compose worker restarts until the database schema is ready, instead of staying stopped.
+- **Fixed:** While recovered manuscript text is waiting for Use or Discard, the section is read only, so typing can no longer overwrite it.
 - **Fixed:** Thematic clustering no longer mixes cached embeddings from different endpoints or model revisions. Set `EMBEDDING_MODEL_REVISION` before running clustering; previously saved clusters remain available.
 - **Security:** Embedding endpoints no longer inherit the chat API key by default. Configure a dedicated embedding key, or explicitly opt in to sharing the chat key when embeddings use the chat endpoint.
 - **Fixed:** Incomplete web or Scholar retrieval stops research synthesis instead of silently falling back to saved evidence. Partial discoveries are kept for review; successful searches with no hits are recorded separately.
 - **Fixed:** Research synthesis uses only eligible, verified sources with evidence excerpts. New web and Scholar discoveries stay available for review without being sent to the synthesis model before verification.
-- **Security:** Updated the PDF parser to `pypdf` 7.2.0 to fix CVE-2026-150312.
+- **Security:** Updated the PDF parser to `pypdf` 7.4.2 to fix CVE-2026-150312 and GHSA-rvrg-hgq3-7xhv (large memory use when decoding streams).
 - **Fixed:** Offline captures replay in the order they were queued, even when two are saved in the same millisecond or the device clock moves backward.
 - **Fixed:** ARC retrieval keeps crawled-page and PDF text when it matches a web search hit, instead of saving only the snippet. Existing sources are not overwritten.
 - **Fixed:** Local-model-only projects cannot send research questions to automated web or scholar search. Runs still queued when the project switches to local-only are refused and logged.
@@ -17,7 +21,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 - **Fixed:** Unsaved manuscript drafts kept in the browser are offered only to the account that wrote them, so co-authors sharing a browser cannot see, replace or discard each other's text. Drafts kept before this update have no recorded author: they stay on the device but are no longer offered. Save open sections before updating.
 - **Fixed:** Manuscript edits made during a pending save survive navigation. Confirming an older save no longer clears newer unsaved text.
 - **Fixed:** If someone signs in to a different account in another tab, an open manuscript section can no longer save or restore under that account. The text stays on the device and is sent when the original account signs in again.
-- **Security:** The replication package no longer lists n8n notification credentials (token names and hashes).
+- **Security:** The replication package no longer includes n8n token records, which hold token hashes. The audit log in the package still names each token that was created.
 - **Fixed:** Offline captures and note edits sync only to the account that created them. Older pending captures without an identified owner stay on the device and are never synced automatically.
 - **Fixed:** Google sign-in no longer links an unfamiliar Google account just because it has the same verified email. Established sign-ins still work; recovery links require explicit operator approval and are audited.
 - **Fixed:** `/ready` and the worker refuse empty or incompatible database schemas instead of treating a successful connection as readiness. `/health` remains a liveness probe.

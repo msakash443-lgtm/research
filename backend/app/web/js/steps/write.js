@@ -11,6 +11,7 @@ import { clearDraft, loadDraft, saveDraft } from "../editor/draft.js";
 import { planConflictResolution, textOf } from "../editor/conflictLogic.js";
 import { flagsFor, institutionalCheck, summaryLine } from "../similarityLogic.js";
 import { sourceFlagsPlugin, unlinkedRanges } from "../editor/sourceFlags.js";
+import { RECOVERY_DECIDED, recoveryKey, recoveryLock } from "../editor/recoveryLock.js";
 import { citableSources, citedIdsIn, pickerMatches, sourceLabel } from "../sourcePanelLogic.js";
 import { matchingNumbers, numberLabel, runLabel, statAttrs } from "../numberPanelLogic.js";
 import { renderReport } from "../provenanceReport.js";
@@ -378,6 +379,16 @@ async function openSection(root, ctx, section, isCurrent) {
     s.view = null;
   };
 
+  // A local copy that differs from the saved version is offered back. Until the person decides, the document is
+  // locked: any change would be checkpointed over the only stored copy of that text.
+  const draftDoc = draft ? safeDoc(draft.content_json) : null;
+  const draftSaved = draft && (latest?.client_save_id === draft.client_save_id || draftDoc?.eq(doc));
+  const awaitingRecovery = () => {
+    if (!recoveryKey.getState(s.view.state)) return false;
+    toast("Choose what to do with your unsaved text first.");
+    return true;
+  };
+
   const keys = {
     "Mod-z": PM.history.undo,
     "Mod-y": PM.history.redo,
@@ -394,6 +405,7 @@ async function openSection(root, ctx, section, isCurrent) {
       PM.keymap.keymap(PM.commands.baseKeymap),
       provenancePlugin({ actor: me }),
       sourceFlagsPlugin({ onAt: openSourcesForAt }),
+      recoveryLock(Boolean(draftDoc) && !draftSaved),
       PM.dropcursor.dropCursor(),
       PM.gapcursor.gapCursor(),
     ],
@@ -403,10 +415,12 @@ async function openSection(root, ctx, section, isCurrent) {
     editable: () => ctx.canWrite,
     attributes: { role: "textbox", "aria-multiline": "true", "aria-label": `Text of ${section.title}`, class: "write-prose" },
     dispatchTransaction(tr) {
-      const next = s.view.state.apply(tr);
+      const previous = s.view.state;
+      const next = previous.apply(tr);
       s.view.updateState(next);
       const meta = tr.getMeta(PROVENANCE_META);
-      if (tr.docChanged && meta !== "load") markDirty();
+      // `next` is `previous` when the recovery lock refused the transaction.
+      if (next !== previous && tr.docChanged && meta !== "load") markDirty();
       if (meta === "resolve") {
         renderPanel();
         save();
@@ -417,9 +431,7 @@ async function openSection(root, ctx, section, isCurrent) {
 
   // Drafts: a local copy is offered back, never loaded without the person asking.
   if (draft) {
-    const draftDoc = safeDoc(draft.content_json);
-    const same = latest?.client_save_id === draft.client_save_id || draftDoc?.eq(doc);
-    if (same) {
+    if (draftSaved) {
       void clearDraft(me, section.id, draft.client_save_id);
     } else if (draftDoc) {
       const older = draft.base_number !== base;
@@ -430,19 +442,24 @@ async function openSection(root, ctx, section, isCurrent) {
       const warning = older
         ? " It is from before the latest saved version. Using it replaces the current text here, but the current version stays in Versions."
         : "";
+      const locked = ctx.canWrite ? " The section is read only until you choose." : "";
       banner.replaceChildren(
-        el("span", { text: kept + warning }),
+        el("span", { text: kept + warning + locked }),
         useIt,
         discard,
       );
       banner.hidden = false;
-      useIt.addEventListener("click", () => {
-        replaceText(draftDoc, { dirty: true });
+      const decided = () => {
+        s.view?.dispatch(s.view.state.tr.setMeta(RECOVERY_DECIDED, true));
         banner.hidden = true;
+      };
+      useIt.addEventListener("click", () => {
+        decided();
+        replaceText(draftDoc, { dirty: true });
       });
       discard.addEventListener("click", async () => {
         await clearDraft(me, section.id, draft.client_save_id);
-        banner.hidden = true;
+        decided();
       });
     }
   }
@@ -576,7 +593,7 @@ async function openSection(root, ctx, section, isCurrent) {
   }
 
   function insertCite(source) {
-    if (!ctx.canWrite || !s.view) return;
+    if (!ctx.canWrite || !s.view || awaitingRecovery()) return;
     const { state } = s.view;
     const { empty, from } = state.selection;
     let tr = state.tr;
@@ -636,7 +653,7 @@ async function openSection(root, ctx, section, isCurrent) {
   }
 
   function insertStat(option) {
-    if (!ctx.canWrite || !s.view) return;
+    if (!ctx.canWrite || !s.view || awaitingRecovery()) return;
     const tr = s.view.state.tr.replaceSelectionWith(schema.nodes.stat.create(statAttrs(option)), false).scrollIntoView();
     s.view.dispatch(tr);
     s.view.focus();
@@ -1027,6 +1044,7 @@ async function openSection(root, ctx, section, isCurrent) {
   // Replaces the selected text with the accepted wording. The text is labelled ai_edited (editor/provenance.js) and
   // the old wording stays in the previous version, so the record shows what changed and who chose it.
   function insertAccepted(suggestion) {
+    if (awaitingRecovery()) return;
     const { from, to } = s.view.state.selection;
     if (from === to) return toast("Select the sentence you want to replace first.");
     if (!s.view.state.doc.resolve(from).sameParent(s.view.state.doc.resolve(to))) return toast("Select text within one paragraph.");
@@ -1042,6 +1060,7 @@ async function openSection(root, ctx, section, isCurrent) {
   // is labelled ai_suggested (editor/provenance.js), not ai_edited, because it is AI wording inserted whole, not an
   // edit of the researcher's own words (Q27: the researcher must still choose to keep it, same as any suggestion).
   function insertDraftAccepted(suggestion) {
+    if (awaitingRecovery()) return;
     const pos = s.view.state.selection.to;
     const paragraph = schema.nodes.paragraph.create(null, schema.text(suggestion.accepted_text));
     const tr = s.view.state.tr
@@ -1078,6 +1097,7 @@ async function openSection(root, ctx, section, isCurrent) {
   }
 
   function resolve(sid, paste) {
+    if (awaitingRecovery()) return;
     s.view.dispatch(resolvePaste(s.view.state, sid, paste));
   }
 

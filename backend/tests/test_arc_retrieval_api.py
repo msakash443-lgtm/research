@@ -465,3 +465,23 @@ def test_a_failed_retrieval_never_logs_the_research_topic(client, fake_agent, ca
     assert response.status_code == 502
     assert "female labour participation" not in caplog.text
     assert "Retrieval failed" in caplog.text
+
+
+def test_a_non_text_response_is_not_read_as_a_page_and_does_not_fail_the_crawl(client, real_agent, monkeypatch):
+    pdf_url, page_url = "https://e.test/pdf/2301.00001", "https://e.test/page"
+    monkeypatch.setattr(search_module, "safe_urlopen", lambda *a, **kw: _ddg_hits(pdf_url, page_url))
+    monkeypatch.setattr(crawler_module, "check_url_ssrf", lambda url: "")
+    monkeypatch.setitem(sys.modules, "crawl4ai", None)  # the urllib fallback
+
+    def fetch(request, *, timeout):
+        is_pdf = request.full_url == pdf_url
+        response = _response(("%PDF-1.5 \x00 binary " if is_pdf else "<p>A useful section.</p>") * 20)
+        response.headers = {"Content-Type": "application/pdf" if is_pdf else "text/html; charset=utf-8"}
+        return response
+
+    monkeypatch.setattr(crawler_module, "safe_urlopen", fetch)
+
+    data = _assert_outcome(client.post("/v1/retrieve", json={**BODY, "max_scholar_results": 0}, headers=AUTH), "completed")
+
+    assert [page["url"] for page in data["crawled_pages"]] == [page_url]
+    assert [hit["url"] for hit in data["web_results"]].count(pdf_url) >= 1

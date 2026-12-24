@@ -631,3 +631,26 @@ def test_manual_sources_cannot_use_retrieval_types(source_type):
 
     assert response.status_code == 422
     assert client.get(f"/api/projects/{project_id}/sources").json() == []
+
+
+def test_nul_bytes_in_retrieved_text_are_stripped_instead_of_failing_the_run(arc_enabled, monkeypatch):
+    _mock_arc_http(monkeypatch, _envelope(
+        "completed",
+        web_results=[{"title": "Ti\x00tle", "url": "https://e.test/pdf/1", "content": "snippet"}],
+        crawled_pages=[{"url": "https://e.test/pdf/1", "markdown": "%PDF \x00\x01 text"}],
+        scholar_papers=[{"title": "Paper", "authors": ["A\x00 Author", "\x00"], "abstract": "\x00"}],
+    ))
+    client, project_id = development_client()
+
+    response = client.post(
+        f"/api/projects/{project_id}/research-runs", json={"question": QUESTION, "use_web_retrieval": True}
+    )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "needs_sources"  # the run finished; the discoveries await review
+    with SessionLocal() as db:
+        sources = {s.title: s for s in db.query(Source).filter(Source.project_id == uuid.UUID(project_id))}
+        assert set(sources) == {"Title", "Paper"}
+        assert sources["Paper"].authors == ["A Author"]
+        excerpt = db.query(SourceExcerpt).filter(SourceExcerpt.source_id == sources["Title"].id).one()
+        assert excerpt.content == "%PDF \x01 text"

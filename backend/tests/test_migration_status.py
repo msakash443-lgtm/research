@@ -150,3 +150,27 @@ def test_migrated_schema_is_ready_and_worker_completes_a_task(monkeypatch, migra
         task = db.get(Task, task_id)
         assert task.status == TaskStatus.completed
         assert task.attempts == 1
+
+
+@pytest.mark.real_db  # /ready and the worker query the app engine
+def test_an_older_release_stays_ready_when_the_database_has_moved_ahead(monkeypatch, caplog):
+    """A release job migrates while this release still serves, and a rollback keeps the newer schema."""
+    with database.engine.begin() as connection:
+        connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+        connection.execute(text("INSERT INTO alembic_version VALUES ('29990101_9999')"))
+    try:
+        monkeypatch.setattr(main.settings, "auto_create_schema", False)
+        monkeypatch.setattr(worker_healthcheck, "worker_process_alive", lambda: True)
+        started = []
+        monkeypatch.setattr(worker, "run_forever", lambda _: started.append(True))
+        monkeypatch.setattr(worker, "_install_shutdown_handlers", lambda _: None)
+
+        response = TestClient(main.app).get("/ready")
+
+        assert response.status_code == 200
+        assert worker.main() == 0 and started == [True]
+        assert worker_healthcheck.main() == 0
+        assert "29990101_9999" in caplog.text
+    finally:
+        with database.engine.begin() as connection:
+            connection.execute(text("DROP TABLE alembic_version"))

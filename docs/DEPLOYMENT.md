@@ -59,6 +59,10 @@ alembic -c /app/alembic.ini upgrade head
 Never rely on `Base.metadata.create_all()` in production. Set `AUTO_CREATE_SCHEMA=false`.
 `/health` stays live even if PostgreSQL is unavailable. `/ready` returns HTTP 503 and the worker
 exits before polling unless the database has the release's Alembic revision and application tables.
+A revision the release does not know is accepted, with a logged warning, when every table it needs
+exists, so running instances stay ready during the next release's migration job and a rollback to the
+prior image works. This relies on migrations staying backward-compatible. Run the worker under a
+restart policy (the Compose file uses `unless-stopped`) so it recovers once the schema is ready.
 Use the reported reason to identify the correct database and release; don't stamp an empty or
 incompatible database as current. For local `AUTO_CREATE_SCHEMA=true` use without Alembic, start
 web and wait for `/ready` before starting the worker on a fresh database.
