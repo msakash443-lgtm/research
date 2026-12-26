@@ -54,6 +54,7 @@ MAX_URL_CHARS = 500
 MAX_LOCATOR_CHARS = 255
 MAX_TOTAL_EVIDENCE_CHARS = 24000
 MAX_ARC_SOURCES_PER_RUN = 15
+MAX_ABSTRACT_CHARS = 4000
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def _source_snapshot(source: Source) -> dict[str, Any]:
     oldest first, so a later passage (say, a PDF highlight) never hides an earlier one."""
     title = clean_untrusted(source.title, MAX_TITLE_CHARS)
     url = clean_untrusted(source.url, MAX_URL_CHARS) if source.url else None
-    excerpts = [_excerpt_snapshot(excerpt) for excerpt in source.excerpts]
+    excerpts = [_excerpt_snapshot(excerpt) for excerpt in source.excerpts if excerpt.verified_by]
     parts = [part for part in (title, url) if part is not None] + [part for _, found in excerpts for part in found]
     return {
         "id": str(source.id),
@@ -359,6 +360,7 @@ def _ingest_arc_sources(
             url=item.url,
             authors=item.authors,
             year=item.year,
+            abstract=_compact(item.abstract, MAX_ABSTRACT_CHARS) if item.source_type == "scholar" and item.abstract else None,
             source_type=item.source_type,
             origin=SOURCE_ORIGIN_RETRIEVED,
             metadata_verified=False,
@@ -652,7 +654,8 @@ def execute_research_run(
             select(Source)
             .where(
                 Source.project_id == project.id, Source.merged_into.is_(None),
-                Source.metadata_verified.is_(True), ~blocked, Source.excerpts.any(),
+                Source.metadata_verified.is_(True), ~blocked,
+                Source.excerpts.any(SourceExcerpt.verified_by.is_not(None)),
                 Source.id.not_in(locked_uuids(db, project.id, "source")),
             )
             .order_by(automated_rank, Source.created_at.desc())
@@ -676,6 +679,8 @@ def execute_research_run(
             if remaining_evidence_chars <= 0:
                 break
             snapshot = _source_snapshot(source)
+            if not snapshot["excerpts"]:
+                continue
             kept = []
             for item in snapshot["excerpts"]:
                 if remaining_evidence_chars <= 0:

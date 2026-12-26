@@ -35,6 +35,12 @@ def create_research_run(
 ):
     settings = get_settings()
     require_ai_on(project)
+    trimmed_question = payload.question.strip()
+    if payload.use_web_retrieval and len(trimmed_question) > 2000:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="ARC web-retrieval questions must be at most 2,000 characters after trimming.",
+        )
     if payload.use_web_retrieval and not settings.arc_retrieval_enabled:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -65,7 +71,7 @@ def create_research_run(
 
     run = ResearchRun(
         project_id=project.id,
-        question=payload.question.strip(),
+        question=trimmed_question,
         status=ResearchRunStatus.queued,
         use_web_retrieval=payload.use_web_retrieval,
         created_by=audit.user_actor(user),

@@ -704,6 +704,8 @@ class SourceExcerpt(Timestamped, Base):
     locator: Mapped[str | None] = mapped_column(String(255))
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
     created_by: Mapped[str | None] = mapped_column(String(100))
+    verified_by: Mapped[str | None] = mapped_column(String(100))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source: Mapped[Source] = relationship(back_populates="excerpts")
 
 

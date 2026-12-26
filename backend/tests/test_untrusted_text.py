@@ -141,7 +141,7 @@ def test_cleaning_is_idempotent():
 
 def _make_source(title="T", excerpt="E", url=None, locator=None, automated=False):
     source = Source(title=title, url=url, source_type="web_search" if automated else "article", origin="retrieved" if automated else "manual", ingest_key="arc:x:y" if automated else None)
-    source.excerpts = [SourceExcerpt(content=excerpt, locator=locator)] if excerpt is not None else []
+    source.excerpts = [SourceExcerpt(content=excerpt, locator=locator, verified_by="user:test") ] if excerpt is not None else []
     return source
 
 

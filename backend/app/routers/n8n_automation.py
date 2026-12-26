@@ -206,7 +206,7 @@ def task_events(
     prior read may appear on a retry. Advance only after the notification action succeeds.
     """
     if (after_finished_at is None) != (after_task_id is None):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Both cursor fields must be provided together")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Both cursor fields must be provided together")
     project, token_created_at = _project_for_events(project_id, request, db, authorization, x_user_id)
     statement = select(Task).where(
         Task.project_id == project.id,

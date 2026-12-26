@@ -167,7 +167,7 @@ def ai_disclosure(
     row = _report(db, project, report_id)
     template = ai_disclosure_formats.load_template()
     if style not in template["styles"]:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Unknown style. Choose one of: {', '.join(ai_disclosure_formats.style_names(template))}")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown style. Choose one of: {', '.join(ai_disclosure_formats.style_names(template))}")
     artifact = provenance_store.artifact_for(db, row)
     if artifact is not None and artifact.status == ArtifactStatus.stale:
         raise HTTPException(

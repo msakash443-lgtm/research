@@ -183,14 +183,23 @@ def mark_source_verified(
     source = db.scalar(select(Source).where(Source.id == source_id, Source.project_id == project.id, Source.merged_into.is_(None)))
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
-    if not source.reviewed_by_person:
-        upgraded = bool(source.metadata_verified)  # an automatic check a person now confirms
+    actor = audit.user_actor(user)
+    now = utcnow()
+    upgraded = bool(source.metadata_verified)
+    changed = not source.reviewed_by_person
+    if changed:
         source.metadata_verified = True
         source.verification_method = "human"
-        source.verified_at = utcnow()
-        source.verified_by = audit.user_actor(user)
+        source.verified_at = now
+        source.verified_by = actor
+    for excerpt in source.excerpts:
+        if excerpt.verified_by != actor or excerpt.verified_at is None:
+            excerpt.verified_by = actor
+            excerpt.verified_at = now
+            changed = True
+    if changed:
         audit.record(
-            db, actor=audit.user_actor(user), action="source.verified", project_id=project.id,
+            db, actor=actor, action="source.verified", project_id=project.id,
             payload={"source_id": str(source.id), "method": "human", "confirmed_automatic_check": upgraded},
         )
         project.touch()
@@ -692,6 +701,8 @@ class ExcerptRead(BaseModel):
     locator: str | None
     content_hash: str
     created_by: str | None
+    verified_by: str | None
+    verified_at: datetime | None
     created_at: datetime
 
 
@@ -703,6 +714,8 @@ def _excerpt_read(excerpt: SourceExcerpt) -> ExcerptRead:
         locator=excerpt.locator,
         content_hash=excerpt.content_hash,
         created_by=excerpt.created_by,
+        verified_by=excerpt.verified_by,
+        verified_at=excerpt.verified_at,
         created_at=excerpt.created_at,
     )
 
