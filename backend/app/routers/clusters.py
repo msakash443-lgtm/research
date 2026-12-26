@@ -130,7 +130,7 @@ def request_clustering(
     n = len(ai_clusterable_sources(db, project))
     if n < payload.k:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Clustering into {payload.k} groups needs at least {payload.k} sources; the project has {n}."
+            status.HTTP_422_UNPROCESSABLE_ENTITY, f"Clustering into {payload.k} groups needs at least {payload.k} sources; the project has {n}."
         )
     if n > settings.cluster_max_sources:
         raise HTTPException(

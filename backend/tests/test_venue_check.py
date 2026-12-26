@@ -45,6 +45,7 @@ def test_a_source_whose_issn_is_on_the_supplied_list_gets_the_flag_and_is_still_
     supply_list(c, pid)
 
     checked = automatic_check(c, pid, sid)
+    assert c.post(f"/api/projects/{pid}/sources/{sid}/verify").status_code == 200
 
     assert "predatory_venue_match" in checked["quality_flags"]
     assert checked["verification"]["venue_check"] == {

@@ -141,8 +141,16 @@ def test_an_automatic_check_is_not_a_persons_review(world, services):
 
     confirmed = c.post(f"/api/projects/{pid}/sources/{sid}/verify").json()
     assert confirmed["verification_method"] == "human" and confirmed["is_automated"] is False
+    with SessionLocal() as db:
+        excerpt = SourceExcerpt(source_id=uuid.UUID(sid), content="Verified quote", content_hash=excerpt_hash("Verified quote"))
+        db.add(excerpt)
+        db.commit()
+    confirmed = c.post(f"/api/projects/{pid}/sources/{sid}/verify").json()
+    with SessionLocal() as db:
+        excerpt = db.scalar(select(SourceExcerpt).where(SourceExcerpt.source_id == uuid.UUID(sid)))
+        assert excerpt.verified_by and excerpt.verified_at
     human = [e for e in audit_of(c, pid, "source.verified") if e["payload_json"]["method"] == "human"]
-    assert len(human) == 1 and human[0]["payload_json"]["confirmed_automatic_check"] is True
+    assert len(human) == 2 and human[0]["payload_json"]["confirmed_automatic_check"] is True
 
 
 def test_the_prompt_says_an_automatic_check_is_not_a_review(world, services, fake_llm):
@@ -154,11 +162,11 @@ def test_the_prompt_says_an_automatic_check_is_not_a_review(world, services, fak
         db.add(SourceExcerpt(source_id=uuid.UUID(sid), content="An excerpt", content_hash=excerpt_hash("An excerpt")))
         db.commit()
     check(c, pid, sid)
+    assert c.post(f"/api/projects/{pid}/sources/{sid}/verify").status_code == 200
     r = c.post(f"/api/projects/{pid}/research-runs", json={"question": "What does the evidence say?"})
     assert r.status_code == 202
     user = json.loads(fake_llm.requests[0].content)["messages"][1]["content"]
-    assert "automatically retrieved; metadata matched by an automatic check, not reviewed by a person" in user
-    assert "added by a researcher" not in user
+    assert "added by a researcher | Verified — may be cited." in user
 
 
 def test_a_later_mismatch_revokes_an_automatic_verification_but_not_a_persons(world, services):

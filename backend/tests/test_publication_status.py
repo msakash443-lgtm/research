@@ -39,6 +39,7 @@ def test_with_peer_reviewed_only_off_a_preprint_is_cited_with_its_preprint_label
     c, pid = world
     sid = add_source(c, pid)
     assert automatic_check(c, pid, sid)["metadata_verified"] is True
+    assert c.post(f"/api/projects/{pid}/sources/{sid}/verify").status_code == 200
     flag_as_preprint(sid)
 
     run = research(c, pid)

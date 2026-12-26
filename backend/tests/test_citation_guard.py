@@ -117,6 +117,7 @@ def test_a_known_good_reference_can_be_cited(world, services, fake_llm):
     c, pid = world
     sid = add_source(c, pid)
     assert automatic_check(c, pid, sid)["metadata_verified"] is True
+    assert c.post(f"/api/projects/{pid}/sources/{sid}/verify").status_code == 200
 
     run = research(c, pid)
 

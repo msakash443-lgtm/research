@@ -1,5 +1,6 @@
 import json
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,12 +75,22 @@ def test_excerpts_move_to_the_kept_source_unchanged(world):
             if e.source_id in (uuid.UUID(a), uuid.UUID(b))
         }
     assert len(before) == 2
+    with SessionLocal() as db:
+        moved = db.scalar(select(SourceExcerpt).where(SourceExcerpt.source_id == uuid.UUID(b)))
+        moved.verified_by = "user:reviewer"
+        moved.verified_at = datetime.now(timezone.utc)
+        db.commit()
 
     assert merge(c, pid, [a, b], keep=a).status_code == 200
 
     with SessionLocal() as db:
         rows = db.scalars(select(SourceExcerpt).where(SourceExcerpt.source_id == uuid.UUID(a))).all()
         assert {e.content: e.content_hash for e in rows} == before
+    with SessionLocal() as db:
+        rows = db.scalars(select(SourceExcerpt).where(SourceExcerpt.source_id == uuid.UUID(a))).all()
+        assert {e.content: e.content_hash for e in rows} == before
+        moved = next(e for e in rows if e.content == "second quote")
+        assert moved.verified_by == "user:reviewer" and moved.verified_at is not None
 
 
 def test_different_dois_and_unrelated_works_are_refused_and_change_nothing(world):

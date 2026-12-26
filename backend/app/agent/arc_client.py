@@ -32,6 +32,7 @@ class ArcRetrievedSource:
     excerpt: str | None
     locator: str | None
     doi: str | None = None
+    abstract: str | None = None
 
 
 @dataclass
@@ -186,6 +187,7 @@ def _normalize(data: dict) -> list[ArcRetrievedSource]:
                 title=title, url=_http_url(p.get("url")), authors=_authors(p.get("authors")),
                 year=_year(p.get("year")), source_type="scholar", excerpt=_text(p.get("abstract")),
                 locator="Google Scholar abstract", doi=_doi(p.get("doi")),
+                abstract=_text(p.get("abstract")),
             ))
     items.extend(fetched.values())
     return items
