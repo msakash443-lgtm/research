@@ -135,3 +135,4 @@
 20261227_0121 upload_participant_data
 20261227_0122 task_fences
 20261227_0123 analysis_run_approval
+20261228_0124 task_event_seq

@@ -17,6 +17,7 @@ from app.models import ARC_SOURCE_TYPES, AuditEvent, Project, ResearchRun, Sourc
 from app.prompt_registry import load_prompt
 from app.task_registry import TaskOwnershipLost
 from app.task_runner import run_one_task
+from app.thematic_clusters import source_text
 from app.requester_access import RequesterAccess
 from tests.api_helpers import create_source, start_research_run
 
@@ -92,6 +93,48 @@ def test_web_retrieval_is_rejected_when_not_enabled():
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Web retrieval is not enabled on this deployment."
+
+
+def test_question_limits_are_2000_trimmed_characters_with_arc_and_4000_without(arc_enabled, monkeypatch):
+    monkeypatch.setattr(arc_enabled, "run_research_inline", False)
+    client, project_id = development_client()
+    runs = f"/api/projects/{project_id}/research-runs"
+
+    def ask(question, web):
+        return client.post(runs, json={"question": question, "use_web_retrieval": web})
+
+    assert ask("q" * 2001, True).status_code == 422
+    assert ask("q" * 4001, False).status_code == 422
+    assert client.get(runs).json() == []  # refused before anything was queued
+    accepted = ask(f"  {'q' * 2000}\n", True)
+    assert accepted.status_code == 202 and accepted.json()["question"] == "q" * 2000
+    assert ask("q" * 4000, False).status_code == 202
+
+
+def test_a_scholar_abstract_is_stored_for_embedding_without_verifying_anything(arc_enabled, monkeypatch):
+    client, project_id = development_client()
+    existing = create_source(client, project_id, "Known paper", url="https://example.org/known")
+    found = [
+        ArcRetrievedSource(
+            title=title, url=url, authors=None, year=2023, source_type=kind, excerpt=text, locator=locator, abstract=text,
+        )
+        for title, url, kind, text, locator in (
+            ("Scholar paper", "https://example.org/scholar", "scholar", "Participation rose between surveys.", "Google Scholar abstract"),
+            ("Known paper", "https://example.org/known", "scholar", "Must not be added to the stored record.", "Google Scholar abstract"),
+        )
+    ]
+    monkeypatch.setattr(executor.ArcRetrievalClient, "retrieve", lambda self, topic: ArcRetrievalResult("completed", found))
+    assert client.post(
+        f"/api/projects/{project_id}/research-runs", json={"question": QUESTION, "use_web_retrieval": True}
+    ).status_code == 202
+    with SessionLocal() as db:
+        new = db.query(Source).filter_by(url="https://example.org/scholar").one()
+        # Clustering and semantic novelty both embed `source_text`.
+        assert source_text(new) == "Scholar paper\n\nParticipation rose between surveys."
+        assert new.metadata_verified is False
+        [excerpt] = new.excerpts
+        assert (excerpt.locator, excerpt.created_by, excerpt.verified_by) == ("Google Scholar abstract", "agent:arc-retrieval", None)
+        assert db.get(Source, uuid.UUID(existing)).abstract is None
 
 
 def test_local_route_rejects_web_retrieval_before_queueing(arc_enabled, monkeypatch):

@@ -11,9 +11,15 @@ from sqlalchemy import select
 
 from app.database import Base, SessionLocal
 from app.main import app
-from app.models import AuditEvent, Cluster, ClusterMember, ClusterRun, Note, ScreeningDecision, SourceEmbedding, Task
+from app.models import (
+    AiSuggestion, AuditEvent, Cluster, ClusterMember, ClusterRun, Note, Project, ScreeningDecision, SeedCheckRun, SourceEmbedding, Task,
+)
+from app.prescreen import run_prescreen
 from app.replication_export import CHILD_TABLES, EXCLUDED_TABLES, NOT_EXPORTED, project_tables, schema_revision
-from tests.api_helpers import sign_in
+from app.seed_check_runner import run_seed_check
+from app.suggestion_store import act
+from tests.api_helpers import create_source, sign_in
+from tests.test_prescreen import ScriptedLLM, answer
 
 
 @pytest.fixture
@@ -177,6 +183,94 @@ def test_an_empty_gold_set_still_gives_a_package_with_all_three_files(world):
     assert archive.read("derived/references.bib") == b""  # fixture source is unverified
     assert json.loads(archive.read("derived/recall_report.json"))["status"] == "no_gold_set"
     assert "derived/known_items.json" in archive.namelist()
+
+
+AI_RATIONALE = "Reads like an opinion piece."
+AI_TABLES = ("screening_decisions", "ai_suggestions", "ai_suggestion_events", "auto_exclude_audits", "seed_check_runs", "audit_events")
+
+
+def _ai_excludes_a_paper(world):
+    """The AI pre-screens one new paper, samples it as an auto-exclude and answers a seed check about it. Then a
+    co-reviewer decides it and accepts the AI's suggestion. The owner has not decided it."""
+    owner, pid = world["owner"], world["pid"]
+    sid = create_source(owner, pid, "Paper 1", doi="10.1000/blind")
+    assert owner.post(f"/api/projects/{pid}/seeds", json={"title": "Paper 1", "doi": "10.1000/blind"}).status_code in (200, 201)
+    reply = answer("exclude", "E1", 0.95, AI_RATIONALE)
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(pid))
+        project.ai_autoexclude_enabled = True
+        db.commit()
+        result = run_prescreen(db, project, llm=ScriptedLLM([reply]), min_confidence=0.6, actor="worker", autoexclude_sample_rate=1.0)
+        assert result.suggested == 1
+        run_seed_check(db, project, llm=ScriptedLLM([reply]), min_confidence=0.6, autoexclude_default_threshold=0.9,
+                       actor="worker", run_id=uuid.uuid4())
+        db.add(ScreeningDecision(project_id=project.id, source_id=uuid.UUID(sid), stage="title_abstract", seq=2, decision="include",
+                                 reason_code="I1", decided_by="human", decider="co-reviewer"))
+        db.commit()
+        act(db, db.scalars(select(AiSuggestion).where(AiSuggestion.target_id == sid)).one(), "accepted", "co-reviewer")
+        db.add(AuditEvent(project_id=project.id, actor="worker", action="screening.ai_failed",
+                          payload_json={"source_id": sid, "reason": "it suggested 'exclude' without an evidence quote"}))
+        db.commit()
+    return sid
+
+
+def _ai_traces(archive, sid):
+    """Which tables of the package say something about the AI's judgment on the source."""
+    suggestions = {s["id"] for s in data(archive, "ai_suggestions") if s["target_id"] == sid}
+    found = {
+        "screening_decisions": [d for d in data(archive, "screening_decisions") if d["source_id"] == sid and d["decided_by"] == "ai"],
+        "ai_suggestions": suggestions,
+        "ai_suggestion_events": data(archive, "ai_suggestion_events"),
+        "auto_exclude_audits": data(archive, "auto_exclude_audits"),
+        "seed_check_runs": data(archive, "seed_check_runs"),
+        "audit_events": {e["action"] for e in data(archive, "audit_events")} & {
+            "screening.ai_suggested", "screening.ai_failed", "screening.autoexclude_sampled", "screening.seed_check_run",
+            "suggestion.created", "suggestion.accepted"},
+    }
+    assert set(found) == set(AI_TABLES)
+    return {table for table, rows in found.items() if rows}
+
+
+@pytest.mark.parametrize("dual_screen", [False, True])
+def test_ai_screening_judgments_are_withheld_until_the_exporter_decides_the_record(world, dual_screen):
+    sid = _ai_excludes_a_paper(world)
+    with SessionLocal() as db:
+        db.get(Project, uuid.UUID(world["pid"])).dual_screen_enabled = dual_screen
+        db.commit()
+    archive = download(world)
+    assert _ai_traces(archive, sid) == set()
+    everything = "".join(archive.read(name).decode() for name in archive.namelist())
+    assert AI_RATIONALE not in everything and "without an evidence quote" not in everything
+    # The co-reviewer's own decisions stay (owner decision 2026-10-19), without the event that ties one to the AI.
+    assert [d["decision"] for d in data(archive, "screening_decisions") if d["decider"] == "co-reviewer"] == ["include", "exclude"]
+    assert "from_suggestion_id" not in everything
+    manifest = json.loads(archive.read("manifest.json"))
+    assert manifest["screening_blinding"]["ai_suggestions_withheld"] == 1
+    assert manifest["row_counts"]["ai_suggestions"] == 0 and manifest["row_counts"]["auto_exclude_audits"] == 0
+
+    decisions = f"/api/projects/{world['pid']}/screening/decisions"
+    assert world["owner"].post(decisions, json={"source_id": sid, "decision": "include", "reason_code": "I1"}).status_code == 201
+    revealed = download(world)
+    assert _ai_traces(revealed, sid) == set(AI_TABLES)
+    assert json.loads(revealed.read("manifest.json"))["screening_blinding"]["ai_suggestions_withheld"] == 0
+
+    assert world["owner"].post(f"{decisions}/undo", json={"source_id": sid}).status_code == 201
+    assert _ai_traces(download(world), sid) == set()  # taking the decision back blinds the record again
+
+
+def test_one_undecided_record_does_not_withhold_the_ai_judgments_on_decided_ones(world):
+    undecided = _ai_excludes_a_paper(world)
+    decided = create_source(world["owner"], world["pid"], "Paper 2")
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(world["pid"]))
+        run_prescreen(db, project, llm=ScriptedLLM([answer("include", "I1", 0.9)]), min_confidence=0.6, actor="worker")
+        assert db.scalar(select(SeedCheckRun.id).where(SeedCheckRun.project_id == project.id))
+    world["owner"].post(f"/api/projects/{world['pid']}/screening/decisions", json={"source_id": decided, "decision": "maybe"})
+    archive = download(world)
+    assert [d["source_id"] for d in data(archive, "screening_decisions") if d["decided_by"] == "ai"] == [decided]
+    assert [s["target_id"] for s in data(archive, "ai_suggestions")] == [decided]
+    suggested = [e["payload_json"]["source_id"] for e in data(archive, "audit_events") if e["action"] == "screening.ai_suggested"]
+    assert suggested == [decided] and undecided not in suggested
 
 
 def test_the_export_carries_kappa_and_the_conflicts_it_was_computed_from(world):

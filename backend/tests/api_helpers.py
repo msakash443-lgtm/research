@@ -12,7 +12,10 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import AnalysisPlan, AnalysisRun, DatasetVersion, Project, ScreeningDecision, Source, User
+from app.gates import ensure_gates
+from app.models import (
+    AnalysisPlan, AnalysisRun, DatasetVersion, Gate, GateCode, GateStatus, Project, ScreeningDecision, Source, User, utcnow,
+)
 
 
 def sign_in(email: str, display_name: str = "Tester") -> TestClient:
@@ -99,9 +102,18 @@ def insert_source(project_id: str, **fields) -> str:
         return str(row.id)
 
 
-def insert_analysis_run(project_id: str, output: dict, user_id: str = "u1") -> str:
-    """Id of a recorded analysis run (with its dataset and plan) whose `output_json` is `output`."""
+def insert_analysis_run(project_id: str, output: dict, user_id: str = "u1", *, under_g8: bool = True) -> str:
+    """Id of a recorded analysis run (with its dataset and plan) whose `output_json` is `output`. Approves G8 if it is not
+    approved yet and records the run under it; `under_g8=False` is for a research type without that gate."""
     with SessionLocal() as db:
+        approved_at = None
+        if under_g8:
+            ensure_gates(db, db.get(Project, uuid.UUID(project_id)))
+            gate = db.query(Gate).filter_by(project_id=uuid.UUID(project_id), code=GateCode.G8).one()
+            if gate.status != GateStatus.approved:
+                gate.status, gate.decided_by, gate.decided_at = GateStatus.approved, user_id, utcnow()
+                db.flush()
+            approved_at = gate.decided_at
         dataset = DatasetVersion(
             project_id=uuid.UUID(project_id), version_no=1, kind="raw", name="d.csv", content="a\n1\n", sha256="0" * 64,
             row_count=1, column_names=["a"], created_by=user_id,
@@ -117,7 +129,7 @@ def insert_analysis_run(project_id: str, output: dict, user_id: str = "u1") -> s
         run = AnalysisRun(
             project_id=uuid.UUID(project_id), analysis_plan_id=plan.id, dataset_id=dataset.id, plan_sha256=plan.plan_sha256,
             dataset_sha256=dataset.sha256, script_sha256="3" * 64, environment_sha256=plan.environment_sha256,
-            image="python@sha256:" + "4" * 64, output_json=output, created_by=user_id,
+            image="python@sha256:" + "4" * 64, output_json=output, created_by=user_id, g8_approved_at=approved_at,
         )
         db.add(run)
         db.commit()

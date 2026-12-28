@@ -97,7 +97,8 @@ def check_request(
 
 
 def project_excerpts(db: Session, project: Project) -> list[SourceExcerpt]:
-    """One excerpt per unlocked source, for the first `MAX_SOURCES` sources that have one."""
+    """One excerpt per unlocked source, for the first `MAX_SOURCES` sources that have one. An excerpt counts as
+    verified only if a person verified it too: a merge can bring an unverified one to a verified source (X.322)."""
     sources = db.scalars(
         select(Source).where(Source.project_id == project.id, Source.merged_into.is_(None)).order_by(Source.created_at, Source.id)
     ).all()
@@ -117,7 +118,7 @@ def project_excerpts(db: Session, project: Project) -> list[SourceExcerpt]:
                 source_id=str(source.id),
                 excerpt_id=str(excerpt.id),
                 title=source.title,
-                verified=bool(source.metadata_verified),
+                verified=source.metadata_verified and excerpt.verified_by is not None,
                 text=excerpt.content,
             )
         )

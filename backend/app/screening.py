@@ -95,6 +95,18 @@ def has_own_decision(rows: list[ScreeningDecision], decider: str) -> bool:
     return decider in human_decisions_by_decider(rows)
 
 
+def decided_keys(db: Session, project: Project, decider: str) -> set[tuple[uuid.UUID, str]]:
+    """Every (source, stage) this decider has decided: `has_own_decision` for the whole project at once."""
+    latest: dict[tuple[uuid.UUID, str], str] = {}
+    for source_id, stage, decision in db.execute(
+        select(ScreeningDecision.source_id, ScreeningDecision.stage, ScreeningDecision.decision)
+        .where(ScreeningDecision.project_id == project.id, ScreeningDecision.decided_by == "human", ScreeningDecision.decider == decider)
+        .order_by(ScreeningDecision.seq)
+    ):
+        latest[source_id, stage] = decision
+    return {key for key, decision in latest.items() if decision != UNDO}
+
+
 def adjudication(rows: list[ScreeningDecision]) -> ScreeningDecision | None:
     """The arbiter's ruling that currently settles a conflict, or None. The latest arbiter row wins; it stands only
     while no reviewer has acted since it (a later reviewer decision or undo reopens the question). Arbiter rows

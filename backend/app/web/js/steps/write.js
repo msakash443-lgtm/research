@@ -632,7 +632,7 @@ async function openSection(root, ctx, section, isCurrent) {
           el("p", { className: "small", text: multipleRuns ? `${numberLabel(option)} (run ${runLabel(option.analysis_run_id)})` : numberLabel(option) }),
           numberButton(option),
         ] }))
-        : [el("li", { className: "muted small", text: options.length ? "No number matches." : "No analysis run outputs in this project yet." })]));
+        : [el("li", { className: "muted small", text: options.length ? "No number matches." : "No results from a current analysis run. If the analysis plan (G8) was approved again, run the analysis again." })]));
     };
     search.addEventListener("input", fill);
     fill();

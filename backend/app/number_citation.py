@@ -9,6 +9,7 @@ A section's ProseMirror text inserts a computed statistic with a `stat` node: an
 - `unknown_run`: a `stat` node names an analysis run this project does not have (wrong id, deleted, or it belongs
   to another project).
 - `unresolved_number`: the run exists but `path` does not reach a real number in its stored output.
+- `superseded_number`: the number is real, but its run was not made under the G8 approval in force (X.332).
 
 Spec principle 4 / plan rule 24: "numbers come from code, not language" — a value that fails either check never
 became a computed value, so it is reported here, never silently dropped or rounded into something that looks
@@ -29,6 +30,7 @@ __all__ = ["RunFacts", "NumberReport", "stat_refs_in_order", "resolve_number", "
 class RunFacts:
     id: str
     output: dict[str, Any] | None
+    current: bool = True
 
 
 @dataclass
@@ -112,5 +114,11 @@ def check_section(content: dict[str, Any], runs: dict[str, RunFacts]) -> NumberR
         elif resolve_number(run.output, path) is None:
             report.findings.append(
                 Finding("unresolved_number", f"{run_id}:{path}", f"Inserted number's path {path!r} is not a number in that run's output")
+            )
+        elif not run.current:
+            report.findings.append(
+                Finding("superseded_number", f"{run_id}:{path}",
+                        f"Inserted number {path!r} comes from an analysis run that the current G8 approval does not cover. "
+                        "Insert it again from a current run.")
             )
     return report

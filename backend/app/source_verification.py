@@ -14,6 +14,8 @@ and DOI. This is the **only automated path** to `metadata_verified` (the other i
 * A later check that no longer matches (`mismatch`) **revokes** an automatic verification (audited
   `source.verification_revoked`). `not_found`/`unavailable` change nothing - a service not knowing a
   work, or being down, is no reason to take verification away. A person's verification is never revoked.
+* **No row is locked while the services are asked** (X.331). The source is locked afterwards, and the answer is
+  used only if it is about the metadata the source still has; if that changed meanwhile, the services are asked again.
 * A `retracted` flag from a service is added to the source's `quality_flags`.
 * The venue/ISSN is compared with the owner-supplied predatory list (X.201): a match sets the
   `predatory_venue_match` flag and `verification["venue_check"]` (list, journal, reason). A warning only.
@@ -24,6 +26,7 @@ and DOI. This is the **only automated path** to `metadata_verified` (the other i
 
 from __future__ import annotations
 
+import uuid
 from typing import Sequence
 
 from sqlalchemy import select
@@ -36,6 +39,15 @@ from app.models import Claim, ClaimEvidence, JournalCandidate, Project, Source, 
 from app.venue_check import PREDATORY_FLAG, ListedVenue, match_venue, source_issns
 
 AGENT_VERIFIER = "agent:citation-verifier"
+MAX_LOOKUPS = 3
+
+
+class SourceGone(ValueError):
+    """The source was merged away or removed while it was being checked."""
+
+
+class SourceChanging(RuntimeError):
+    """The source's metadata changed during every lookup. Checking again later can work."""
 
 
 def _venue_check(db: Session, project: Project, source: Source) -> dict | None:
@@ -48,17 +60,35 @@ def _venue_check(db: Session, project: Project, source: Source) -> dict | None:
     return match_venue(source.venue, source_issns(source.source_ids), listed) if listed else None
 
 
-def verify_source(db: Session, *, project: Project, source: Source, connectors: Sequence[Connector], requested_by: str) -> VerificationResult:
-    # Claim verification and source revocation use the same source-row lock. This makes the
-    # check-then-write sequence serial: a claim cannot become verified after revocation commits.
-    source = db.scalar(select(Source).where(Source.id == source.id, Source.project_id == project.id).with_for_update()) or source
-    reference = Reference(
-        title=source.title,
-        authors=tuple(str(a) for a in (source.authors or [])),
-        year=source.year,
-        doi=source.doi,
+def _reference(source: Source) -> Reference:
+    return Reference(
+        title=source.title, authors=tuple(str(a) for a in (source.authors or [])), year=source.year, doi=source.doi,
     )
-    result = verify_citation(reference, connectors)
+
+
+def _look_up_and_lock(db: Session, project_id: uuid.UUID, source: Source, connectors: Sequence[Connector]) -> tuple[Source, VerificationResult]:
+    """Ask the services, then lock the source. The verdict returned is about the metadata of the locked row."""
+    source_id, reference = source.id, _reference(source)
+    for _ in range(MAX_LOOKUPS):
+        result = verify_citation(reference, connectors)
+        # Claim verification takes the same row lock, so what follows is serial with it: a claim verified during the
+        # lookup is seen below, and one verified after this commits sees the source as it then is.
+        locked = db.scalar(
+            select(Source).where(Source.id == source_id, Source.project_id == project_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if locked is None or locked.merged_into is not None:
+            raise SourceGone("The source for this check no longer exists in the project.")
+        if _reference(locked) == reference:
+            return locked, result
+        reference = _reference(locked)
+        db.rollback()  # releases the row; nothing has been written yet
+    raise SourceChanging("The source's metadata kept changing while it was being checked.")
+
+
+def verify_source(db: Session, *, project: Project, source: Source, connectors: Sequence[Connector], requested_by: str) -> VerificationResult:
+    """Check `source` and record the outcome. Call it with nothing unsaved in `db`; the caller commits."""
+    source, result = _look_up_and_lock(db, project.id, source, connectors)
     summary = result.summary()
     now = utcnow()
     venue_match = _venue_check(db, project, source)

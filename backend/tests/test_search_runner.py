@@ -71,7 +71,7 @@ def test_run_records_query_filters_counts_and_results():
         assert row.n_results == 5
         assert row.counts == {
             "retrieved": 5, "repeated_ids": 0, "unique": 5, "duplicates_removed": 0,
-            "reported_total": 1234, "truncated": False, "skipped_records": 0, "cache_bypassed": True,
+            "reported_total": 1234, "truncated": False, "max_results": 500, "skipped_records": 0, "cache_bypassed": True,
         }
         assert [r["id"] for r in row.results] == [f"openalex:W{i}" for i in range(5)]
         assert row.results[0]["title"].startswith("A sufficiently long")
@@ -133,6 +133,46 @@ def test_connector_provider_cap_is_recorded_as_truncated():
         assert row.counts["truncated"] is True
 
 
+class PagesConnector(ConnectorBase):
+    """Replies with the given (records, next_cursor) pages in turn, then repeats the last one."""
+
+    name = "openalex"
+
+    def __init__(self, *pages):
+        self.pages, self.cursors = pages, []
+
+    def search(self, request: SearchRequest) -> SearchPage:
+        self.cursors.append(request.cursor)
+        records, cursor = self.pages[min(len(self.cursors), len(self.pages)) - 1]
+        return SearchPage(records=tuple(records), next_cursor=cursor(len(self.cursors)) if callable(cursor) else cursor)
+
+
+def test_an_empty_page_with_a_continuation_does_not_end_the_search():
+    db, project = setup()
+    with db:
+        conn = PagesConnector(([], "b"), ([rec(1)], "c"), ([], "d"), ([rec(2)], None))
+        row = run_search(db, project=project, actor="u", connector=conn, query=QUERY)
+        assert conn.cursors == [None, "b", "c", "d"]
+        assert row.n_results == 2 and row.counts["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    "last_page,requests",
+    [
+        pytest.param(([], lambda n: f"cursor-{n}"), 1 + 10, id="endless-empty-pages"),
+        pytest.param(([rec(1)], "same"), 3, id="a-cursor-that-repeats"),
+    ],
+)
+def test_a_service_that_never_finishes_is_stopped_and_reported_as_incomplete(last_page, requests):
+    db, project = setup()
+    with db:
+        conn = PagesConnector(([rec(1)], "first"), last_page)
+        row = run_search(db, project=project, actor="u", connector=conn, query=QUERY)
+        assert len(conn.cursors) == requests
+        assert row.n_results == 1 and row.counts["truncated"] is True
+        assert any("no further usable records" in caveat for caveat in row.caveats)
+
+
 def test_a_first_page_failure_saves_nothing_but_logs_and_raises():
     db, project = setup()
     with db:
@@ -172,6 +212,16 @@ def test_rerun_repeats_same_string_and_filters_as_next_version_and_diffs():
         assert diff_runs(first, second) == {"added": ["openalex:W3"], "removed": ["openalex:W1"]}
         third = rerun_search(db, project=project, actor="u", connector=FakeConnector([]), search_id=first.search_id)
         assert third.version == 3 and third.n_results == 0 and third.results == []
+
+
+def test_every_rerun_keeps_the_original_result_cap():
+    db, project = setup()
+    with db:
+        many = [rec(i) for i in range(10)]
+        first = run_search(db, project=project, actor="u", connector=FakeConnector(many), query=QUERY, max_results=3)
+        for version in (2, 3):
+            again = rerun_search(db, project=project, actor="u", connector=FakeConnector(many), search_id=first.search_id)
+            assert (again.version, again.counts["retrieved"], again.counts["max_results"]) == (version, 3, 3)
 
 
 def test_rerun_refuses_unknown_search_other_project_or_other_database():

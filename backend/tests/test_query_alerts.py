@@ -238,6 +238,15 @@ def test_alert_run_surfaces_only_papers_new_since_earlier_versions(world):
     assert alert_row(world["pid"]).last_new == 1
 
 
+def test_a_scheduled_rerun_repeats_a_custom_result_cap(world, monkeypatch):
+    monkeypatch.setitem(BODY, "max_results", 2)
+    run_search_v1(world)
+    make_alert_due(world)
+    subscribe_and_run(world)
+    assert [(r.version, r.counts["retrieved"], r.counts["max_results"]) for r in versions(world["pid"])] == [(1, 2, 2), (2, 2, 2)]
+    assert alert_row(world["pid"]).last_new == 0  # the third paper was never in scope, so it is not news
+
+
 def test_a_paper_that_left_and_came_back_is_not_new(world):
     run_search_v1(world)  # v1: W0, W1, W2
     make_alert_due(world)

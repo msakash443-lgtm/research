@@ -14,7 +14,7 @@ from app.database import SessionLocal
 from app.main import app
 
 from app.exit_conditions import ec_6_3
-from app.models import Claim, ClaimEvidence, Project, ResearchRun, Source, SourceExcerpt, excerpt_hash, utcnow
+from app.models import Claim, ClaimEvidence, Project, ResearchRun, Source, SourceExcerpt, Task, TaskStatus, excerpt_hash, utcnow
 
 TITLE = "Remote work and worker productivity: evidence from a field experiment"
 
@@ -27,10 +27,12 @@ def rec(title=TITLE, authors=tuple(AUTHORS), year=2020, doi=DOI, flags=()):
 
 
 class FakeService(ConnectorBase):
-    def __init__(self, name, record=None, error=None):
-        self.name, self.record, self.error = name, record, error
+    def __init__(self, name, record=None, error=None, during=None):
+        self.name, self.record, self.error, self.during = name, record, error, during
 
     def get_by_id(self, external_id):
+        if self.during:
+            self.during()
         if self.error:
             raise ConnectorError(self.error)
         return self.record
@@ -43,10 +45,11 @@ class FakeService(ConnectorBase):
 
 @pytest.fixture
 def services(monkeypatch):
-    """Control what the verifier's services answer: services.record / services.error."""
-    state = type("S", (), {"record": rec(), "error": None})()
+    """Control what the verifier's services answer: services.record / services.error. `services.during` runs
+    while a service is being asked."""
+    state = type("S", (), {"record": rec(), "error": None, "during": None})()
     monkeypatch.setattr(get_settings(), "connectors_enabled", ["crossref"])
-    monkeypatch.setattr(task_handlers, "build_connector", lambda name: FakeService(name, state.record, state.error))
+    monkeypatch.setattr(task_handlers, "build_connector", lambda name: FakeService(name, state.record, state.error, state.during))
     return state
 
 
@@ -208,6 +211,77 @@ def test_source_revocation_unverifies_linked_claim_and_audits_it(world, services
         assert db.get(Claim, claim_id).verified is False
     events = audit_of(c, pid, "claim.verification_revoked")
     assert len(events) == 1 and str(claim_id) in events[0]["payload_json"]["claim_ids"]
+
+
+@pytest.mark.real_db
+def test_the_source_row_is_free_during_the_lookup_and_a_claim_verified_then_is_still_revoked(world, services):
+    c, pid = world
+    sid = add(c, pid)
+    check(c, pid, sid)
+    with SessionLocal() as db:
+        excerpt = SourceExcerpt(source_id=uuid.UUID(sid), content="Observed effect.", content_hash=excerpt_hash("Observed effect."))
+        db.add(excerpt)
+        db.commit()
+        evidence = [{"source_id": sid, "excerpt_id": str(excerpt.id), "quote": "Observed effect."}]
+    claim = c.post(f"/api/projects/{pid}/claims", json={"text": "Observed effect", "strength": "moderate", "evidence": evidence})
+    assert claim.status_code == 201, claim.text
+    verified_meanwhile = []
+
+    def verify_claim_meanwhile():
+        with SessionLocal() as db:  # raises if the check holds the row
+            db.scalar(select(Source.id).where(Source.id == uuid.UUID(sid)).with_for_update(nowait=True))
+        verified_meanwhile.append(c.post(f"/api/projects/{pid}/claims/{claim.json()['id']}/verify").status_code)
+
+    services.record, services.during = rec(year=2001), verify_claim_meanwhile
+    check(c, pid, sid)
+    assert verified_meanwhile == [200]  # the source was still verified at that moment
+    assert get(c, pid, sid)["metadata_verified"] is False
+    with SessionLocal() as db:
+        assert db.get(Claim, uuid.UUID(claim.json()["id"])).verified is False
+
+
+@pytest.mark.real_db
+def test_a_person_verifying_during_the_lookup_is_not_overruled(world, services):
+    c, pid = world
+    sid = add(c, pid)
+    check(c, pid, sid)
+    services.record = rec(year=2001)
+    services.during = lambda: c.post(f"/api/projects/{pid}/sources/{sid}/verify")
+    check(c, pid, sid)
+    s = get(c, pid, sid)
+    assert (s["metadata_verified"], s["verification_method"], s["verification"]["verdict"]) == (True, "human", "mismatch")
+
+
+@pytest.mark.real_db
+def test_metadata_changed_during_the_lookup_is_looked_up_again(world, services):
+    c, pid = world
+    sid = add(c, pid)
+    asked = []
+
+    def correct_the_year_once():
+        asked.append(1)
+        if len(asked) == 1:
+            with SessionLocal() as db:
+                db.get(Source, uuid.UUID(sid)).year = 2001
+                db.commit()
+
+    services.during = correct_the_year_once
+    check(c, pid, sid)
+    s = get(c, pid, sid)
+    assert len(asked) == 2 and s["year"] == 2001
+    assert s["metadata_verified"] is False and s["verification"]["verdict"] == "mismatch"  # the service says 2020
+
+
+@pytest.mark.real_db
+def test_a_source_merged_away_during_the_lookup_is_left_alone(world, services):
+    c, pid = world
+    kept, sid = add(c, pid), add(c, pid)
+    services.during = lambda: c.post(f"/api/projects/{pid}/sources/merge", json={"source_ids": [kept, sid], "keep": kept})
+    check(c, pid, sid)
+    with SessionLocal() as db:
+        gone = db.get(Source, uuid.UUID(sid))
+        assert gone.merged_into == uuid.UUID(kept) and gone.verification is None and gone.metadata_verified is False
+        assert db.scalar(select(Task.status).where(Task.type == "source_check")) == TaskStatus.failed
 
 
 def test_not_found_or_outage_does_not_revoke(world, services):

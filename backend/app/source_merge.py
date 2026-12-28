@@ -6,7 +6,8 @@ fills it from the others with the rules of `app.merge`, and hides the rest.
 * **Nothing is deleted.** The others get `merged_into = kept.id`: they leave lists and prompts but
   stay in the table, so old run snapshots, audit events and `ingest_key`s (which stop a retried
   retrieval from re-adding the paper) still resolve.
-* **Excerpts move to the kept source** with their content and hash untouched.
+* **Excerpts move to the kept source** with their content, hash and own verification untouched: one nobody has
+  verified stays out of synthesis, however well verified the kept source is (X.322).
 * **Never two different DOIs** (the same rule as `dedupe`/`merge`), and the sources must really
   form one duplicate group - this is not a way to glue unrelated papers together.
 * **Verification is never promoted** (plan rule 24). The kept source stays verified only if it was

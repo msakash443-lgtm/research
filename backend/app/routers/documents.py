@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit, ledger, manuscript_format, manuscript_guard, number_citation, overclaim_check, provenance_store, section_approval, section_draft_task, suggestions
+from app import analysis_approval, audit, ledger, manuscript_format, manuscript_guard, number_citation, overclaim_check, provenance_store, section_approval, section_draft_task, suggestions
 from app.ai_item_locks import is_locked
 from app.workspace_ai_task import DOCUMENT_KIND
 from app.database import get_db
@@ -394,13 +394,15 @@ def create_document(
 
 @router.get("/numbers", response_model=list[NumberOption])
 def list_insertable_numbers(project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
-    """Every real number in this project's analysis-run outputs, flattened to the dot-paths a `stat` node can name
-    (M6.3.1): what the Write step's number panel offers to insert. A static path, so it must stay registered before
-    `GET /{document_id}` below or it would be swallowed as a (non-UUID) document id."""
-    outputs = _number_run_outputs(db, project)
+    """Every real number in this project's current analysis-run outputs, flattened to the dot-paths a `stat` node can name
+    (M6.3.1): what the Write step's number panel offers to insert. Runs the G8 approval in force does not cover are left
+    out (X.332). A static path, so it must stay registered before `GET /{document_id}` below or it would be swallowed as
+    a (non-UUID) document id."""
+    reportable = {str(run_id) for run_id in analysis_approval.reportable_run_ids(db, project)}
     return [
         {"analysis_run_id": run_id, "path": path, "value": value}
-        for run_id, output in outputs.items()
+        for run_id, output in _number_run_outputs(db, project).items()
+        if run_id in reportable
         for path, value in number_citation.flatten_numbers(output)
     ]
 
@@ -724,7 +726,7 @@ def section_link_check(document_id: uuid.UUID, project: Project = Depends(projec
                        db: Session = Depends(get_db)):
     """Claims, citations and inserted numbers of this section checked against the project's sources and analysis runs
     (M6.2, M6.3): orphan claims, citations to sources that are unknown, unverified or retracted, verified evidence the text never
-    cites, and inserted numbers that name an unknown analysis run or a path that does not resolve to a number. Reads
+    cites, and inserted numbers that name an unknown or superseded analysis run or a path that does not resolve to a number. Reads
     the latest saved version and the claims bound to the section; it changes nothing and does not block export."""
     document = project_document_or_404(db, project, document_id)
     version = latest_version(db, document.id)

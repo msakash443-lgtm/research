@@ -4,7 +4,8 @@
 know (`unknown_source`), hasn't verified (`unverified_citation`) or that has been retracted (`retracted_citation`),
 plus claim-completeness findings (`orphan_claim`, `unverified_evidence`, `retracted_evidence`, `evidence_not_cited`).
 `app.number_citation.check_section` (M6.3) reports inserted numbers that name an analysis run this project doesn't
-have (`unknown_run`) or whose path doesn't resolve to a number in that run's stored output (`unresolved_number`).
+have (`unknown_run`), whose path doesn't resolve to a number in that run's stored output (`unresolved_number`) or
+whose run the current G8 approval does not cover (`superseded_number`, X.332).
 M6.2 left every finding report-only
 (`routers/documents.py::section_link_check`); this module decides which of them block an export outright.
 
@@ -27,10 +28,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import claim_linker, number_citation
-from app.models import AnalysisRun, Claim, Document, Source
+from app import analysis_approval, claim_linker, number_citation
+from app.models import AnalysisRun, Claim, Document, Project, Source
 
-BLOCKING_KINDS = frozenset({"unknown_source", "unverified_citation", "retracted_citation", "unknown_run", "unresolved_number"})
+NUMBER_KINDS = frozenset({"unknown_run", "unresolved_number", "superseded_number"})
+BLOCKING_KINDS = frozenset({"unknown_source", "unverified_citation", "retracted_citation"}) | NUMBER_KINDS
 
 
 def _uuid_or_none(value: str) -> uuid.UUID | None:
@@ -72,7 +74,10 @@ def section_report(db: Session, project_id: uuid.UUID, document: Document, conte
         if run_wanted_ids
         else []
     )
-    runs = {str(row.id): number_citation.RunFacts(id=str(row.id), output=row.output_json) for row in run_rows}
+    reportable = analysis_approval.reportable_run_ids(db, db.get(Project, project_id)) if run_rows else set()
+    runs = {
+        str(row.id): number_citation.RunFacts(id=str(row.id), output=row.output_json, current=row.id in reportable) for row in run_rows
+    }
     report.findings.extend(number_citation.check_section(content, runs).findings)
     return report
 

@@ -130,7 +130,7 @@ def queue_rerun(
         raise HTTPException(status.HTTP_409_CONFLICT, "This search already has a run waiting or in progress")
     payload = {
         "project_id": str(project.id), "search_id": str(search_id), "version": latest.version + 1, "database": latest.database,
-        "rerun": True, "max_results": DEFAULT_MAX_RESULTS,
+        "rerun": True,
     }
     return _queued(db, project, user, payload)
 

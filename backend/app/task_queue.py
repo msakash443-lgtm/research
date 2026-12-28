@@ -37,6 +37,7 @@ from app.database import SessionLocal
 from app.models import GateCode, Project, Task, TaskStatus, utcnow
 from app.gates import GATE_STAGES, gate_is_approved
 from app.stage_order import StageNotInChain, require_stage
+from app.task_events import next_event_seq
 from app.task_registry import FAILURE_HOOKS, PAYLOAD_SCRUBS, REQUIRED_GATES, ClaimedTask
 
 logger = logging.getLogger(__name__)
@@ -218,10 +219,10 @@ def _scrubbed(task_type: str, payload: dict[str, Any] | None) -> dict[str, Any] 
 def mark_completed(db, task_id: uuid.UUID, attempt: int) -> bool:
     """Complete the task in the caller's transaction. The caller commits."""
     db.flush()  # the handler may have changed the payload in this session
-    row = db.execute(select(Task.type, Task.payload).where(Task.id == task_id)).one_or_none()
+    row = db.execute(select(Task.project_id, Task.type, Task.payload).where(Task.id == task_id)).one_or_none()
     return row is not None and _transition(
         db, task_id, *_owned(attempt), status=TaskStatus.completed, lease_expires_at=None, error=None, finished_at=utcnow(),
-        payload=_scrubbed(row.type, row.payload),
+        payload=_scrubbed(row.type, row.payload), event_seq=next_event_seq(db, row.project_id),
     )
 
 
@@ -271,6 +272,7 @@ def _fail_or_retry(
     if status == TaskStatus.failed:
         values["payload"] = _scrubbed(task.type, task.payload)
         values["finished_at"] = now
+        values["event_seq"] = next_event_seq(db, task.project_id)
     if not _transition(
         db, task.id, *_owned(task.attempts), *conditions,
         status=status, run_after=run_after, error=error, lease_expires_at=None, **values,

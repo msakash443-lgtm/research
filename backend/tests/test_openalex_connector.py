@@ -87,6 +87,14 @@ def test_search_with_an_api_key_keeps_the_cursor_and_sends_the_key():
     assert server.requests[0].url.params["api_key"] == "test-openalex-key"
 
 
+def test_a_search_page_of_unusable_works_continues_but_an_empty_one_ends():
+    unusable = {**work(1), "title": None, "display_name": None}
+    for results, expected in (([unusable], "next-page"), ([], None)):
+        c, _ = connector(lambda r, results=results: {"meta": {"count": 101, "next_cursor": "next-page"}, "results": results}, api_key=SecretStr("k"))
+        page = c.search(SearchRequest(query="work"))
+        assert page.records == () and page.next_cursor == expected
+
+
 def test_malformed_search_reply_fails_loudly():
     c, _ = connector(lambda r: {"meta": {}, "results": "nope"})
     with pytest.raises(ConnectorError):

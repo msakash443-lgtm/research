@@ -104,7 +104,8 @@ ARC_RETRIEVAL_BASE_URL=https://arc-retrieval.internal.example
 ARC_RETRIEVAL_TOKEN=<shared-secret-of-16-or-more-characters>
 ARC_RETRIEVAL_TIMEOUT_SECONDS=120
 ARC_MAX_WEB_RESULTS=8
-ARC_MAX_SCHOLAR_RESULTS=5
+# Set to 5 only when the optional scholarly package is installed and permitted.
+ARC_MAX_SCHOLAR_RESULTS=0
 ARC_MAX_CRAWL_URLS=5
 ```
 

@@ -24,14 +24,14 @@ The first workflow polls a project-scoped, read-only app API for terminal task s
    DELETE /api/projects/{project_id}/n8n/tokens/{token_id}
    ```
 
-   Token listing returns metadata only. Only project owners can create, list, or revoke tokens; those actions are audited without credential material.
+   Both requests also work while the project is archived; a token keeps working there until it is revoked. Token listing returns metadata only. Only project owners can create, list, or revoke tokens; those actions are audited without credential material.
 
 ## API contract
 
-`GET /api/projects/{project_id}/n8n/task-events?limit=100` accepts either the signed-in user's app session or `Authorization: Bearer <project-token>`. Supplying a token scopes access to its exact project; another project ID returns 404. A token starts at its creation time, so importing the workflow does not backfill old task notifications.
+`GET /api/projects/{project_id}/n8n/task-events?limit=100` accepts either the signed-in user's app session or `Authorization: Bearer <project-token>`. Supplying a token scopes access to its exact project; another project ID returns 404. A token starts with the tasks that end after it was created, so importing the workflow does not backfill old task notifications.
 
-- The timestamp/task-ID pair orders tasks deterministically within each response. Repeating a GET has no read-side effects; tasks completed between reads may appear in a later response. The example workflow advances its cursor only after its email node succeeds.
+- Each response carries a `cursor`; pass it back as `after` to read what follows. Tasks are numbered as they end, and a response never skips one that is still being saved, so none can appear behind a cursor. If a task is still being saved after three seconds, the answer is 503: poll again with the same cursor. Repeating a GET has no read-side effects; tasks completed between reads may appear in a later response. The example workflow advances its cursor only after its email node succeeds.
 
-Email delivery is best-effort, with possible repeats and gaps. If n8n sends an email and crashes before saving its cursor, a later run may send it again. A task whose completion is saved late, after a poll has already moved past its finish time, is never reported (X.298.1). Do not rely on these emails as a complete record; check task status in the app. The task UUID is included in each message for reconciliation. SMTP or n8n failure never changes the task's app status; the API remains available for polling after recovery. Polling returns up to 100 events per run; subsequent runs continue from the last successfully notified task.
+An email can repeat but is not skipped: if sending fails, or n8n crashes before saving its cursor, a later run sends that page again. An accepted email can still be lost by the mail system, so check task status in the app when it matters. The task UUID is included in each message for reconciliation. SMTP or n8n failure never changes the task's app status; the API remains available for polling after recovery. Polling returns up to 100 events per run; subsequent runs continue from the last successfully notified task.
 
 The exported workflow contains no credential IDs or secrets. It has placeholders for the project, recipient, app URL, and SMTP setup. Do not commit a workflow exported after adding credentials or project-specific values.

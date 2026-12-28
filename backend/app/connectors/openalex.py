@@ -248,7 +248,7 @@ class OpenAlexConnector(ConnectorBase):
             raise ConnectorError("OpenAlex returned an unexpected reply")
         meta = data.get("meta") or {}
         total = meta.get("count")
-        cursor = meta.get("next_cursor")
+        cursor = meta.get("next_cursor") if data.get("results") else None  # an empty page is the end, whatever cursor it has
         if cursor and not self._api_key:
             self.last_search_capped = True
             cursor = None
