@@ -258,6 +258,44 @@ def test_ai_screening_judgments_are_withheld_until_the_exporter_decides_the_reco
     assert _ai_traces(download(world), sid) == set()  # taking the decision back blinds the record again
 
 
+@pytest.mark.parametrize("dual_screen", [False, True])
+def test_the_live_audit_trail_follows_the_same_rule_as_the_package(world, dual_screen):
+    sid = _ai_excludes_a_paper(world)
+    owner, base = world["owner"], f"/api/projects/{world['pid']}"
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(world["pid"]))
+        project.dual_screen_enabled = dual_screen
+        db.add(AuditEvent(project_id=project.id, actor="co-reviewer", action="screening.autoexclude_reviewed",
+                          payload_json={"audit_id": str(uuid.uuid4()), "source_id": sid, "outcome": "confirm"}))
+        db.add(AuditEvent(project_id=project.id, actor="worker", action="test.no_payload"))
+        db.commit()
+    judgments = {
+        "screening.ai_suggested", "screening.ai_failed", "screening.autoexclude_sampled", "screening.autoexclude_reviewed",
+        "screening.seed_check_run", "suggestion.created", "suggestion.accepted",
+    }
+
+    def trails():
+        listed = owner.get(f"{base}/audit", params={"limit": 1000}).json()
+        exported = owner.get(f"{base}/audit/export").json()
+        packaged = data(download(world), "audit_events")  # last: the download adds an event of its own afterwards
+        assert {e["id"] for e in listed} == {e["id"] for e in exported} == {e["id"] for e in packaged}
+        return listed
+
+    hidden = trails()
+    assert judgments.isdisjoint(e["action"] for e in hidden)
+    assert not any("from_suggestion_id" in (e["payload_json"] or {}) for e in hidden)
+    assert "test.no_payload" in {e["action"] for e in hidden}  # an event without a payload is not lost
+
+    decisions = f"{base}/screening/decisions"
+    assert owner.post(decisions, json={"source_id": sid, "decision": "include", "reason_code": "I1"}).status_code == 201
+    shown = trails()
+    assert judgments <= {e["action"] for e in shown}
+    assert any("from_suggestion_id" in (e["payload_json"] or {}) for e in shown)
+
+    assert owner.post(f"{decisions}/undo", json={"source_id": sid}).status_code == 201
+    assert judgments.isdisjoint(e["action"] for e in trails())
+
+
 def test_one_undecided_record_does_not_withhold_the_ai_judgments_on_decided_ones(world):
     undecided = _ai_excludes_a_paper(world)
     decided = create_source(world["owner"], world["pid"], "Paper 2")

@@ -1147,6 +1147,10 @@ def _call(world, principal, method, template):
             db.add(AutoExcludeAudit(id=fresh_audit_id, project_id=uuid.UUID(world["ids"]["p"]), source_id=uuid.UUID(fresh["id"]),
                                     stage="title_abstract", decision_id=decision_id, confidence=0.95))
             db.commit()
+        # Only someone who has decided the record may review its sample (X.335); refused for roles that cannot screen.
+        world["clients"][principal].post(
+            f"/api/projects/{world['ids']['p']}/screening/decisions", json={"source_id": fresh["id"], "decision": "maybe"}
+        )
         path = path.replace(f"/audits/{world['ids']['k']}/review", f"/audits/{fresh_audit_id}/review")
         return world["clients"][principal].post(path, json={"outcome": "confirm"})
     if (method, template) == ("POST", "/api/projects/{p}/sources/{s}/fulltext/upload"):

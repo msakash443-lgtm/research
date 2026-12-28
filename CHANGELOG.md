@@ -5,6 +5,7 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Security:** The AI's screening judgment on a record now stays hidden in more places until you have decided that record yourself. The audit trail and its export leave out the events that reveal it, the seed check shows its result once you have decided every seed paper it asked about, and a sampled AI exclusion can be seen and reviewed only after your own decision. This applies to every role, owners included.
 - **Fixed:** Running a saved search again, by hand or through an alert, now keeps the result cap it was first run with instead of going back to 500.
 - **Fixed:** A database search no longer stops at a page whose records are all unusable when the service has more pages.
 - **Fixed:** After the analysis plan (G8) is approved again, the Numbers list offers only results of current runs and their robustness checks. A number in the manuscript that still comes from an earlier run is reported by the section link check, and the manuscript can't be exported until it is replaced.

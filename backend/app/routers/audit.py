@@ -7,14 +7,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select, String, cast
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import audit
 from app.database import SessionLocal, get_db
 from app.dependencies import READ_ROLES, current_user, project_access, project_role
-from app.models import AuditEvent, Project, ProjectRole, ScreeningDecision, User
+from app.models import AuditEvent, Project, ProjectRole, User
 from app.schemas import AuditEventRead
+from app.screening_blinding import judgment_view, visible_events
 
 router = APIRouter(prefix="/projects/{project_id}/audit", tags=["audit"])
 
@@ -23,44 +24,15 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 CSV_COLUMNS = ["timestamp", "actor", "action", "model_id", "prompt_version", "payload_json", "id"]
 
 SCREENING_PREFIX = "screening."  # Screening decision events are blinded between reviewers.
-SCREENING_SUGGESTION_ACTION = "screening.ai_suggested"
 
 
-def _project_events(project: Project, action: str | None, actor: str | None, *, viewer_actor: str, is_owner: bool):
+def _project_events(db: Session, project: Project, action: str | None, actor: str | None, *, viewer_actor: str, is_owner: bool):
     query = select(AuditEvent).where(AuditEvent.project_id == project.id)
     if not is_owner:
         # A screening-decision audit event (who decided what, when) is per-reviewer blinded.
         query = query.where(or_(~AuditEvent.action.like(f"{SCREENING_PREFIX}%"), AuditEvent.actor == viewer_actor))
-    # AI screening judgments must remain blinded even to an owner until that owner has made
-    # their own current decision for this source and stage.
-    source_id = AuditEvent.payload_json["source_id"].as_string()
-    latest_human_seq = (
-        select(func.max(ScreeningDecision.seq))
-        .where(
-            ScreeningDecision.project_id == project.id,
-            cast(ScreeningDecision.source_id, String) == source_id,
-            ScreeningDecision.stage == AuditEvent.payload_json["stage"].as_string(),
-            ScreeningDecision.decided_by == "human",
-            ScreeningDecision.decider == viewer_actor,
-        )
-        .correlate(AuditEvent)
-        .scalar_subquery()
-    )
-    own_decision = (
-        select(ScreeningDecision.id)
-        .where(
-            ScreeningDecision.project_id == project.id,
-            cast(ScreeningDecision.source_id, String) == source_id,
-            ScreeningDecision.stage == AuditEvent.payload_json["stage"].as_string(),
-            ScreeningDecision.decided_by == "human",
-            ScreeningDecision.decider == viewer_actor,
-            ScreeningDecision.seq == latest_human_seq,
-            ScreeningDecision.decision != "undo",
-        )
-        .correlate(AuditEvent)
-        .exists()
-    )
-    query = query.where((AuditEvent.action != SCREENING_SUGGESTION_ACTION) | own_decision)
+    # AI screening judgments stay hidden, even from an owner, until the viewer has decided the record (X.335).
+    query = query.where(visible_events(judgment_view(db, project, viewer_actor)))
     if action:
         query = query.where(AuditEvent.action == action)
     if actor:
@@ -84,10 +56,11 @@ def list_audit_events(
     db: Session = Depends(get_db),
 ):
     """Newest first. Every member can read the project's audit trail, except screening-decision events
-    (`screening.*`), which a non-owner sees only their own (owner decision 2026-10-19, M2.3.2/M2.3.3)."""
+    (`screening.*`), which a non-owner sees only their own (owner decision 2026-10-19, M2.3.2/M2.3.3), and events
+    that state or imply the AI's judgment on a record the caller has not decided, which nobody sees (X.335)."""
     # id breaks timestamp ties so paging is stable. Events written in one transaction share a timestamp.
     is_owner = project_role(db, project, user) == ProjectRole.owner
-    query = _project_events(project, action, actor, viewer_actor=audit.user_actor(user), is_owner=is_owner)
+    query = _project_events(db, project, action, actor, viewer_actor=audit.user_actor(user), is_owner=is_owner)
     return db.scalars(query.order_by(AuditEvent.timestamp.desc(), AuditEvent.id.desc()).limit(limit).offset(offset)).all()
 
 
@@ -99,9 +72,10 @@ def export_audit_events(
     db: Session = Depends(get_db),
 ):
     """The full trail, oldest first, as a downloadable JSON or CSV file. Screening-decision events
-    (`screening.*`) are a non-owner's own only, same as the list endpoint (2026-10-19 decision)."""
+    (`screening.*`) are a non-owner's own only, and AI judgments on records the caller has not decided are left out,
+    same as the list endpoint."""
     is_owner = project_role(db, project, user) == ProjectRole.owner
-    query = _project_events(project, None, None, viewer_actor=audit.user_actor(user), is_owner=is_owner)
+    query = _project_events(db, project, None, None, viewer_actor=audit.user_actor(user), is_owner=is_owner)
     query = query.order_by(AuditEvent.timestamp.asc(), AuditEvent.id.asc())
     filename = f"audit-{project.id}.{format}"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}

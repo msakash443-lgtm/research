@@ -343,14 +343,19 @@ def ec_4_4(db: Session, project: Project) -> Condition:
 def ec_4_5(db: Session, project: Project) -> Condition:
     pending = _count(
         db,
-        select(AutoExcludeAudit).where(AutoExcludeAudit.project_id == project.id, AutoExcludeAudit.status == "pending"),
+        # A record merged into another is no longer screened, so nobody can decide it and then review its sample (X.335).
+        select(AutoExcludeAudit).join(Source, Source.id == AutoExcludeAudit.source_id).where(
+            AutoExcludeAudit.project_id == project.id, AutoExcludeAudit.status == "pending", Source.merged_into.is_(None),
+        ),
     )
     met = pending == 0
     return Condition(
         "EC-4.5",
         Level.recommended,
         met,
-        "every sampled AI auto-exclude is audited" if met else f"{pending} sampled AI auto-exclude(s) not yet audited",
+        "every sampled AI auto-exclude is audited"
+        if met
+        else f"{pending} sampled AI auto-exclude(s) not yet audited; each is listed for you once you have decided the record",
         None if met else "Screening: audit sample",
     )
 

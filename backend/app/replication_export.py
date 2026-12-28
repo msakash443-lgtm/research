@@ -36,11 +36,10 @@ from sqlalchemy.orm import Session
 
 from app import known_items, prisma, recall_report
 from app.database import Base
-from app.models import AiSuggestion, Project, SeedCheckRun, Source
+from app.models import Project, Source
 from app.refmanager import source_records, to_bibtex
-from app.screening import STAGES, decided_keys, stage_agreement
-from app.screening_suggestions import STAGE as PRESCREEN_STAGE
-from app.screening_suggestions import TARGET_KIND as SCREENING_TARGET
+from app.screening import STAGES, stage_agreement
+from app.screening_blinding import JudgmentView, judgment_view, visible_events
 
 FORMAT_VERSION = 1
 # Spreadsheet apps treat cells starting with these as formulas (same guard as the audit CSV export).
@@ -82,10 +81,6 @@ BLINDING_RULE = (
     "current decision on that record. Decide the record and export again to include it. Counts in `derived/prisma.json` "
     "still include AI auto-excludes."
 )
-# Audit events that state or imply the AI's judgment on the source they name.
-_AI_JUDGMENT_ACTIONS = frozenset({
-    "screening.ai_suggested", "screening.ai_failed", "screening.autoexclude_sampled", "screening.autoexclude_reviewed",
-})
 
 
 def _plain(value: Any) -> Any:
@@ -122,40 +117,14 @@ def _rows(db: Session, table: Table, where) -> tuple[list[str], list[dict[str, A
     return names, [{name: _plain(value) for name, value in zip(names, row)} for row in result]
 
 
-def _blinding(db: Session, project: Project, viewer: str) -> dict[str, Callable[[dict[str, Any]], bool]]:
-    """For each table that can hold an AI screening judgment, whether `viewer` may see an exported row of it: only
-    for a record they have decided themselves (X.224). `ai_suggestion_events` follow their suggestion."""
-    decided = {(str(source_id), stage) for source_id, stage in decided_keys(db, project, viewer)}
-    hidden_suggestions = {
-        str(suggestion_id)
-        for suggestion_id, target_id in db.execute(
-            select(AiSuggestion.id, AiSuggestion.target_id)
-            .where(AiSuggestion.project_id == project.id, AiSuggestion.target_kind == SCREENING_TARGET)
-        )
-        if (target_id, PRESCREEN_STAGE) not in decided
-    }
-    # The run's summary counts what the AI said, so one undecided record withholds the whole run.
-    hidden_seed_runs = {
-        str(run_id)
-        for run_id, entries in db.execute(select(SeedCheckRun.id, SeedCheckRun.entries).where(SeedCheckRun.project_id == project.id))
-        if any(("decision" in e or "reason" in e) and (e["source_id"], PRESCREEN_STAGE) not in decided for e in entries)
-    }
-
-    def event_visible(row: dict[str, Any]) -> bool:
-        payload = row["payload_json"] or {}
-        if row["action"] in _AI_JUDGMENT_ACTIONS:
-            return (payload.get("source_id"), payload.get("stage", PRESCREEN_STAGE)) in decided
-        if row["action"] == "screening.seed_check_run":
-            return payload.get("run_id") not in hidden_seed_runs
-        # A person's decision made from a suggestion repeats it, so that event is withheld as well.
-        return payload.get("suggestion_id") not in hidden_suggestions and payload.get("from_suggestion_id") not in hidden_suggestions
-
+def _blinding(view: JudgmentView) -> dict[str, Callable[[dict[str, Any]], bool]]:
+    """For each table that can hold an AI screening judgment, whether the person exporting may see an exported row of
+    it. `ai_suggestion_events` follow their suggestion; `audit_events` are filtered in the query."""
     return {
-        "screening_decisions": lambda row: row["decided_by"] != "ai" or (row["source_id"], row["stage"]) in decided,
-        "ai_suggestions": lambda row: row["id"] not in hidden_suggestions,
-        "auto_exclude_audits": lambda row: (row["source_id"], row["stage"]) in decided,
-        "seed_check_runs": lambda row: row["id"] not in hidden_seed_runs,
-        "audit_events": event_visible,
+        "screening_decisions": lambda row: row["decided_by"] != "ai" or row["source_id"] in view.decided_sources,
+        "ai_suggestions": lambda row: row["id"] not in view.hidden_suggestions,
+        "auto_exclude_audits": lambda row: row["source_id"] in view.decided_sources,
+        "seed_check_runs": lambda row: row["id"] not in view.hidden_seed_runs,
     }
 
 
@@ -230,7 +199,8 @@ def build_package(db: Session, project: Project, *, exported_by: str, exported_a
     files: dict[str, bytes] = {}
     counts: dict[str, int] = {}
     ids_by_table: dict[str, list[Any]] = {}
-    visible = _blinding(db, project, exported_by)
+    view = judgment_view(db, project, exported_by)
+    visible = _blinding(view)
     withheld_suggestions = 0
 
     def add_table(table: Table, where) -> None:
@@ -250,7 +220,8 @@ def build_package(db: Session, project: Project, *, exported_by: str, exported_a
     projects = Base.metadata.tables["projects"]
     add_table(projects, projects.c.id == project.id)
     for table in project_tables():
-        add_table(table, table.c.project_id == project.id)
+        where = table.c.project_id == project.id
+        add_table(table, where & visible_events(view) if table.name == "audit_events" else where)
     for name, parent, fk in CHILD_TABLES:
         table = Base.metadata.tables[name]
         add_table(table, table.c[fk].in_(ids_by_table.get(parent, [])))

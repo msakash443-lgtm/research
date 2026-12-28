@@ -575,8 +575,30 @@ def test_a_pending_sampled_exclude_stays_in_the_queue_until_reviewed(world):
     data = queue(world["owner"], p)
     assert data["counts"]["ai_auto_excluded"] == 0 and data["counts"]["unscreened"] == 3
     assert s in {i["source_id"] for i in data["items"]}
-    audits = world["owner"].get(f"/api/projects/{p}/screening/auto-exclude/audits").json()
+    url = f"/api/projects/{p}/screening/auto-exclude/audits"
+    assert world["owner"].get(url).json() == []  # it would say the AI excluded a record the owner has not decided (X.335)
+    decide(world["owner"], p, s, "include")
+    audits = world["owner"].get(url).json()
     assert len(audits) == 1 and audits[0]["status"] == "pending" and audits[0]["source_id"] == s
+    assert world["co_author"].get(url).json() == [] == world["supervisor"].get(url).json()  # each person's own decision counts
+    undo(world["owner"], p, s)
+    assert world["owner"].get(url).json() == []
+
+
+def test_a_pending_sample_of_a_merged_away_record_does_not_hold_up_the_audit_condition(world):
+    from app.exit_conditions import ec_4_5
+    from app.models import Project
+
+    p, s, kept = world["pid"], world["ids"][0], world["ids"][1]
+    decision_id = insert_ai_decision(p, s, decision="exclude", confidence=0.95)
+    with SessionLocal() as db:
+        db.add(AutoExcludeAudit(project_id=uuid.UUID(p), source_id=uuid.UUID(s), stage="title_abstract", decision_id=decision_id, confidence=0.95))
+        db.commit()
+        project = db.get(Project, uuid.UUID(p))
+        assert ec_4_5(db, project).met is False
+        db.get(Source, uuid.UUID(s)).merged_into = uuid.UUID(kept)
+        db.commit()
+        assert ec_4_5(db, project).met is True  # nobody can decide it any more, so nobody could review it
 
 
 def test_confirming_a_sampled_exclude_makes_it_count(world):
@@ -589,11 +611,18 @@ def test_confirming_a_sampled_exclude_makes_it_count(world):
         db.commit()
         db.refresh(audit_row)
         audit_id = str(audit_row.id)
-    assert world["co_author"].post(f"/api/projects/{p}/screening/auto-exclude/audits/{audit_id}/review", json={"outcome": "confirm"}).status_code == 200
+    url = f"/api/projects/{p}/screening/auto-exclude/audits/{audit_id}/review"
+    assert world["co_author"].post(url, json={"outcome": "confirm"}).status_code == 404  # not before deciding it (X.335)
+    decide(world["co_author"], p, s, "exclude", reason_code="E1")
+    assert world["co_author"].post(url, json={"outcome": "confirm"}).status_code == 200
+    assert queue(world["owner"], p)["counts"]["exclude"] == 1  # the person's own decision is the one that counts
+    undo(world["co_author"], p, s)
     data = queue(world["owner"], p)
     assert data["counts"]["ai_auto_excluded"] == 1
     # reviewing it again is refused
-    again = world["owner"].post(f"/api/projects/{p}/screening/auto-exclude/audits/{audit_id}/review", json={"outcome": "overturn"})
+    assert world["owner"].post(url, json={"outcome": "overturn"}).status_code == 404
+    decide(world["owner"], p, s, "include")
+    again = world["owner"].post(url, json={"outcome": "overturn"})
     assert again.status_code == 409
 
 
@@ -615,6 +644,7 @@ def test_a_review_that_loses_the_race_is_refused_and_writes_no_audit_event(world
         db.commit()
         db.refresh(audit_row)
         audit_id = str(audit_row.id)
+    decide(world["owner"], p, s, "include")
     # The endpoint's pre-check reads 'pending'; a rival review commits between that read and the
     # conditional UPDATE. Injected on the same connection, so the rival's change is inside the request
     # transaction and the conditional UPDATE sees rowcount 0 (the 409 detail differs from the pre-check).
@@ -676,12 +706,14 @@ def test_overturning_a_sampled_exclude_returns_it_to_the_queue(world):
         db.commit()
         db.refresh(audit_row)
         audit_id = str(audit_row.id)
+    decide(world["owner"], p, s, "include")
     r = world["owner"].post(f"/api/projects/{p}/screening/auto-exclude/audits/{audit_id}/review", json={"outcome": "overturn"})
     assert r.status_code == 200 and r.json()["status"] == "overturned"
-    data = queue(world["owner"], p)
-    assert data["counts"]["ai_auto_excluded"] == 0 and s in {i["source_id"] for i in data["items"]}
     actions = {e["action"] for e in world["owner"].get(f"/api/projects/{p}/audit").json()}
     assert "screening.autoexclude_reviewed" in actions
+    undo(world["owner"], p, s)
+    data = queue(world["owner"], p)
+    assert data["counts"]["ai_auto_excluded"] == 0 and s in {i["source_id"] for i in data["items"]}
 
 
 def test_auto_exclude_audit_review_is_write_role_only(world):

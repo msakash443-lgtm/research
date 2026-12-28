@@ -27,6 +27,7 @@ from app.connectors.arxiv import normalise_id
 from app.connectors.base import ConnectorError
 from app.connectors.factory import unpaywall_unavailable_reason
 from app.task_queue import enqueue_task
+from app.screening_blinding import decided_sources, undecided_entries
 from app.screening import (
     ARBITER,
     HUMAN_DECISIONS,
@@ -1014,14 +1015,35 @@ class SeedCheckRunRead(BaseModel):
     entries: list[dict]
 
 
+class UndecidedSeed(BaseModel):
+    source_id: uuid.UUID
+    title: str
+
+
+class SeedCheckWithheld(BaseModel):
+    """A stored check whose answers the caller may not see yet. Which seeds were asked says nothing about the answers."""
+    id: uuid.UUID
+    created_at: datetime
+    undecided: list[UndecidedSeed]  # decide these at title/abstract to see the check
+
+
 class SeedCheckRead(BaseModel):
     latest: SeedCheckRunRead | None
+    withheld: SeedCheckWithheld | None = None  # set instead of `latest` while the caller has not decided every seed in it
     pending: SeedCheckQueued | None
 
 
 @router.get("/seed-check", response_model=SeedCheckRead)
-def get_seed_check(project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
-    """The latest seed-based false-exclusion check, and the one still waiting or running, if any."""
+def get_seed_check(
+    project: Project = Depends(project_access(READ_ROLES)),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """The latest seed-based false-exclusion check, and the one still waiting or running, if any.
+
+    The check is withheld until the caller has decided every record the AI was asked about, because its counts reveal
+    the answers (X.335); `withheld` names the records left. A record merged into another since the check can no longer
+    be decided: run the check again."""
     latest = db.scalar(
         select(SeedCheckRun).where(SeedCheckRun.project_id == project.id)
         .order_by(SeedCheckRun.created_at.desc(), SeedCheckRun.id.desc())
@@ -1035,7 +1057,16 @@ def get_seed_check(project: Project = Depends(project_access(READ_ROLES)), db: S
             task_id=open_task.id, run_id=uuid.UUID(str(open_task.payload["run_id"])), status=open_task.status.value,
             blocked_by_gate=open_task.blocked_by_gate.value if open_task.blocked_by_gate else None,
         )
-    return SeedCheckRead(latest=SeedCheckRunRead.model_validate(latest) if latest else None, pending=pending)
+    if latest is None:
+        return SeedCheckRead(latest=None, pending=pending)
+    undecided = undecided_entries(latest.entries, decided_sources(db, project, audit.user_actor(user)))
+    if undecided:
+        withheld = SeedCheckWithheld(
+            id=latest.id, created_at=latest.created_at,
+            undecided=[UndecidedSeed(source_id=e["source_id"], title=e["title"]) for e in undecided],
+        )
+        return SeedCheckRead(latest=None, withheld=withheld, pending=pending)
+    return SeedCheckRead(latest=SeedCheckRunRead.model_validate(latest), pending=pending)
 
 
 class ReviewerDecisionRead(BaseModel):
@@ -1141,10 +1172,12 @@ class AutoExcludeAuditRead(BaseModel):
 def list_auto_exclude_audits(
     status_filter: str | None = Query(None, alias="status"),
     project: Project = Depends(project_access(READ_ROLES)),
+    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """The human sampling audit queue for AI auto-excludes (spec 5.3 human gate, M2.5.1), newest first.
-    `status` filters to `pending`/`confirmed`/`overturned`; omitted shows all."""
+    `status` filters to `pending`/`confirmed`/`overturned`; omitted shows all. Only records the caller has decided are
+    listed (X.335): a pending one waits in the screening queue like any other, and appears here once decided."""
     if status_filter is not None and status_filter not in ("pending", "confirmed", "overturned"):
         raise HTTPException(status_code=422, detail="status must be one of: pending, confirmed, overturned")
     query = select(AutoExcludeAudit, Source.title).join(Source, Source.id == AutoExcludeAudit.source_id).where(
@@ -1153,12 +1186,14 @@ def list_auto_exclude_audits(
     if status_filter is not None:
         query = query.where(AutoExcludeAudit.status == status_filter)
     rows = db.execute(query.order_by(AutoExcludeAudit.created_at.desc())).all()
+    decided = decided_sources(db, project, audit.user_actor(user)) if rows else frozenset()
     return [
         AutoExcludeAuditRead(
             id=a.id, source_id=a.source_id, title=title, stage=a.stage, confidence=a.confidence, status=a.status,
             reviewed_by=a.reviewed_by, reviewed_at=a.reviewed_at, note=a.note, created_at=a.created_at,
         )
         for a, title in rows
+        if str(a.source_id) in decided
     ]
 
 
@@ -1183,12 +1218,13 @@ def review_auto_exclude_audit(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Confirm or overturn one sampled AI auto-exclude. Confirming keeps it excluded; overturning
-    returns the source to the normal screening queue for a person to decide (spec 5.3 human gate).
+    """Confirm or overturn one sampled AI auto-exclude, after deciding the record yourself (spec 5.3 human gate, X.335).
+    Your own decision stands either way; the outcome says whether the AI's exclusion counts if no person's decision does.
+    Until the caller has decided the record the answer is 404, the same as for an item that does not exist.
     A row can be reviewed once; reviewing it again is refused, and so is reviewing after G3, which approves the sample."""
     require_open_corpus(db, project.id)
     row = db.scalar(select(AutoExcludeAudit).where(AutoExcludeAudit.id == audit_id, AutoExcludeAudit.project_id == project.id))
-    if row is None:
+    if row is None or str(row.source_id) not in decided_sources(db, project, audit.user_actor(user)):
         raise HTTPException(status_code=404, detail="No such audit item.")
     if row.status != "pending":
         raise HTTPException(status_code=409, detail=f"This item was already reviewed ({row.status}).")

@@ -260,6 +260,18 @@ def test_the_latest_stored_run_is_returned_with_its_counts_and_provenance(world,
     monkeypatch.setattr(handlers, "llm_for_project", lambda settings, project, **kw: KeyedLLM({"ALPHA": answer(), "BRAVO": answer("exclude", "E1", 0.95), "CHARLIE": answer()}))
     run_id = uuid.uuid4()
     handlers.handle_seed_false_exclusion_check(_claimed(world, run_id, monkeypatch))
+    decisions = f"/api/projects/{world['pid']}/screening/decisions"
+    asked = {s["title"].split()[0]: s["id"] for s in world["owner"].get(f"/api/projects/{world['pid']}/sources").json()}
+    del asked["DELTA"]  # not a seed
+    while asked:  # the counts would reveal the AI's answer on whatever is still undecided (X.335)
+        response = world["owner"].get(_url(world))
+        got = response.json()
+        assert got["latest"] is None and got["withheld"]["id"] == str(run_id)
+        assert {u["source_id"] for u in got["withheld"]["undecided"]} == set(asked.values())
+        assert "Because." not in response.text and "excluded" not in response.text
+        _, source_id = asked.popitem()
+        assert world["owner"].post(decisions, json={"source_id": source_id, "decision": "maybe"}).status_code == 201
+    assert world["owner"].get(_url(world)).json()["withheld"] is None
     latest = world["owner"].get(_url(world)).json()["latest"]
     assert latest["id"] == str(run_id) and latest["model_id"] == "test-model" and latest["prompt_version"] == "screening_prescreen@2"
     assert latest["summary"]["excluded"] == 1 and latest["summary"]["rough"] is True and len(latest["entries"]) == 4
