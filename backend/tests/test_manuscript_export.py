@@ -10,9 +10,11 @@ from docx import Document as WordDocument
 from sqlalchemy import select
 
 from app import manuscript_export as me
+from app.connectors.base import PaperRecord, SearchPage
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent, Document, DocumentVersion, Source
+from app.models import AuditEvent, Document, DocumentVersion, Project, Source
+from app.source_verification import verify_source
 from tests.api_helpers import insert_analysis_run, insert_source, sign_in_user
 
 
@@ -194,6 +196,44 @@ def test_export_is_blocked_by_a_citation_to_an_unverified_source(world):
     assert [e.payload_json for e in events] == [{"format": "md", "citations": [
         {"document_id": doc, "kind": "unverified_citation", "subject": world.unverified}
     ]}]
+
+
+def test_a_retraction_found_after_drafting_blocks_every_format_and_keeps_the_verified_metadata(world):
+    assert _export(world, "md").status_code == 200
+    record = PaperRecord(connector="crossref", external_id="c1", title="Wages after remote work", authors=("Smith, Jane", "Lee, Ann"),
+                         year=2021, quality_flags=("retracted",))
+    service = SimpleNamespace(name="crossref", get_by_id=lambda _id: record, search=lambda _request: SearchPage(records=(record,)))
+    kept = ("title", "authors", "year", "venue", "doi", "metadata_verified", "verification_method", "verified_at", "verified_by")
+    with SessionLocal() as db:
+        source = db.get(Source, uuid.UUID(world.verified))
+        before = {name: getattr(source, name) for name in kept}
+        verify_source(db, project=db.get(Project, uuid.UUID(world.project_id)), source=source, connectors=[service], requested_by="user:t")
+        db.commit()
+
+    formats = ("md", "docx", "latex", "json", "bibtex", "overleaf")
+    for fmt in formats:
+        response = _export(world, fmt)
+        assert response.status_code == 409, fmt
+        (entry,) = response.json()["detail"]["citations"]
+        assert (entry["document_title"], entry["kind"], entry["subject"], entry["message"]) == (
+            "Introduction", "retracted_citation", world.verified, "Cited source has been retracted: Wages after remote work")
+
+    with SessionLocal() as db:
+        source = db.get(Source, uuid.UUID(world.verified))
+        assert {name: getattr(source, name) for name in kept} == before
+        assert before["metadata_verified"] is True
+        events = db.scalars(select(AuditEvent).where(AuditEvent.action == "manuscript.export_blocked",
+                                                      AuditEvent.project_id == uuid.UUID(world.project_id))).all()
+    assert sorted(e.payload_json["format"] for e in events) == sorted(formats)
+    assert {c["kind"] for e in events for c in e.payload_json["citations"]} == {"retracted_citation"}
+
+
+def test_an_uncited_retracted_source_does_not_block_export(world):
+    with SessionLocal() as db:
+        db.get(Source, uuid.UUID(world.unverified)).quality_flags = ["retracted"]
+        db.commit()
+
+    assert _export(world, "md").status_code == 200
 
 
 def test_a_blocked_citation_reports_the_verifiers_verdict(world):

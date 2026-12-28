@@ -49,6 +49,7 @@ from app.search_limits import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS
 
 from app.search_query_adapters import adapt
 from app.search_rerun import rerun_refusal
+from app.source_gate_guard import require_open_corpus
 
 SEARCH_RUN_KIND = "search_run"  # artifact kind for one completed search (X.42)
 
@@ -252,6 +253,7 @@ def _execute(
             payload={"search_id": str(search_id), "version": version, "database": connector.name, "error": type(exc).__name__},
         )
         raise SearchFailed(f"{connector.name} search failed: {exc}") from exc
+    require_open_corpus(db, project.id)  # a stored run changes the PRISMA numbers even when it adds no source
     results, counts = _summarise(records)
     counts["reported_total"] = total
     counts["truncated"] = truncated

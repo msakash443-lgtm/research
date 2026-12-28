@@ -11,7 +11,7 @@ from app.database import SessionLocal
 from app.models import AiSuggestion, AuditEvent, Document, Task
 from app.task_handlers import SECTION_DRAFT
 from app.task_registry import get_handler
-from tests.api_helpers import create_project, sign_in
+from tests.api_helpers import create_project, owner_id, sign_in
 
 
 def _project_with_ai_mode(email, *, ai="suggestions_only"):
@@ -57,7 +57,7 @@ def test_section_assist_stores_a_suggestion_with_the_action(fake_llm):
     doc = _document(client, pid)
     _claim(client, pid, doc, text="The sample is diverse.")
     _reply(fake_llm, {"result": "Ask whether the sampling frame supports this claim."})
-    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test", "action": "critique"})
+    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid), "action": "critique"})
     [row] = _suggestions(pid)
     assert row.action == "critique" and row.target_field == "critique"
     assert row.content == "Ask whether the sampling frame supports this claim."
@@ -70,7 +70,7 @@ def _reply(fake_llm, payload):
 
 def _run_section_draft_task(payload):
     handler = get_handler(SECTION_DRAFT)
-    handler(SimpleNamespace(payload=payload, ensure_owned=lambda: None))
+    handler(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None, finish=lambda _db: None))
 
 
 def _suggestions(pid):
@@ -133,7 +133,7 @@ def test_the_handler_refuses_loudly_when_the_section_has_no_claims(fake_llm):
     import pytest
 
     with pytest.raises(PermanentTaskError):
-        _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test"})
+        _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid)})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "empty_outline"
@@ -147,7 +147,7 @@ def test_the_handler_stores_one_suggestion_built_from_the_claim_outline(fake_llm
     _claim(client, pid, doc, text="The effect held across three samples.")
     _reply(fake_llm, {"draft": "Trust predicts collaboration, and this effect held across three samples."})
 
-    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test"})
+    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid)})
 
     [row] = _suggestions(pid)
     assert row.content == "Trust predicts collaboration, and this effect held across three samples."
@@ -176,7 +176,7 @@ def test_a_reply_that_repeats_the_prompt_is_refused_and_nothing_is_stored(fake_l
     _reply(fake_llm, {"draft": leaked_sentence})
 
     with pytest.raises(PermanentTaskError):
-        _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test"})
+        _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid)})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "leaked_prompt"
@@ -187,7 +187,7 @@ def test_a_stored_draft_is_decided_through_the_shared_suggestion_endpoints(fake_
     doc = _document(client, pid)
     _claim(client, pid, doc)
     _reply(fake_llm, {"draft": "A drafted paragraph from the outline."})
-    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test"})
+    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid)})
     [row] = _suggestions(pid)
 
     listed = client.get(f"/api/projects/{pid}/suggestions?target_kind=document&target_id={doc}").json()
@@ -215,7 +215,7 @@ def test_a_stored_draft_is_decided_through_the_shared_suggestion_endpoints(fake_
 def _accepted_draft(client, pid, doc, fake_llm, text="A drafted paragraph from the outline."):
     _claim(client, pid, doc)
     _reply(fake_llm, {"draft": text})
-    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": "user:test"})
+    _run_section_draft_task({"project_id": pid, "document_id": doc, "actor": owner_id(pid)})
     [row] = _suggestions(pid)
     assert client.post(f"/api/projects/{pid}/suggestions/{row.id}/accept").status_code == 200
     return str(row.id)

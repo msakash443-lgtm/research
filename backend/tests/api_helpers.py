@@ -5,6 +5,7 @@ take a fixture argument. Importing this module is safe (conftest.py is not impor
 Every helper asserts the response it depends on, so a broken setup fails where it happens.
 """
 
+import hashlib
 import uuid
 
 from fastapi.testclient import TestClient
@@ -53,6 +54,17 @@ def include_at_full_text(project_id: str, *source_ids: str) -> None:
         db.commit()
 
 
+def record_stored_pdf(source_id: str, key: str, pdf: bytes) -> str:
+    """Mark `pdf` as the source's stored full text, as a fetch or upload does; returns its sha256."""
+    digest = hashlib.sha256(pdf).hexdigest()
+    with SessionLocal() as db:
+        source = db.get(Source, uuid.UUID(source_id))
+        source.fulltext_path = key
+        source.fulltext_access = {"status": "stored", "via": "test", "sha256": digest, "size": len(pdf)}
+        db.commit()
+    return digest
+
+
 def create_included_source(client: TestClient, project_id: str, title: str = "Paper", **fields) -> str:
     """Id of a new source that already has a final full-text include decision."""
     source_id = create_source(client, project_id, title, **fields)
@@ -70,6 +82,12 @@ def insert_project(title: str = "Project") -> uuid.UUID:
         db.add(project)
         db.commit()
         return project.id
+
+
+def owner_id(project_id: str | uuid.UUID) -> str:
+    """The project owner's id, as a queued task names its requester."""
+    with SessionLocal() as db:
+        return str(db.get(Project, uuid.UUID(str(project_id))).owner_id)
 
 
 def insert_source(project_id: str, **fields) -> str:

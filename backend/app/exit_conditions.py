@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import criteria as criteria_rules
-from app import extraction_verification, interpretation_map, manuscript_guard, prisma, recall_report, screening, stage_order, suggestions
+from app import analysis_approval, extraction_verification, interpretation_map, manuscript_guard, prisma, recall_report, screening, stage_order, suggestions
 from app.artifacts import gate_for_stage, unreplaced_stale
 from app.config import get_settings
 from app.extraction_schema import SchemaError
@@ -32,7 +32,6 @@ from app.gates import ensure_gates, gate_is_approved, pending_earlier_gates
 from app.models import (
     SOURCE_ORIGIN_RETRIEVED,
     AiSuggestion,
-    AnalysisRun,
     AutoExcludeAudit,
     Claim,
     ClaimEvidence,
@@ -43,7 +42,6 @@ from app.models import (
     Document,
     Extraction,
     Gap,
-    Gate,
     GateCode,
     Project,
     ProjectStage,
@@ -653,39 +651,30 @@ def ec_12_1(db: Session, project: Project) -> Condition:
 
 
 def ec_12_2(db: Session, project: Project) -> Condition:
-    """Every stored analysis run was executed after the locked plan's G8 approval, so nothing analyzed
-    predates the frozen plan (M5.3)."""
-    g8 = db.scalar(select(Gate).where(Gate.project_id == project.id, Gate.code == GateCode.G8))
-    if g8 is None or g8.decided_at is None:
+    """The approved plan was run under the G8 approval in force (M5.3, X.296). Earlier runs are kept but don't
+    count, and `ec_12_3` refuses a map that uses one."""
+    if analysis_approval.g8_approved_at(db, project.id) is None:
         return Condition(
             "EC-12.2", Level.required, False,
             "G8 has not been approved yet, so no analysis run can be checked against it",
             "Approvals: approve G8",
         )
-    total = _count(db, select(AnalysisRun).where(AnalysisRun.project_id == project.id))
-    if total == 0:
-        return Condition(
-            "EC-12.2", Level.required, False, "no analysis run has been executed yet", "Analyze: run the locked analysis plan"
-        )
-    stale = _count(
-        db, select(AnalysisRun).where(AnalysisRun.project_id == project.id, AnalysisRun.created_at <= g8.decided_at)
-    )
-    met = stale == 0
+    met = bool(analysis_approval.current_runs(db, project))
     return Condition(
         "EC-12.2",
         Level.required,
         met,
-        "every analysis run was executed after G8 was approved"
+        "the approved analysis plan was run under the current G8 approval"
         if met
-        else f"{stale} analysis run(s) were executed before G8 was approved and cannot count toward this gate",
-        None if met else "Analyze: run the locked plan again after G8's approval",
+        else "no analysis run has been made under the current G8 approval; earlier runs do not count",
+        None if met else "Analyze: run the approved analysis plan",
     )
 
 
 def ec_12_3(db: Session, project: Project) -> Condition:
     """The findings-to-literature map exists and every finding in it has been confirmed by a person, not
     just AI-computed (M6.9, G9, spec 5.10 and 8)."""
-    readiness = interpretation_map.g9_readiness(db, project.id)
+    readiness = interpretation_map.g9_readiness(db, project)
     return Condition(
         "EC-12.3",
         Level.required,
@@ -731,13 +720,13 @@ def ec_13_2(db: Session, project: Project) -> Condition:
 
 def ec_13_3(db: Session, project: Project) -> Condition:
     findings, _ = _manuscript_findings(db, project)
-    bad = sum(1 for f in findings if f.kind in {"unknown_source", "unverified_citation"})
+    bad = sum(1 for f in findings if f.kind in {"unknown_source", "unverified_citation", "retracted_citation"})
     met = bad == 0
     return Condition(
         "EC-13.3",
         Level.required,
         met,
-        "every citation in the draft is a verified reference" if met else f"{bad} citation(s) in the draft that are not a verified reference",
+        "every citation in the draft is a verified reference" if met else f"{bad} citation(s) in the draft that are retracted or not a verified reference",
         None if met else "Write: link-check",
     )
 
@@ -752,7 +741,8 @@ def ec_15_1(db: Session, project: Project) -> Condition:
 
 def ec_15_2(db: Session, project: Project) -> Condition:
     findings, orphan_claim_ids = _manuscript_findings(db, project)
-    mismatched = sum(1 for f in findings if f.kind in {"unknown_source", "unverified_citation", "evidence_not_cited"})
+    mismatched = sum(1 for f in findings if f.kind in {
+        "unknown_source", "unverified_citation", "retracted_citation", "retracted_evidence", "evidence_not_cited"})
     bad = len(orphan_claim_ids) + mismatched
     met = bad == 0
     return Condition(

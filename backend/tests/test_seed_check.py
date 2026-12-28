@@ -19,6 +19,7 @@ from app.prescreen import PrescreenError
 from app.seed_check_runner import run_seed_check
 from app.task_registry import REQUIRED_GATES, ClaimedTask, PermanentTaskError
 from app.models import GateCode
+from tests.api_helpers import owner_id
 
 LONG = "Remote work and the wellbeing of employees in knowledge organisations"
 
@@ -201,7 +202,7 @@ def test_a_stored_run_cannot_be_changed_or_deleted(world):
 
 def _claimed(world, run_id, monkeypatch):
     monkeypatch.setattr("app.task_queue.owns_task", lambda *a, **k: True)
-    payload = {"project_id": world["pid"], "run_id": str(run_id), "actor": "tester"}
+    payload = {"project_id": world["pid"], "run_id": str(run_id), "actor": owner_id(world["pid"])}
     return ClaimedTask(id=uuid.uuid4(), project_id=uuid.UUID(world["pid"]), type=handlers.SEED_FALSE_EXCLUSION_CHECK, payload=payload, attempt=1)
 
 

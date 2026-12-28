@@ -18,6 +18,7 @@ from app.lookups import live_source_or_404
 from app.dependencies import APPROVE_ROLES, MANAGE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access, project_role
 from app.prescreen import confidence_level
 from app.source_flags import is_preprint
+from app.source_gate_guard import require_open_corpus
 from app.models import SOURCE_ORIGIN_RETRIEVED, AiSuggestion, AutoExcludeAudit, Project, ProjectRole, ProjectStage, ResearchQuestion, ScreeningCriterion, ScreeningDecision, ScreeningDiscussionNote, SeedCheckRun, Source, Task, TaskStatus, User
 from app.task_handlers import FULLTEXT_FETCH, SCREENING_PRESCREEN, SEED_FALSE_EXCLUSION_CHECK
 from app.arxiv_fulltext import ARXIV_FULLTEXT_FETCH
@@ -62,7 +63,6 @@ ARBITER_ROLES = APPROVE_ROLES | frozenset({ProjectRole.reviewer})
 
 router = APIRouter(prefix="/projects/{project_id}/screening", tags=["screening"])
 
-LOCKED_MESSAGE = "Gate G3 is approved for this screening. Reopen the project at the screening stage to change a decision."
 STAGE_MESSAGE = "stage must be one of: " + ", ".join(STAGES)
 
 
@@ -222,8 +222,7 @@ def set_dual_screen(
     changes how new and still-incomplete items are read (M2.4.1)."""
     before = project.dual_screen_enabled
     if before != payload.enabled:
-        if screening_locked(db, project):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+        require_open_corpus(db, project.id)
         decisions = rows_for_stage(db, project, "full_text")
         newly_included = []
         for source_id, rows in decisions.items():
@@ -287,7 +286,9 @@ def set_auto_exclude(
     db: Session = Depends(get_db),
 ):
     """Turn AI auto-exclude on or off, and optionally override this project's confidence threshold
-    (owner only). Never rewrites past decisions; only changes how unscreened sources are read."""
+    (owner only). Never rewrites past decisions; only changes how unscreened sources are read. Refused once G3 is
+    approved, because that changes which records count as excluded."""
+    require_open_corpus(db, project.id)
     before = {"enabled": project.ai_autoexclude_enabled, "confidence_threshold": project.ai_autoexclude_confidence_threshold}
     project.ai_autoexclude_enabled = payload.enabled
     project.ai_autoexclude_confidence_threshold = payload.confidence_threshold
@@ -703,8 +704,7 @@ def decide(
     db: Session = Depends(get_db),
 ):
     """Record a person's decision. It replaces their earlier one (the earlier row stays in the history)."""
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     source = live_source_or_404(db, project, payload.source_id)
     problem = check_reason(payload.decision, payload.reason_code, criterion_codes(db, project), payload.note)
     if problem:
@@ -736,8 +736,7 @@ def undo(
     db: Session = Depends(get_db),
 ):
     """Take a person's decision back: the source returns to the queue. Appends a row; nothing is deleted."""
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     source = live_source_or_404(db, project, payload.source_id)
     rows = rows_for_stage(db, project, payload.stage).get(source.id, [])
     if project.dual_screen_enabled:
@@ -812,8 +811,7 @@ def add_discussion_note(
     """A reviewer documents the discussion of their disagreement (X.225). Only someone who currently holds a decision
     on this source, and only while the reviewers disagree and nobody has ruled. Notes are append-only and are what an
     independent arbiter reads before ruling; each note is audited."""
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     if not project.dual_screen_enabled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Dual screening is off, so there are no reviewer conflicts to discuss.")
     source = live_source_or_404(db, project, payload.source_id)
@@ -872,8 +870,7 @@ def adjudicate(
     decided. A reviewer who changes or undoes their decision afterwards reopens the conflict. Ruling again replaces an
     earlier ruling (the earlier row stays). The arbiter must give a written rationale; the reviewers must have
     documented their discussion first (`POST …/discussion`)."""
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     if not project.dual_screen_enabled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Dual screening is off, so there are no reviewer conflicts to rule on.")
     source = live_source_or_404(db, project, payload.source_id)
@@ -934,9 +931,11 @@ def request_prescreen(
 
     Needs gate G2 (the criteria it uses are the approved ones): until a person approves it the task waits.
     Asking again while one is already waiting or running returns that task. Refused while AI pre-screen
-    is disabled for this project (M2.5.2), whether automatically (agreement dropped too low) or by the owner.
+    is disabled for this project (M2.5.2), whether automatically (agreement dropped too low) or by the owner,
+    and once G3 is approved.
     """
     require_ai_on(project)
+    require_open_corpus(db, project.id)
     if project.ai_prescreen_disabled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1186,7 +1185,8 @@ def review_auto_exclude_audit(
 ):
     """Confirm or overturn one sampled AI auto-exclude. Confirming keeps it excluded; overturning
     returns the source to the normal screening queue for a person to decide (spec 5.3 human gate).
-    A row can be reviewed once; reviewing it again is refused."""
+    A row can be reviewed once; reviewing it again is refused, and so is reviewing after G3, which approves the sample."""
+    require_open_corpus(db, project.id)
     row = db.scalar(select(AutoExcludeAudit).where(AutoExcludeAudit.id == audit_id, AutoExcludeAudit.project_id == project.id))
     if row is None:
         raise HTTPException(status_code=404, detail="No such audit item.")
@@ -1272,7 +1272,9 @@ def set_ai_prescreen_status(
     db: Session = Depends(get_db),
 ):
     """Manually disable AI pre-screen, or re-enable it after the automatic guard (M2.5.2) tripped it
-    (owner only). Re-enabling clears the recorded reason."""
+    (owner only). Re-enabling clears the recorded reason. Refused once G3 is approved: the setting decides whether
+    unsampled AI excludes count."""
+    require_open_corpus(db, project.id)
     before = {"disabled": project.ai_prescreen_disabled, "reason": project.ai_prescreen_disabled_reason}
     project.ai_prescreen_disabled = payload.disabled
     project.ai_prescreen_disabled_reason = None if not payload.disabled else (project.ai_prescreen_disabled_reason or "Disabled by the project owner.")

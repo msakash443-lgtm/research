@@ -7,7 +7,8 @@ no longer matches and the stale worker's heartbeat/complete/fail is refused, so 
 worker can't overwrite a newer attempt.
 
 Failures are recorded, never papered over: the last error stays on the task, and a task
-that runs out of attempts ends `failed` (plan rule 22). Tasks behind a human gate are
+that runs out of attempts ends `failed` (plan rule 22), in the same transaction as its type's
+cleanup of the record it was working on. Tasks behind a human gate are
 `blocked` and are never claimed; releasing them is tied to gate approval (M0.5.4).
 
 On PostgreSQL the claim uses `FOR UPDATE SKIP LOCKED`, so concurrent workers never take
@@ -25,7 +26,7 @@ import logging
 import threading
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -156,7 +157,8 @@ def claim_next_task(now: datetime | None = None, task_id: uuid.UUID | None = Non
                 db, task.id, Task.status == TaskStatus.queued, Task.attempts == task.attempts,
                 status=TaskStatus.running, attempts=attempt, run_after=None, lease_expires_at=lease, started_at=now,
             ):
-                claimed = ClaimedTask(task.id, task.project_id, task.type, task.payload, attempt)
+                revision = db.scalar(select(Project.workflow_revision).where(Project.id == task.project_id))
+                claimed = ClaimedTask(task.id, task.project_id, task.type, task.payload, attempt, revision)
                 db.commit()
                 return claimed
             db.rollback()
@@ -167,6 +169,18 @@ def claim_next_task(now: datetime | None = None, task_id: uuid.UUID | None = Non
         return None
     finally:
         db.close()
+
+
+def workflow_revision(project_id: uuid.UUID, db=None) -> int | None:
+    """The project's current workflow revision. With `db`, locks the project row until the caller commits, so
+    the project can't re-enter a stage in between."""
+    query = select(Project.workflow_revision).where(Project.id == project_id)
+    if db is not None:
+        # NO KEY UPDATE: a caller that already inserted rows holds a key share on the project through their foreign
+        # keys, and two such callers asking for a full FOR UPDATE would deadlock.
+        return db.scalar(query.with_for_update(key_share=True))
+    with SessionLocal() as own:
+        return own.scalar(query)
 
 
 def owns_task(task_id: uuid.UUID, attempt: int, db=None) -> bool:
@@ -201,31 +215,39 @@ def _scrubbed(task_type: str, payload: dict[str, Any] | None) -> dict[str, Any] 
     return scrub(payload)
 
 
+def mark_completed(db, task_id: uuid.UUID, attempt: int) -> bool:
+    """Complete the task in the caller's transaction. The caller commits."""
+    db.flush()  # the handler may have changed the payload in this session
+    row = db.execute(select(Task.type, Task.payload).where(Task.id == task_id)).one_or_none()
+    return row is not None and _transition(
+        db, task_id, *_owned(attempt), status=TaskStatus.completed, lease_expires_at=None, error=None, finished_at=utcnow(),
+        payload=_scrubbed(row.type, row.payload),
+    )
+
+
 def complete_task(task_id: uuid.UUID, attempt: int) -> bool:
     db = SessionLocal()
     try:
-        task = db.get(Task, task_id)
-        if task is None:
-            return False
-        done = _transition(
-            db, task_id, *_owned(attempt), status=TaskStatus.completed, lease_expires_at=None, error=None, finished_at=utcnow(),
-            payload=_scrubbed(task.type, task.payload),
-        )
+        done = mark_completed(db, task_id, attempt)
         db.commit()
         return done
     finally:
         db.close()
 
 
-def _run_failure_hook(info: ClaimedTask) -> None:
-    """After a task has failed for good, let its type clean up the record it was working on."""
+def _run_failure_hook(db, info: ClaimedTask, now: datetime) -> None:
+    """Let the type of a task that failed for good clean up the record it was working on, in the caller's
+    transaction. If the hook raises, its writes are undone and `cleanup_due_at` says when to try again."""
     hook = FAILURE_HOOKS.get(info.type)
-    if hook is None:
-        return
-    try:
-        hook(info)
-    except Exception:
-        logger.exception("Failure hook for task %s (%s) raised", info.id, info.type)
+    due = None
+    if hook is not None:
+        try:
+            with db.begin_nested():
+                hook(info, db)
+        except Exception:
+            logger.exception("Failure hook for task %s (%s) raised; it will be tried again", info.id, info.type)
+            due = now + timedelta(seconds=get_settings().task_retry_max_seconds)
+    _transition(db, info.id, Task.cleanup_due_at.is_distinct_from(due), cleanup_due_at=due)
 
 
 def _info(task: Task) -> ClaimedTask:
@@ -270,6 +292,14 @@ def _fail_or_retry(
     return status
 
 
+def _hold(db, project_id: uuid.UUID, task_id: uuid.UUID, *, skip_locked: bool) -> bool:
+    """Lock the project row, then the task row, the order result writers take them in. With `skip_locked`,
+    returns False instead of waiting, so one busy project can't hold up a sweep."""
+    project = select(Project.id).where(Project.id == project_id).with_for_update(read=True, key_share=True, skip_locked=skip_locked)
+    task = select(Task.id).where(Task.id == task_id).with_for_update(skip_locked=skip_locked)
+    return db.scalar(project) is not None and db.scalar(task) is not None
+
+
 def fail_task(
     task_id: uuid.UUID, attempt: int, error: str, now: datetime | None = None, permanent: bool = False
 ) -> TaskStatus | None:
@@ -282,52 +312,64 @@ def fail_task(
         task = db.get(Task, task_id)
         if task is None or task.status != TaskStatus.running or task.attempts != attempt:
             return None
-        status = _fail_or_retry(db, task, error, now, audit.SYSTEM_WORKER, permanent=permanent)
         info = _info(task)
+        _hold(db, task.project_id, task.id, skip_locked=False)
+        status = _fail_or_retry(db, task, error, now, audit.SYSTEM_WORKER, permanent=permanent)
+        if status == TaskStatus.failed:
+            _run_failure_hook(db, info, now)
         db.commit()
+        return status
     finally:
         db.close()
-    if status == TaskStatus.failed:
-        _run_failure_hook(info)
-    return status
+
+
+def _reap(db, task: Task, now: datetime) -> bool:
+    # Re-checks the lease at write time: a heartbeat may have renewed it, or the worker finished, since the read.
+    outcome = _fail_or_retry(
+        db, task, "The worker stopped responding (lease expired).", now, audit.SYSTEM_WORKER, Task.lease_expires_at < now,
+    )
+    if outcome == TaskStatus.failed:
+        _run_failure_hook(db, _info(task), now)
+    return outcome is not None
+
+
+def _sweep(due: tuple, now: datetime, step: Callable[[Any, Task, datetime], bool]) -> int:
+    """Run `step` on each task matching `due`, each in a transaction of its own, so one that fails is logged and
+    left for the next pass without undoing the others. Returns how many steps reported a change."""
+    with SessionLocal() as db:
+        found = db.execute(select(Task.id, Task.project_id).where(*due)).all()
+    changed = 0
+    for task_id, project_id in found:
+        try:
+            with SessionLocal() as db:
+                if not _hold(db, project_id, task_id, skip_locked=True):
+                    continue
+                task = db.scalar(select(Task).where(Task.id == task_id, *due))
+                if task is not None and step(db, task, now):
+                    changed += 1
+                db.commit()
+        except Exception:
+            logger.exception("Unable to recover task %s", task_id)
+    return changed
+
+
+def _retry_failure_hook(db, task: Task, now: datetime) -> bool:
+    _run_failure_hook(db, _info(task), now)
+    return True
 
 
 def reap_expired_tasks(now: datetime | None = None) -> int:
-    """Recover tasks whose worker stopped renewing the lease (crash, kill, hang)."""
-    _REAPER_LOCK.acquire()
+    """Recover tasks whose worker stopped renewing the lease (crash, kill, hang), and repeat the cleanup of
+    failed tasks whose failure hook raised. Returns how many leases were reaped."""
     now = now or utcnow()
-    db = SessionLocal()
-    try:
-        expired = db.scalars(
-            select(Task)
-            .where(Task.status == TaskStatus.running, Task.lease_expires_at < now)
-            .with_for_update(skip_locked=True)
-        ).all()
-        reaped, gave_up = 0, []
-        for task in expired:
-            # Re-checks the lease at write time: a heartbeat may have renewed it since the read.
-            outcome = _fail_or_retry(
-                db, task, "The worker stopped responding (lease expired).", now, audit.SYSTEM_WORKER,
-                Task.lease_expires_at < now,
-            )
-            if outcome is not None:
-                reaped += 1
-            if outcome == TaskStatus.failed:
-                gave_up.append(_info(task))
-        # Run terminal cleanup before publishing the failed task status. This keeps
-        # observers from seeing a terminal task while its domain record still looks
-        # in progress (and mirrors fail_task's cleanup-before-return contract).
-        for info in gave_up:
-            _run_failure_hook(info)
-        db.commit()
-        return reaped
-    except Exception:
-        db.rollback()
-        logger.exception("Unable to reap expired tasks")
-        return 0
-    finally:
-        db.close()
-        _REAPER_LOCK.release()
+    with _REAPER_LOCK:
+        try:
+            reaped = _sweep((Task.status == TaskStatus.running, Task.lease_expires_at < now), now, _reap)
+            _sweep((Task.status == TaskStatus.failed, Task.cleanup_due_at <= now), now, _retry_failure_hook)
+            return reaped
+        except Exception:
+            logger.exception("Unable to reap expired tasks")
+            return 0
 
 
 def block_claimed_task(task_id: uuid.UUID, attempt: int, gate: GateCode) -> bool:

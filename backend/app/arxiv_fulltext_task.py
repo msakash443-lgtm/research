@@ -55,7 +55,7 @@ def handle_arxiv_fulltext_fetch(task: ClaimedTask) -> None:
         except (OaFetchError, FetchRefused) as exc:
             db.rollback()
             raise PermanentTaskError(str(exc)) from exc
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
     finally:
         db.close()

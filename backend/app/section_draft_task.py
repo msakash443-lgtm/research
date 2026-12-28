@@ -19,14 +19,16 @@ from sqlalchemy.orm import Session
 from app import audit
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AIOffError, llm_for_project
-from app.ai_item_locks import is_locked
+from app.ai_inputs import AiInputs
+from app.ai_item_locks import is_locked, locked_uuids
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Claim, Document, Project
+from app.models import Claim, ClaimEvidence, Document, Extraction, Project
+from app.requester_access import RequesterAccess
 from app.section_draft import OutlineClaim, SectionDraftError
 from app.section_draft_run import run_assist, run_draft
 from app.suggestion_store import create_suggestion
-from app.task_registry import PermanentTaskError
+from app.task_registry import ClaimedTask, PermanentTaskError
 from app.workspace_ai_task import DOCUMENT_KIND, Refused, _record_failure
 
 PRODUCER = "section_draft"
@@ -51,10 +53,15 @@ def check_draft_request(db: Session, project: Project, document_id: uuid.UUID) -
 
 
 def section_outline(db: Session, document: Document) -> list[OutlineClaim]:
-    """The claims bound to this section, oldest first (mirrors `routers/documents.py::section_outline`)."""
+    """The claims bound to this section, oldest first, that may be sent to a model. A claim resting on a source set to
+    'never for this item' restates that source, so it is left out (X.288)."""
+    locked = locked_uuids(db, document.project_id, "source")
+    from_locked = Claim.evidence.any(ClaimEvidence.source_id.in_(locked)) | Claim.id.in_(
+        select(Claim.id).join(Extraction, Extraction.id == Claim.extraction_id).where(Extraction.source_id.in_(locked))
+    )
     claims = db.scalars(
         select(Claim)
-        .where(Claim.project_id == document.project_id, Claim.section_id == document.id)
+        .where(Claim.project_id == document.project_id, Claim.section_id == document.id, ~from_locked)
         .order_by(Claim.created_at, Claim.id)
     ).all()
     return [OutlineClaim(claim_id=str(claim.id), text=claim.text, verified=claim.verified) for claim in claims]
@@ -70,7 +77,7 @@ def _optional_uuid(value: object) -> uuid.UUID:
     return uuid.UUID(str(value))
 
 
-def run_section_draft(payload: dict) -> None:
+def run_section_draft(payload: dict, task: ClaimedTask) -> None:
     """The body of the `section_draft` task. Raises `PermanentTaskError` on any refusal or failure."""
     try:
         project_id = uuid.UUID(str(payload["project_id"]))
@@ -80,11 +87,11 @@ def run_section_draft(payload: dict) -> None:
         raise PermanentTaskError("A section_draft task needs project_id and document_id.") from exc
 
     settings = get_settings()
+    action = str(payload.get("action") or ACTION)
+    requester = RequesterAccess(project_id, actor, action)
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
-        if project is None:
-            raise PermanentTaskError("The project for this draft request no longer exists.")
+        project = requester.open_project(db)
         try:
             document = check_draft_request(db, project, document_id)
         except Refused as exc:
@@ -94,11 +101,16 @@ def run_section_draft(payload: dict) -> None:
         claims = section_outline(db, document)
         if not claims:
             _record_failure(db, project, actor, ACTION, "empty_outline")
-            raise PermanentTaskError("This section has no claims bound to it yet, so there is nothing to draft from.")
+            raise PermanentTaskError(
+                "This section has no claims that may be sent to AI, so there is nothing to draft from. "
+                "Claims based on papers marked 'never send to AI' are left out."
+            )
 
-        action = str(payload.get("action") or "draft")
         try:
-            llm = llm_for_project(settings, project, purpose="section_assist" if action != "draft" else "section_draft")
+            llm = llm_for_project(
+                settings, project, purpose="section_assist" if action != "draft" else "section_draft",
+                inputs=AiInputs.project_text((DOCUMENT_KIND, document.id)), requester=requester,
+            )
             result = run_draft(llm, claims) if action == "draft" else run_assist(llm, claims, action)
         except AIOffError as exc:
             _record_failure(db, project, actor, action, "ai_off")
@@ -110,6 +122,8 @@ def run_section_draft(payload: dict) -> None:
             _record_failure(db, project, actor, action, getattr(exc, "code", "llm_failed"))
             raise PermanentTaskError(str(exc)) from exc
 
+        requester.before_save(db)
+        task.ensure_owned(db)
         content = result.draft if action == "draft" else result.result
         create_suggestion(
             db,
@@ -129,6 +143,7 @@ def run_section_draft(payload: dict) -> None:
             payload={"action": action, "target_kind": DOCUMENT_KIND, "target_id": str(document.id), "proposed": 1},
             model_id=result.model_id, prompt_version=result.prompt_version,
         )
+        task.finish(db)
         db.commit()
     finally:
         db.close()

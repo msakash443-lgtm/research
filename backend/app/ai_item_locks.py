@@ -12,14 +12,16 @@ This module never commits; it rides the caller's transaction like `audit.record`
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.models import AiItemLock, Note
+from app.models import AiItemLock, Document, Note
 
 NOTE_KIND = "note"
+DOCUMENT_KIND = "document"
 # Suggestion target kinds that are really another kind of item: a screening suggestion's target id is the source's id.
 KIND_ALIASES = {"screening": "source"}
 MAX_KIND_CHARS = 40
@@ -69,6 +71,26 @@ def locked_uuids(db: Session, project_id: uuid.UUID, kind: str) -> list[uuid.UUI
         except ValueError:
             continue
     return found
+
+
+def any_locked(db: Session, project_id: uuid.UUID, items: Iterable[tuple[str, uuid.UUID]]) -> bool:
+    """Whether any of these (kind, id) items is locked now, whichever way its kind records a lock."""
+    by_kind: dict[str, set[uuid.UUID]] = {}
+    for kind, target_id in items:
+        by_kind.setdefault(canonical_kind(kind), set()).add(target_id)
+    notes = by_kind.pop(NOTE_KIND, None)
+    if notes and db.scalar(select(Note.id).where(Note.id.in_(notes), Note.ai_locked).limit(1)):
+        return True
+    documents = by_kind.get(DOCUMENT_KIND)
+    if documents and db.scalar(select(Document.id).where(Document.id.in_(documents), Document.ai_locked).limit(1)):
+        return True
+    if not by_kind:
+        return False
+    return db.scalar(
+        select(AiItemLock.id).where(AiItemLock.project_id == project_id, or_(*(
+            (AiItemLock.target_kind == kind) & AiItemLock.target_id.in_([str(i) for i in ids]) for kind, ids in by_kind.items()
+        ))).limit(1)
+    ) is not None
 
 
 def ensure_not_locked(db: Session, project_id: uuid.UUID, kind: str, target_id: str | uuid.UUID) -> None:

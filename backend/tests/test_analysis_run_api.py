@@ -11,8 +11,9 @@ from sqlalchemy import select
 from app import analysis_runner
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent
+from app.models import AuditEvent, GateCode
 from app.routers import analysis_plan as router_module
+from gate_helpers import approve_earlier_gates
 
 DIGEST = "python@sha256:" + "b" * 64
 CSV = "a,b\n1,2\n3,4\n"
@@ -27,6 +28,12 @@ def locked(monkeypatch):
     plan = client.post(f"/api/projects/{pid}/datasets/{ds['id']}/analysis-plans",
                        json={"tests": ["descriptives"], "variables": ["a"], "seed": 1}).json()
     return client, pid, plan["id"]
+
+
+def _lock_and_approve(client, pid, plan_id):
+    """A formal run needs a locked plan and an approved G8 (X.296)."""
+    assert client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/lock").status_code == 200
+    approve_earlier_gates(pid, GateCode.G9)
 
 
 def _settings(image):
@@ -49,7 +56,7 @@ def test_a_plan_must_be_locked_before_it_runs(locked, monkeypatch):
 
 def test_without_a_pinned_image_the_run_is_refused_with_503(locked, monkeypatch):
     client, pid, plan_id = locked
-    assert client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/lock").status_code == 200
+    _lock_and_approve(client, pid, plan_id)
     monkeypatch.setattr(router_module, "get_settings", _settings("python:3.12"))
     r = client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/runs")
     assert r.status_code == 503 and "digest" in r.json()["detail"]
@@ -58,7 +65,7 @@ def test_without_a_pinned_image_the_run_is_refused_with_503(locked, monkeypatch)
 
 def test_locked_plan_runs_and_stores_hashes_and_outputs(locked, monkeypatch):
     client, pid, plan_id = locked
-    assert client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/lock").status_code == 200
+    _lock_and_approve(client, pid, plan_id)
     monkeypatch.setattr(router_module, "get_settings", _settings(DIGEST))
     monkeypatch.setattr(analysis_runner, "_default_executor", _local_python)
     r = client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/runs")
@@ -83,7 +90,7 @@ def test_a_dataset_name_built_to_break_out_of_the_script_cannot_forge_or_run_a_r
     assert ds.status_code == 201, ds.text
     plan = client.post(f"/api/projects/{pid}/datasets/{ds.json()['id']}/analysis-plans",
                        json={"tests": ["descriptives"], "variables": ["a"], "seed": 1}).json()
-    assert client.post(f"/api/projects/{pid}/analysis-plans/{plan['id']}/lock").status_code == 200
+    _lock_and_approve(client, pid, plan["id"])
     monkeypatch.setattr(router_module, "get_settings", _settings(DIGEST))
     seen = []
 
@@ -103,7 +110,7 @@ def test_a_dataset_name_built_to_break_out_of_the_script_cannot_forge_or_run_a_r
 
 def test_a_failed_script_is_502_audited_and_stores_no_run(locked, monkeypatch):
     client, pid, plan_id = locked
-    assert client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/lock").status_code == 200
+    _lock_and_approve(client, pid, plan_id)
     monkeypatch.setattr(router_module, "get_settings", _settings(DIGEST))
 
     secret = "P007=99.5"  # a cell value the script's stderr might echo; it must not leave the sandbox runner

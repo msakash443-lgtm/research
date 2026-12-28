@@ -28,7 +28,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.ai_item_locks import locked_uuids
+from app.ai_item_locks import any_locked, locked_uuids
 from app.artifacts import register_artifact
 from app.models import Cluster, ClusterMember, ClusterRun, EmbeddingSpace, Project, ProjectStage, Source, SourceEmbedding
 from app.config import get_settings
@@ -97,7 +97,7 @@ def _hash(text: str) -> str:
 
 def ensure_embeddings(
     db: Session, project: Project, sources: list[Source], embedder: Embedder, *, batch_size: int,
-    ensure_owned: Callable[[Session], None] | None = None,
+    ensure_owned: Callable[[Session], None] | None = None, before_save: Callable[[Session], None] | None = None,
 ) -> list[list[float]]:
     """One vector per source, in order. Reuses stored vectors; embeds (and stores) only what's missing.
 
@@ -127,14 +127,19 @@ def ensure_embeddings(
     missing = [s for s in sources if s.id not in stored]
     for start in range(0, len(missing), batch_size):
         batch = missing[start : start + batch_size]
+        if any_locked(db, project.id, [("source", s.id) for s in batch]):
+            raise ClusteringError("A paper was marked 'never send to AI' while clustering was running. Start clustering again.")
         vectors = embedder.embed([texts[s.id] for s in batch])
         if len(vectors) != len(batch):
             raise ClusteringError("The embedding service returned the wrong number of vectors.")
         dims = len(vectors[0])
         if not dims or any(len(vector) != dims for vector in vectors):
             raise ClusteringError("The embedding service returned vectors with invalid or inconsistent dimensions.")
+        # Both lock rows until the commit, so only after the external call.
+        if before_save:
+            before_save(db)
         if ensure_owned:
-            ensure_owned(db)  # locks the task row until the commit, so only after the external call
+            ensure_owned(db)
         if expected_dims is None:
             # Concurrent first batches agree on one dimension before either can publish its vectors.
             expected_dims = db.scalar(
@@ -233,6 +238,7 @@ def run_clustering(
     max_sources: int,
     run_id: uuid.UUID | None = None,
     ensure_owned: Callable[[Session], None] | None = None,
+    before_save: Callable[[Session], None] | None = None,
 ) -> ClusterRun:
     """Embed, group and store one clustering run. Raises `ClusteringError` or an `LLM*Error`. Embeddings are
     committed as they arrive (`ensure_embeddings`); the caller commits the run itself."""
@@ -243,8 +249,12 @@ def run_clustering(
         raise ClusteringError(f"The project has {len(sources)} sources; clustering is limited to {max_sources}.")
     if len(sources) < max(k, MIN_K):
         raise ClusteringError(f"Clustering into {k} groups needs at least {max(k, MIN_K)} sources; the project has {len(sources)}.")
-    vectors = ensure_embeddings(db, project, sources, embedder, batch_size=batch_size, ensure_owned=ensure_owned)
+    vectors = ensure_embeddings(
+        db, project, sources, embedder, batch_size=batch_size, ensure_owned=ensure_owned, before_save=before_save
+    )
     assignment, distances = kmeans(vectors, k, seed)
+    if before_save:
+        before_save(db)
     if ensure_owned:
         ensure_owned(db)
 

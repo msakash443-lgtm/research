@@ -86,13 +86,16 @@ def test_arc_ingest_sets_doi_and_skips_duplicate_doi(monkeypatch):
 
     with SessionLocal() as db:
         from app.models import Project, ResearchRun
+        from app.requester_access import RequesterAccess
         import uuid
 
         project = db.get(Project, uuid.UUID(project_id))
         run = ResearchRun(project_id=project.id, question="a question long enough")
         db.add(run)
         db.flush()
-        result = executor._ingest_arc_sources(db, project, run, settings)
+        result = executor._ingest_arc_sources(
+            db, project, run, settings, RequesterAccess(project.id, str(project.owner_id), "research_run"),
+        )
         dois = [s.doi for s in db.query(Source).filter(Source.project_id == project.id)]
 
     assert result["added"] == 1

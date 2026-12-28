@@ -44,6 +44,7 @@ from tests.api_helpers import sign_in_user
 from tests.test_fulltext import make_pdf
 
 UPLOAD_PDF = make_pdf([["Role matrix upload body text."]])
+EXTRACTION_PDF = make_pdf([["Introduction", "We ask why"]])
 
 ALL = {"owner", "co_author", "supervisor", "reviewer"}
 WRITE = {"owner", "co_author"}
@@ -169,6 +170,7 @@ MATRIX = [
     ("GET", "/api/projects/{p}/uploaded-documents", ALL, 200),
     ("GET", "/api/projects/{p}/uploaded-documents/{upload_id}", ALL, 200),  # _call gives each call a fresh uploaded document
     ("GET", "/api/projects/{p}/uploaded-documents/{upload_id}/content", ALL, 200),  # re-extracts the stored upload; _call gives a fresh one per call
+    ("POST", "/api/projects/{p}/uploaded-documents/{upload_id}/classification", WRITE, 200),
     ("POST", "/api/projects/{p}/uploaded-documents/{upload_id}/withdraw", WRITE, 200),
     ("GET", "/api/projects/{p}/figures", ALL, 200),
     ("GET", "/api/projects/{p}/figures/{fig}", ALL, 200),
@@ -297,7 +299,7 @@ MATRIX = [
     ("GET", "/api/projects/{p}/analysis-plans/{ap}/script", ALL, 200),  # M5.3.2: generated text only, nothing runs
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/lock", MANAGE, 200),  # owner only; idempotent after the first lock
     ("POST", "/api/projects/{p}/analysis-plans/{ap}/runs", WRITE, 409),  # M5.3.3: the matrix plan is unlocked, so 409; role gate first
-    ("POST", "/api/projects/{p}/qual/suggest", WRITE, 503),  # M5.5.2: no local model in the matrix world, so participant text is refused, never sent to the fake third-party endpoint
+    ("POST", "/api/projects/{p}/qual/suggest", WRITE, 502),  # M5.5.2: allowed roles reach the fake model, whose reply is not a code list; test_qual_coding_api.py covers the refusal without a local model
     ("GET", "/api/projects/{p}/qual/excerpts", ALL, 200),  # M5.5.2
     ("POST", "/api/projects/{p}/qual/decisions", WRITE, 404),  # M5.5.2: no pending suggestion exists in the matrix world; role gate first
     ("GET", "/api/projects/{p}/qual/codebook", ALL, 200),  # M5.5.2
@@ -470,7 +472,8 @@ BODIES = {
     ("PUT", "/api/projects/{p}/screening/active-learning"): {"enabled": True},
     ("PUT", "/api/projects/{p}/screening/peer-reviewed-only"): {"enabled": True},
     ("PUT", "/api/projects/{p}/responsibilities/{area}"): {"assignments": []},
-    ("POST", "/api/projects/{p}/extractions/{e}/verify"): {"confirmed_critical_fields": ["measures", "sample", "key_findings"],
+    ("POST", "/api/projects/{p}/extractions/{e}/verify"): {"pdf_sha256": hashlib.sha256(EXTRACTION_PDF).hexdigest(),
+                                                                         "confirmed_critical_fields": ["measures", "sample", "key_findings"],
                                                                          "confirmed_not_reported_fields": ["measures", "sample", "key_findings"]},
     ("POST", "/api/projects/{p}/extractions/ai"): {"source_id": ""},
     ("POST", "/api/projects/{p}/extractions/ai/auto"): {},
@@ -523,6 +526,8 @@ def _patch_matrix_runtime(mp, store=None, uploads=None):
     mp.setattr(get_settings(), "zotero_user_id", "12345")
     mp.setattr(get_settings(), "embedding_model", "test-embedding")  # only POST /clusters checks it; nothing is embedded here
     mp.setattr(get_settings(), "embedding_model_revision", "revision-1")
+    # The matrix project holds a dataset and coded excerpts; which model may read its text is test_ai_inputs.py's subject.
+    mp.setattr(get_settings(), "participant_data_requires_local_model", False)
     if store is not None:
         mp.setattr(extraction_routes, "get_object_store", lambda settings: store)
         mp.setattr(evidence_routes, "get_object_store", lambda settings: store)
@@ -574,7 +579,6 @@ def _seed_world(mp):
         db.add(AssistantMessage(id=uuid.UUID(assistant_message_id), conversation_id=uuid.UUID(conversation_id), actor_id=uuid.UUID(owner_id), role="assistant", content="Matrix answer", status="completed"))
         db.commit()
     source_id = owner.post(f"/api/projects/{project_id}/sources", json={"title": "Seed", "doi": "10.1234/seed"}).json()["id"]
-    source_pdf = make_pdf([["Introduction", "We ask why"]])
     extraction_source_id = owner.post(
         f"/api/projects/{project_id}/sources", json={"title": "Extraction target"}
     ).json()["id"]
@@ -583,7 +587,7 @@ def _seed_world(mp):
     class ExtractionStore:
         def get(self, requested_key):
             assert requested_key == source_key
-            return source_pdf
+            return EXTRACTION_PDF
 
     store = ExtractionStore()
     _patch_matrix_runtime(mp, store, uploads)
@@ -729,7 +733,7 @@ def _seed_world(mp):
     rule = owner.post(f"/api/projects/{project_id}/datasets/{dataset_id}/exclusion-rules", json={"column": "a", "op": "is_blank"})  # M5.7.1
     assert rule.status_code == 201, rule.text
     assert owner.post(f"/api/projects/{project_id}/datasets/{dataset_id}/exclusion-rules/{rule.json()['id']}/approve").status_code == 200
-    upload = owner.post(f"/api/projects/{project_id}/uploaded-documents/upload?filename=figure.pdf", content=UPLOAD_PDF, headers={"content-type": "application/pdf"})
+    upload = owner.post(f"/api/projects/{project_id}/uploaded-documents/upload?filename=figure.pdf&contains_participant_data=false", content=UPLOAD_PDF, headers={"content-type": "application/pdf"})
     assert upload.status_code == 201, upload.text
     figure_id = uuid.uuid4()
     with SessionLocal() as db:
@@ -931,9 +935,11 @@ def _call(world, principal, method, template):
         body = {"submission_id": created["id"], "due_at": "2030-01-01T00:00:00Z", "message": "Follow up"}
     if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/versions"):
         body = {"spec": {"nodes": [{"id": "b", "label": "Matrix B", "role": "independent", "evidence": []}], "edges": []}}
+    if (method, template) == ("POST", "/api/projects/{p}/uploaded-documents/{upload_id}/classification"):
+        body = {"contains_participant_data": False}
     if (method, template) == ("POST", "/api/projects/{p}/figures"):
         created = world["clients"]["owner"].post(
-            f"/api/projects/{world['ids']['p']}/uploaded-documents/upload?filename=matrix.pdf",
+            f"/api/projects/{world['ids']['p']}/uploaded-documents/upload?filename=matrix.pdf&contains_participant_data=false",
             content=UPLOAD_PDF, headers={"content-type": "application/pdf"},
         ).json()
         body = {"uploaded_document_id": created["id"], "kind": "conceptual_framework"}

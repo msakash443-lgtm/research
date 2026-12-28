@@ -122,6 +122,35 @@ def test_failures_requeue_with_capped_exponential_backoff_then_fail(pg):
     assert actions.count("task.requeued") == 3 and actions.count("task.failed") == 1
 
 
+def test_two_results_for_one_project_saved_at_once_do_not_deadlock(pg):
+    """Inserting a row that points at the project share-locks it; both workers then fence on that same row."""
+    project_id = _project_in(pg)
+    _tasks(pg, project_id, count=2)
+    claims = [q.claim_next_task(NOW) for _ in range(2)]
+    inserted = threading.Barrier(2, timeout=30)
+    errors = []
+
+    def save(task):
+        try:
+            with pg() as db:
+                db.add(Task(project_id=project_id, type="follow-up"))
+                db.flush()
+                inserted.wait()
+                task.finish(db)
+                db.commit()
+        except Exception as exc:  # surfaced below; a thread can't fail the test itself
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save, args=(task,)) for task in claims]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert errors == []
+    assert all(_get(pg, task.id).status == TaskStatus.completed for task in claims)
+
+
 def test_an_expired_lease_is_reaped_and_the_stale_worker_is_locked_out(pg):
     settings = get_settings()
     project_id = _project_in(pg)

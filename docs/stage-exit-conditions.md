@@ -88,14 +88,14 @@ steps in parallel, navigating back to any earlier screen, and the owner's re-ent
 | EC-11.1 | → plan_locked | G8 approved by the owner (analysis plan locked) | Required | EC-0.1 with G8 | built (gate only) | Approvals |
 | EC-11.2 | data_collected → (any) | Raw dataset stored immutably with a hash | Required | M5.1 | not built | — |
 | EC-12.1 | → analyzed | G9 approved | Required | EC-0.1 with G9 | built (gate only) | Approvals |
-| EC-12.2 | → analyzed | Every analysis run executed after the plan was locked | Required | `AnalysisRun.created_at > G8.decided_at` (M5.3) | built | Approvals: G9 refuses while unmet |
-| EC-12.3 | → analyzed | The findings-to-literature map exists and every finding is confirmed by a person | Required | `interpretation_map.g9_readiness` (M6.9): current `InterpretationFinding` batch non-empty, every row has a `confirmed` `InterpretationReview` | built | Approvals: G9 refuses while unmet |
+| EC-12.2 | → analyzed | The approved plan was run under the current G8 approval; earlier runs are kept but don't count | Required | an `AnalysisRun` whose `g8_approved_at` equals G8's `decided_at` (M5.3, X.296) | built | Approvals: G9 refuses while unmet |
+| EC-12.3 | → analyzed | The findings-to-literature map exists and every finding is confirmed by a person | Required | `interpretation_map.g9_readiness` (M6.9): current `InterpretationFinding` batch non-empty, built only on runs under the current G8 approval, every row has a `confirmed` `InterpretationReview` | built | Approvals: G9 refuses while unmet |
 | EC-13.1 | analyzed → drafted | G10 approved | Required | EC-0.1 with G10 | built (gate only) | Approvals |
 | EC-13.2 | analyzed → drafted | Every number in the draft links to an analysis run | Required | `manuscript_guard.section_report` (`number_citation.check_section`) over every saved `Document`, filtered to `unknown_run`/`unresolved_number` | built | Write: link-check |
-| EC-13.3 | analyzed → drafted | Every citation in the draft is a verified reference | Required | `manuscript_guard.section_report` (`claim_linker.check_section`) over every saved `Document`, filtered to `unknown_source`/`unverified_citation` | built | Write: link-check |
+| EC-13.3 | analyzed → drafted | Every citation in the draft is a verified reference | Required | `manuscript_guard.section_report` (`claim_linker.check_section`) over every saved `Document`, filtered to `unknown_source`/`unverified_citation`/`retracted_citation` | built | Write: link-check |
 | EC-14.1 | drafted → revised | Open reviewer comments | Information | M7.1 | not built | — |
 | EC-15.1 | revised → submission_ready | G11 approved by the owner | Required | EC-0.1 with G11 | built (gate only) | Approvals |
-| EC-15.2 | revised → submission_ready | Zero orphan claims; in-text citations match the reference list | Required | `manuscript_guard.section_report` over every saved `Document`: `orphan_claim_ids` plus `unknown_source`/`unverified_citation`/`evidence_not_cited` findings | built | Write: link-check |
+| EC-15.2 | revised → submission_ready | Zero orphan claims; in-text citations match the reference list | Required | `manuscript_guard.section_report` over every saved `Document`: `orphan_claim_ids` plus `unknown_source`/`unverified_citation`/`retracted_citation`/`retracted_evidence`/`evidence_not_cited` findings | built | Write: link-check |
 | EC-16.1 | submission_ready → submitted | Submission recorded | Information | M7 | not built | — |
 | EC-17.1 | submitted → revision_loop / accepted | None (re-entry is the way back to redo work) | Information | `stage_machine.allowed_next` | built | — |
 
@@ -108,8 +108,16 @@ steps in parallel, navigating back to any earlier screen, and the owner's re-ent
 Gate-approve for **G3** and **G4** also refuses while that stage's *reported-as-Required* rows are
 unmet (X.48.3). For G3 that includes an unresolved conflict (EC-4.2).
 
+**G3 note (X.292):** an approved G3 fixes the corpus. Until screening is reopened, nothing may add or merge sources, store
+a search or snowball run, record or undo a screening decision, or change the auto-exclude settings and audit sample. The
+approval's audit event lists the included sources (`included_source_ids`).
+
 **G4 note:** EC-5.2 (quotes found word-for-word) and EC-5.3 (critical fields checked by a person)
 were Information-only (not built) until 2026-10-19 (X.72); both are now real, Required checks and
 block G4 approval like any other unmet Required row. A G4 approved before 2026-10-19 under the old
 Information behavior was an approval of the process, not of verified extractions; re-open and
 re-approve G4 to get the real check's coverage on an older project.
+
+A review covers one exact PDF (X.293). G4 also refuses unless each review's recorded digest is that of the PDF stored now.
+Withdrawing a PDF is allowed at any stage: it ends the reviews made against it (EC-5.3) and marks those extractions stale,
+which blocks the next advance. An approved G4 stays approved until a person reopens it.

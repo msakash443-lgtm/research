@@ -32,7 +32,9 @@ def run_seed_check(
     autoexclude_default_threshold: float,
     actor: str,
     run_id: uuid.UUID,
-    ensure_owned: Callable[[Session], None] | None = None,
+    ensure_owned: Callable[..., None] | None = None,
+    before_save: Callable[[Session], None] | None = None,
+    finish: Callable[[Session], None] | None = None,
 ) -> SeedCheckRun:
     criteria = list(
         db.scalars(select(ScreeningCriterion).where(ScreeningCriterion.project_id == project.id).order_by(ScreeningCriterion.position))
@@ -57,7 +59,7 @@ def run_seed_check(
             entries.append({**entry, "status": seed_check.AI_LOCKED})
             continue
         if ensure_owned:
-            ensure_owned(db)
+            ensure_owned()  # takes no lock: the model call comes next
         try:
             suggestion = prescreen_source(llm, criteria, match.source, min_confidence=min_confidence, prompt=prompt)
         except (PrescreenError, LLMResponseError) as exc:
@@ -77,6 +79,8 @@ def run_seed_check(
             "flags": list(suggestion.flags),
         })
 
+    if before_save:
+        before_save(db)
     summary = seed_check.summarise(entries)
     run = SeedCheckRun(
         id=run_id, project_id=project.id, created_by=actor, model_id=llm._model, prompt_version=prompt.ref,
@@ -89,6 +93,10 @@ def run_seed_check(
                  "excluded": summary["excluded"], "failed": summary["failed"]},
         model_id=llm._model, prompt_version=prompt.ref,
     )
+    # The caller fails the task when some seeds failed, so only a complete check completes it here.
+    last_check = ensure_owned if summary["failed"] else finish
+    if last_check:
+        last_check(db)
     db.commit()
     return run
 

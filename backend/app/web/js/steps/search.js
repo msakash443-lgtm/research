@@ -80,13 +80,14 @@ function conceptBlockRow(container, ctx) {
   return row;
 }
 
-async function openSearchDialog(ctx) {
+async function openSearchDialog(ctx, opener) {
+  if (!ctx.cache.connectors) ctx.cache.connectors = await request("/api/connectors");
+  if (!opener.isConnected) return; // the person left the step while the databases loaded (X.297)
   const dialog = $("#search-dialog");
   const form = $("#search-form");
   form.reset();
   const databaseSelect = form.elements.database;
   databaseSelect.replaceChildren();
-  if (!ctx.cache.connectors) ctx.cache.connectors = await request("/api/connectors");
   const usable = ctx.cache.connectors.filter((c) => c.usable && SEARCHABLE.includes(c.name));
   const submitButton = form.querySelector('button[type="submit"]');
   if (usable.length === 0) {
@@ -214,7 +215,7 @@ async function render(root, ctx) {
   title.append(el("div", { children: [el("h2", { text: "Searches" })] }));
   if (ctx.canWrite) {
     const add = el("button", { text: "New search" });
-    add.addEventListener("click", () => openSearchDialog(ctx));
+    add.addEventListener("click", () => openSearchDialog(ctx, add));
     title.append(add);
   }
   searchesPanel.append(title);

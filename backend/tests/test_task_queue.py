@@ -211,8 +211,10 @@ def test_nothing_in_the_queue_can_release_a_blocked_task():
         "reap_expired_tasks", "block_task", "pause_task", "resume_task",
         # M0.5.4: these only create a task or put one back to `blocked`; none can release a blocked task.
         "enqueue_task", "block_claimed_task",
-        # M0.6.9: read-only ownership check (SELECT … FOR UPDATE); it writes nothing.
-        "owns_task",
+        # M0.6.9, X.295.1: read-only ownership and re-entry checks (SELECT … FOR UPDATE); they write nothing.
+        "owns_task", "workflow_revision",
+        # X.295.3: completes a task still running under the caller's attempt, in the caller's transaction.
+        "mark_completed",
     }
 
 

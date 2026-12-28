@@ -303,9 +303,9 @@ def export_manuscript(
     convention); JSON carries the raw, possibly-null values instead.
 
     Sections never saved are left out (their count is in `X-Unsaved-Sections`); with nothing saved the export holds only
-    the title, so a read never fails on an empty manuscript. Citations to unverified sources, and inserted numbers that
-    do not resolve against a project analysis run (M6.3), are marked and left out of the references and the BibTeX
-    (plan rule 24). Audited with the format and the section count. Nothing here calls a model."""
+    the title, so a read never fails on an empty manuscript. A citation to an unknown, unverified or retracted source, or
+    an inserted number that does not resolve against a project analysis run (M6.3), refuses the export with 409 and the
+    reason for each (plan rule 24). Audited with the format and the section count. Nothing here calls a model."""
     documents = db.scalars(select(Document).where(Document.project_id == project.id).order_by(Document.position, Document.created_at)).all()
     saved: list[tuple[Document, DocumentVersion]] = []
     for document in documents:
@@ -323,7 +323,7 @@ def export_manuscript(
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail={
-                "message": "Export refused: one or more saved sections cite a source, or carry an inserted number, that is not verified or not known to this project.",
+                "message": "Export refused: one or more saved sections cite a source that is retracted, not verified or not known to this project, or carry an inserted number that does not resolve to one of its analysis runs.",
                 "citations": [
                     {"document_id": b.document_id, "document_title": b.document_title, "kind": b.kind, "subject": b.subject, "message": b.message,
                      **({"status": "unverifiable", "verification": b.verification} if b.verification is not None else {})}

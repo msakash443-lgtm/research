@@ -30,6 +30,7 @@ from app.query_alerts import (
     latest_search,
     new_records,
 )
+from app.source_gate_guard import corpus_lock_reason, require_open_corpus
 from app.task_queue import enqueue_task
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["alerts"])
@@ -68,7 +69,8 @@ class AlertRead(BaseModel):
 
 
 def _read(alert: SearchAlert, *, database: str | None = None, query_string: str | None = None,
-          latest_version: int | None = None, last_new_results: list[dict] | None = None) -> dict[str, Any]:
+          latest_version: int | None = None, last_new_results: list[dict] | None = None,
+          paused_reason: str | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "alert_id": str(alert.id),
         "search_id": str(alert.search_id),
@@ -81,7 +83,7 @@ def _read(alert: SearchAlert, *, database: str | None = None, query_string: str 
     }
     if last_new_results is not None:
         out.update(database=database, query_string=query_string, latest_version=latest_version,
-                   last_new_results=last_new_results)
+                   last_new_results=last_new_results, paused_reason=paused_reason)
     return out
 
 
@@ -120,7 +122,9 @@ def list_alerts(
     project: Project = Depends(project_access(READ_ROLES)),
     db: Session = Depends(get_db),
 ):
-    """All of this project's alert subscriptions, with what the last completed run surfaced."""
+    """All of this project's alert subscriptions, with what the last completed run surfaced. `paused_reason` says why
+    scheduled runs are on hold (gate G3 is approved), or is null."""
+    paused_reason = corpus_lock_reason(db, project.id)
     alerts = db.scalars(select(SearchAlert).where(
         SearchAlert.project_id == project.id).order_by(SearchAlert.created_at, SearchAlert.id)).all()
     out = []
@@ -136,6 +140,7 @@ def list_alerts(
             query_string=latest.query_string if latest else None,
             latest_version=latest.version if latest else None,
             last_new_results=last_new_results,
+            paused_reason=paused_reason,
         ))
     return out
 
@@ -152,6 +157,7 @@ def run_now(
         SearchAlert.id == alert_id, SearchAlert.project_id == project.id))
     if alert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Alert not found")
+    require_open_corpus(db, project.id)
     if _open_alert_tasks(db, project, alert_id):
         raise HTTPException(status.HTTP_409_CONFLICT, "This alert already has a run waiting or in progress")
     actor = audit.user_actor(user)

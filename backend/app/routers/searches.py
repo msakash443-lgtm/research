@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app import audit, citation_rank, suggestion_store
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import llm_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.ai_item_locks import is_locked
 from app.config import get_settings
 from app.connectors.access import is_enabled
@@ -30,6 +31,7 @@ from app.search_query_adapters import adapt
 from app.search_rerun import rerun_refusal
 from app.synonym_suggest import SuggestionError, suggest_synonyms
 from app.search_limits import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS
+from app.source_gate_guard import require_open_corpus
 from app.task_handlers import SEARCH_RUN
 from app.task_queue import enqueue_task
 
@@ -64,6 +66,7 @@ def _usable(database: str) -> None:
 
 
 def _queued(db: Session, project: Project, user: User, payload: dict[str, Any]) -> SearchQueued:
+    require_open_corpus(db, project.id)
     actor = audit.user_actor(user)
     task = enqueue_task(db, project.id, SEARCH_RUN, payload={**payload, "actor": actor}, actor=actor)
     audit.record(
@@ -221,7 +224,7 @@ def suggest_search_synonyms(
     if is_locked(db, project.id, "synonym", target_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This concept block is set to 'never for this item'.")
     try:
-        llm = llm_for_project(settings, project, purpose="synonyms")
+        llm = llm_for_project(settings, project, purpose="synonyms", inputs=AiInputs.literature())
         result = suggest_synonyms(llm, body.block, project.title)
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc

@@ -6,6 +6,7 @@ class Node {
     this.tagName = tag;
     this.children = [];
     this.dataset = {};
+    this.isConnected = true;
   }
 
   append(...children) {
@@ -130,6 +131,23 @@ test("cancelling the reason prompt sends no retry and re-enables the button (X.1
   assert.equal(calls.length, 1, "no retry should be sent once the researcher cancels");
   assert.equal(refreshCalls.length, 0);
   assert.equal(button.disabled, false);
+});
+
+test("no reason is asked for, and nothing is resent, once the person has left the view (X.297)", async () => {
+  let calls = 0;
+  let button;
+  globalThis.fetch = async () => {
+    calls += 1;
+    button.isConnected = false;
+    return fakeResponse(409, { detail: { message: "locked", recommended: RECOMMENDED, required: [] } });
+  };
+  globalThis.window.prompt = () => "A reason long enough to be accepted.";
+
+  const card = advanceCard(makeCtx([]), { stage: "search_planned", ready: true, gate: null, gate_status: null });
+  button = descendants(card).find((n) => n.tagName === "button");
+  await button._listeners.click();
+
+  assert.equal(calls, 1);
 });
 
 test("a 409 with only unmet Required conditions shows the server message, no prompt (X.165)", async () => {

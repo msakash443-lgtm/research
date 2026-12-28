@@ -14,7 +14,7 @@ from app import task_runner, worker
 from app.agent import executor
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AuditEvent, ResearchRun, ResearchRunStatus, Task, TaskStatus
+from app.models import AuditEvent, Project, ResearchRun, ResearchRunStatus, Task, TaskStatus
 from app.task_registry import ClaimedTask, PermanentTaskError
 from tests.api_helpers import insert_project, sign_in
 
@@ -136,7 +136,7 @@ def test_failure_hook_runs_once_when_a_task_fails_for_good_not_on_retries(temp_h
     def boom(task):
         raise RuntimeError("x")
 
-    temp_handlers("hooked", boom, on_failure=hooked.append)
+    temp_handlers("hooked", boom, on_failure=lambda task, db: hooked.append(task))
     _task(insert_project("Runner"), "hooked", max_attempts=2)
 
     task_runner.run_one_task(NOW)
@@ -145,18 +145,36 @@ def test_failure_hook_runs_once_when_a_task_fails_for_good_not_on_retries(temp_h
     assert [(t.type, t.attempt) for t in hooked] == [("hooked", 2)]
 
 
-def test_a_failing_failure_hook_does_not_break_the_queue(temp_handlers):
+def test_a_failing_failure_hook_does_not_break_the_queue_and_is_tried_again_until_it_works(temp_handlers):
+    project_id = insert_project("Runner")
+    broken = [True]
+
     def boom(task):
         raise PermanentTaskError("x")
 
-    def bad_hook(task):
-        raise RuntimeError("hook exploded")
+    def hook(task, db):
+        db.get(Project, project_id).description = f"cleaned up {task.payload['ref']}"
+        db.flush()
+        if broken[0]:
+            raise RuntimeError("hook exploded")
 
-    temp_handlers("badhook", boom, on_failure=bad_hook)
-    task_id = _task(insert_project("Runner"), "badhook")
+    temp_handlers("badhook", boom, on_failure=hook)
+    task_id = _task(project_id, "badhook", payload={"ref": "r1"})
 
     assert task_runner.run_one_task(NOW) is True
-    assert _get(Task, task_id).status == TaskStatus.failed
+    task = _get(Task, task_id)
+    assert task.status == TaskStatus.failed and task.error == "x"  # the real reason, not the hook's
+    assert _get(Project, project_id).description is None  # half a cleanup is not kept
+    due = _utc(task.cleanup_due_at)
+    assert due == NOW + timedelta(seconds=get_settings().task_retry_max_seconds)
+
+    broken[0] = False
+    q.reap_expired_tasks(due - timedelta(seconds=1))
+    assert _get(Project, project_id).description is None  # not due yet
+    assert q.reap_expired_tasks(due) == 0  # no lease was reaped
+    assert _get(Project, project_id).description == "cleaned up r1"
+    task = _get(Task, task_id)
+    assert task.status == TaskStatus.failed and task.cleanup_due_at is None
 
 
 @pytest.mark.real_db  # the heartbeat runs on its own thread and session; one shared connection cannot
@@ -245,7 +263,7 @@ def test_a_hung_handler_does_not_stop_its_expired_task_being_reaped(temp_handler
     monkeypatch.setattr(settings, "research_worker_poll_seconds", 0.1)
     release = threading.Event()
     hooked = []
-    temp_handlers("hangs", lambda task: release.wait(), on_failure=hooked.append)
+    temp_handlers("hangs", lambda task: release.wait(), on_failure=lambda task, db: hooked.append(task))
     task_id = _task(insert_project("Runner"), "hangs", max_attempts=1)
     stop = threading.Event()
     worker_thread = threading.Thread(target=worker.run_forever, args=(stop,), daemon=True)
@@ -461,7 +479,9 @@ def test_the_abandon_hook_leaves_an_already_finished_run_alone(queued_mode, fake
 
     from app.task_handlers import _research_run_abandoned
 
-    _research_run_abandoned(ClaimedTask(uuid.uuid4(), uuid.UUID(project_id), "research_run", {"run_id": created.json()["id"]}, 3))
+    with SessionLocal() as db:
+        _research_run_abandoned(ClaimedTask(uuid.uuid4(), uuid.UUID(project_id), "research_run", {"run_id": created.json()["id"]}, 3), db)
+        db.commit()
 
     assert client.get(f"/api/projects/{project_id}/research-runs").json()[0]["status"] == "completed"
 

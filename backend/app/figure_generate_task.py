@@ -13,6 +13,7 @@ import uuid
 from app import audit, figure_generation, figure_spec, figure_suggestions
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AIOffError, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import SessionLocal
 from app.figure_generation import FigureGenerationError
@@ -20,6 +21,7 @@ from app.fulltext import FullTextError
 from app.models import Figure, Project, UploadedDocument
 from app.object_storage import get_object_store
 from app.prompt_registry import Prompt, load_prompt
+from app.requester_access import RequesterAccess
 from app.suggestion_store import create_suggestion
 from app.task_registry import ClaimedTask, PermanentTaskError
 from app.uploaded_documents import error_code, extract_text, format_for
@@ -62,11 +64,12 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
         raise PermanentTaskError("A figure_generate task needs project_id and figure_id.") from exc
 
     settings = get_settings()
+    requester = RequesterAccess(project_id, actor, PURPOSE)
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = requester.open_project(db)
         figure = db.get(Figure, figure_id)
-        if project is None or figure is None or figure.project_id != project.id:
+        if figure is None or figure.project_id != project.id:
             raise PermanentTaskError("The figure for this request no longer exists.")
         document = db.get(UploadedDocument, figure.uploaded_document_id)
         if document is None or document.withdrawn_at is not None:
@@ -86,7 +89,7 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
         system_prompt = _generation_prompt(figure.kind)
         fenced = figure_generation.fence(figure_generation.passages(full, figure.kind))
         try:
-            llm = llm_for_project(settings, project, purpose=PURPOSE)
+            llm = llm_for_project(settings, project, purpose=PURPOSE, inputs=AiInputs.upload(document.id), requester=requester)
             reply = llm.complete_json(
                 system_prompt.system,
                 system_prompt.render_user(document=fenced.block),
@@ -102,6 +105,7 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
         except FigureGenerationError as exc:
             _fail(db, project, actor, exc.code)
 
+        requester.before_save(db)
         task.ensure_owned(db)
         suggestion = create_suggestion(
             db,
@@ -124,6 +128,7 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
             },
             model_id=llm._model, prompt_version=system_prompt.ref,
         )
+        task.finish(db)
         db.commit()
     finally:
         db.close()

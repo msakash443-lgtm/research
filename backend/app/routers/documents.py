@@ -723,7 +723,7 @@ def _source_id_or_none(value: str) -> uuid.UUID | None:
 def section_link_check(document_id: uuid.UUID, project: Project = Depends(project_access(READ_ROLES)),
                        db: Session = Depends(get_db)):
     """Claims, citations and inserted numbers of this section checked against the project's sources and analysis runs
-    (M6.2, M6.3): orphan claims, citations to sources that are unknown or unverified, verified evidence the text never
+    (M6.2, M6.3): orphan claims, citations to sources that are unknown, unverified or retracted, verified evidence the text never
     cites, and inserted numbers that name an unknown analysis run or a path that does not resolve to a number. Reads
     the latest saved version and the claims bound to the section; it changes nothing and does not block export."""
     document = project_document_or_404(db, project, document_id)

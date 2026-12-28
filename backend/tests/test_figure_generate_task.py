@@ -13,7 +13,7 @@ from app.models import AiSuggestion, AuditEvent, Figure, Task
 from app.prompt_registry import load_prompt
 from app.task_handlers import FIGURE_GENERATE
 from app.task_registry import PermanentTaskError, get_handler
-from tests.api_helpers import create_project, sign_in
+from tests.api_helpers import create_project, owner_id, sign_in
 from tests.test_fulltext import make_pdf
 
 PDF = make_pdf([["Trust predicts collaboration among partners. Methods use a survey."]])
@@ -50,7 +50,7 @@ def _figure_project(email, *, ai="suggestions_only"):
 
 def _upload(client, pid):
     response = client.post(
-        f"/api/projects/{pid}/uploaded-documents/upload?filename=paper.pdf",
+        f"/api/projects/{pid}/uploaded-documents/upload?filename=paper.pdf&contains_participant_data=false",
         content=PDF, headers={"content-type": "application/pdf"},
     )
     assert response.status_code == 201
@@ -67,7 +67,7 @@ def _reply(fake_llm, payload):
 
 def _run_figure_generate(payload):
     handler = get_handler(FIGURE_GENERATE)
-    handler(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None))
+    handler(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None, finish=lambda _db: None))
 
 
 def _suggestions(pid):
@@ -124,7 +124,7 @@ def test_the_handler_stores_one_pending_suggestion_with_the_model_and_prompt_rec
     upload_id = _upload(client, pid)
     figure_id = _request(client, pid, upload_id).json()["figure_id"]
     _reply(fake_llm, GOOD_REPLY)
-    _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": "user:test"})
+    _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": owner_id(pid)})
     [suggestion] = _suggestions(pid)
     assert suggestion.target_kind == "figure" and suggestion.target_id == figure_id
     assert suggestion.model_id == "fake-model"
@@ -141,7 +141,7 @@ def test_an_invented_quote_stores_nothing_and_records_the_failure(fake_llm):
     figure_id = _request(client, pid, upload_id).json()["figure_id"]
     _reply(fake_llm, INVENTED_REPLY)
     with pytest.raises(PermanentTaskError):
-        _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": "user:test"})
+        _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": owner_id(pid)})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "unsupported_element"
@@ -176,7 +176,7 @@ def test_a_methodology_flowchart_request_stores_one_pending_suggestion_under_the
     upload_id = _upload(client, pid)
     figure_id = _request(client, pid, upload_id, kind="methodology_flowchart").json()["figure_id"]
     _reply(fake_llm, FLOW_GOOD_REPLY)
-    _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": "user:test"})
+    _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": owner_id(pid)})
     [suggestion] = _suggestions(pid)
     assert suggestion.target_kind == "figure" and suggestion.target_id == figure_id
     assert suggestion.prompt_version == load_prompt("figure_methodology_flowchart", 1).ref
@@ -188,7 +188,7 @@ def test_a_two_start_flowchart_stores_nothing_and_records_invalid_structure(fake
     figure_id = _request(client, pid, upload_id, kind="methodology_flowchart").json()["figure_id"]
     _reply(fake_llm, FLOW_TWO_STARTS_REPLY)
     with pytest.raises(PermanentTaskError):
-        _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": "user:test"})
+        _run_figure_generate({"project_id": pid, "figure_id": figure_id, "actor": owner_id(pid)})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "invalid_structure"

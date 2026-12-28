@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app import audit, design_tools, genre_templates, methodology_advisor, research_types, saturation_guidance, suggestion_store
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import llm_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
@@ -96,7 +97,7 @@ def methodology_advice(
     prompt = load_prompt(*METHODOLOGY_ADVICE_PROMPT)
     rendered = json.dumps(recommendation, sort_keys=True, ensure_ascii=False)
     try:
-        llm = llm_for_project(get_settings(), project, purpose="methodology_advice")
+        llm = llm_for_project(get_settings(), project, purpose="methodology_advice", inputs=AiInputs.literature())
         result = llm.complete_json(
             prompt.system, prompt.render_user(recommendation=rendered),
             {"type": "object", "additionalProperties": False, "required": ["advice", "cautions"],

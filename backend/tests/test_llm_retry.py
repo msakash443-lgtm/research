@@ -171,6 +171,9 @@ def test_the_budget_meter_is_checked_once_and_charged_once_for_a_retried_call(fa
         def before_call(self, max_tokens=0):
             calls.append("before")
 
+        def check_access(self):
+            pass
+
         def after_call(self, model, response, ticket=None):
             calls.append("after")
 

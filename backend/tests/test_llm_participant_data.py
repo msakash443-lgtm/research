@@ -162,6 +162,9 @@ class _Meter:
         if self.refuse:
             raise LLMConfigurationError("budget used")
 
+    def check_access(self):
+        pass
+
     def after_call(self, model, data, ticket=None):
         self.events.append(("after", model))
 

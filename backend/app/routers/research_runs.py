@@ -13,6 +13,7 @@ from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.models import Project, ResearchRun, ResearchRunStatus, User, utcnow
 from app.schemas import ResearchRunCreate, ResearchRunRead
+from app.source_gate_guard import corpus_lock_reason
 from app.task_queue import enqueue_task
 from app.task_runner import run_one_task
 
@@ -46,8 +47,10 @@ def create_research_run(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Web retrieval is not enabled on this deployment.",
         )
-    if payload.use_web_retrieval and (reason := web_retrieval_block_reason(project)):
+    if payload.use_web_retrieval and (reason := web_retrieval_block_reason(db, project, settings)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
+    if payload.use_web_retrieval and (reason := corpus_lock_reason(db, project.id)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{reason} Or run without web retrieval.")
     since = utcnow() - timedelta(days=1)
     recent_count = db.scalar(
         select(func.count(ResearchRun.id)).where(ResearchRun.project_id == project.id, ResearchRun.created_at >= since)

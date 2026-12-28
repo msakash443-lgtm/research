@@ -22,6 +22,7 @@ from app import audit
 from app.agent.embeddings import OpenAICompatibleEmbeddings
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AIOffError, embedder_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.ai_item_locks import CONTEXT_ITEM_KIND, locked_ids, locked_uuids
 from app.artifacts import register_artifact
 from app.config import Settings, get_settings
@@ -240,7 +241,7 @@ def get_embedder(
     settings: Settings = Depends(get_settings), project: Project = Depends(project_access(WRITE_ROLES))
 ) -> OpenAICompatibleEmbeddings:
     try:
-        return embedder_for_project(settings, project, purpose="semantic_novelty")
+        return embedder_for_project(settings, project, purpose="semantic_novelty", inputs=AiInputs.project_text())
     except AIOffError as exc:  # the same 409 `require_ai_on` gives in the route body
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 

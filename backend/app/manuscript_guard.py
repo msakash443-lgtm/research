@@ -1,17 +1,18 @@
 """Citation and number guard for manuscript export (M6.4, M6.3).
 
 `app.claim_linker.check_section` (M6.2) reports, per section, citations that name a source this project doesn't
-know (`unknown_source`) or hasn't verified (`unverified_citation`), plus claim-completeness findings
-(`orphan_claim`, `unverified_evidence`, `evidence_not_cited`). `app.number_citation.check_section` (M6.3) reports
-inserted numbers that name an analysis run this project doesn't have (`unknown_run`) or whose path doesn't resolve
-to a number in that run's stored output (`unresolved_number`). M6.2 left every finding report-only
+know (`unknown_source`), hasn't verified (`unverified_citation`) or that has been retracted (`retracted_citation`),
+plus claim-completeness findings (`orphan_claim`, `unverified_evidence`, `retracted_evidence`, `evidence_not_cited`).
+`app.number_citation.check_section` (M6.3) reports inserted numbers that name an analysis run this project doesn't
+have (`unknown_run`) or whose path doesn't resolve to a number in that run's stored output (`unresolved_number`).
+M6.2 left every finding report-only
 (`routers/documents.py::section_link_check`); this module decides which of them block an export outright.
 
 Scope: the citation and number findings block (plan rule 24, "citations come from verified records" / "numbers
-come from code, not language" — an export must never carry a citation to a source nobody has verified, or a number
-that is not actually computed). Orphan claims and uncited verified evidence are a claim-completeness concern, not
-a fabrication leaving the project, so they stay report-only; a researcher sees them on `/link-check` before it
-ever reaches export.
+come from code, not language" — an export must never carry a citation to a source nobody has verified or one that was
+retracted after it was cited, or a number that is not actually computed). Orphan claims and uncited verified evidence
+are a claim-completeness concern, not a fabrication leaving the project, so they stay report-only; a researcher sees
+them on `/link-check` before it ever reaches export.
 
 `section_report` is the single DB-aware fetch+check used by both the link-check endpoint and this guard, so the two
 agree by construction.
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session
 from app import claim_linker, number_citation
 from app.models import AnalysisRun, Claim, Document, Source
 
-BLOCKING_KINDS = frozenset({"unknown_source", "unverified_citation", "unknown_run", "unresolved_number"})
+BLOCKING_KINDS = frozenset({"unknown_source", "unverified_citation", "retracted_citation", "unknown_run", "unresolved_number"})
 
 
 def _uuid_or_none(value: str) -> uuid.UUID | None:
@@ -57,7 +58,11 @@ def section_report(db: Session, project_id: uuid.UUID, document: Document, conte
         if wanted_ids
         else []
     )
-    sources = {str(row.id): claim_linker.SourceFacts(id=str(row.id), verified=bool(row.metadata_verified), title=row.title) for row in rows}
+    sources = {
+        str(row.id): claim_linker.SourceFacts(id=str(row.id), verified=bool(row.metadata_verified), title=row.title,
+                                              retracted="retracted" in (row.quality_flags or []))
+        for row in rows
+    }
     report = claim_linker.check_section(content, facts, sources)
 
     run_ids = {run_id for run_id, _ in number_citation.stat_refs_in_order(content)}

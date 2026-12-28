@@ -11,7 +11,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.database import Base, engine
-from app.source_gate_guard import ExtractionGateLocked
+from app.source_gate_guard import CorpusLocked
 from app.migration_status import database_migration_status
 from app.stage_order import StageNotInChain
 from app.config import get_settings
@@ -70,8 +70,8 @@ app = FastAPI(
 )
 
 
-@app.exception_handler(ExtractionGateLocked)
-def extraction_gate_locked_handler(request, exc: ExtractionGateLocked):
+@app.exception_handler(CorpusLocked)
+def corpus_locked_handler(request, exc: CorpusLocked):
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 @app.exception_handler(StageNotInChain)
 def stage_not_in_chain_handler(request, exc: StageNotInChain):

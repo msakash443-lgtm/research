@@ -2,6 +2,10 @@
 
 Every step that sends project text to a model builds its adapter with `llm_for_project`, so "AI off" and
 "local model only" cannot be forgotten by one caller. Off means no project text goes to any AI.
+
+Each caller also says what its prompt contains (`AiInputs`, X.288). Participant data, and anything not yet classified,
+goes only to the local model. The rules are checked when the adapter is built and again before every request, so a
+setting, classification or item lock changed during a long task still stops the next request.
 """
 
 from __future__ import annotations
@@ -9,12 +13,17 @@ from __future__ import annotations
 import uuid
 
 from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
 
 from app.agent.embeddings import OpenAICompatibleEmbeddings
-from app.agent.llm import LLMResponseError, OpenAICompatibleLLM
+from app.agent.llm import LLMConfigurationError, LLMResponseError, OpenAICompatibleLLM
+from app.ai_inputs import AiInputs, holds_participant_data, participant_reason
+from app.ai_item_locks import any_locked
 from app.config import Settings
+from app.database import SessionLocal
 from app.llm_usage import ProjectMeter
 from app.models import AiInvolvement, AiModelRoute, Project
+from app.requester_access import RequesterAccess
 
 AI_OFF_MESSAGE = "AI is turned off for this project, so nothing was sent to a model. A project owner can change this in the project's AI settings."
 LOCAL_ROUTE_EMBEDDINGS_MESSAGE = (
@@ -25,6 +34,10 @@ LOCAL_ROUTE_EMBEDDINGS_MESSAGE = (
 
 class AIOffError(RuntimeError):
     """The project's AI setting is Off: no project text may be sent to a model."""
+
+
+class AiInputRefused(LLMConfigurationError):
+    """This input may not be sent to the model the call was built for; the call was not made."""
 
 
 class ExtractionLLM:
@@ -95,11 +108,59 @@ def ensure_embeddings_allowed(project: Project) -> None:
         raise AIOffError(LOCAL_ROUTE_EMBEDDINGS_MESSAGE)
 
 
-def web_retrieval_block_reason(project: Project) -> str | None:
+def _participant_reason(project: Project, inputs: AiInputs) -> str | None:
+    with SessionLocal() as db:
+        return participant_reason(db, project, inputs)
+
+
+def _refusal(db: Session, settings: Settings, project_id: uuid.UUID, inputs: AiInputs, *, standard: bool) -> str | None:
+    """Why the next request may not be sent under the project's current settings, classifications and locks."""
+    project = db.get(Project, project_id)
+    if project is None:
+        return "The project no longer exists, so nothing further was sent."
+    if project.ai_involvement == AiInvolvement.off:
+        return AI_OFF_MESSAGE
+    if standard and project.ai_model_route == AiModelRoute.local:
+        return "The project was switched to the local model only, so nothing further was sent. Ask again to use the local model."
+    if standard and settings.participant_data_requires_local_model and (reason := participant_reason(db, project, inputs)):
+        return f"{reason} Nothing further was sent. Ask again to use the local model."
+    if any_locked(db, project_id, inputs.items):
+        return "This item is marked 'never send to AI', so nothing further was sent."
+    return None
+
+
+def _meter(
+    settings: Settings, project: Project, inputs: AiInputs, *, purpose: str, standard: bool,
+    run_id: uuid.UUID | None = None, requester: RequesterAccess | None = None,
+) -> ProjectMeter:
+    """The project's meter, which also rechecks the requester and the input rules before every request.
+    `standard` says whether the adapter may reach a third-party service."""
+    project_id = project.id
+
+    def before_send() -> None:
+        if requester is not None:
+            requester.before_send()
+        with SessionLocal() as db:
+            refusal = _refusal(db, settings, project_id, inputs, standard=standard)
+        if refusal:
+            raise AiInputRefused(refusal)
+
+    return ProjectMeter(
+        project_id, settings, purpose=purpose, run_id=run_id, budget_override=project.token_budget_override,
+        before_send=before_send,
+    )
+
+
+def web_retrieval_block_reason(db: Session, project: Project, settings: Settings) -> str | None:
     if project.ai_model_route == AiModelRoute.local:
         return (
             "Web retrieval is unavailable for local-model-only projects because it sends the question "
             "to external search services. Run without web retrieval."
+        )
+    if settings.participant_data_requires_local_model and holds_participant_data(db, project):
+        return (
+            "Web retrieval is unavailable because this project holds participant data and web retrieval sends the "
+            "question to external search services. Run without web retrieval."
         )
     return None
 
@@ -112,26 +173,44 @@ def require_ai_on(project: Project, *, embeddings: bool = False) -> None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-def llm_for_project(settings: Settings, project: Project, *, purpose: str, run_id: uuid.UUID | None = None) -> OpenAICompatibleLLM:
+def llm_for_project(
+    settings: Settings, project: Project, *, purpose: str, inputs: AiInputs, run_id: uuid.UUID | None = None,
+    requester: RequesterAccess | None = None,
+) -> OpenAICompatibleLLM:
     """The model adapter for one of this project's AI steps, metered against the project's token budget.
 
-    Raises `AIOffError` when the project's AI is Off, and `LLMConfigurationError` when the project is routed to
-    the local model and none is configured (never a silent fallback to the third-party model). Standard-route
-    calls always use the configured API model only.
+    Raises `AIOffError` when the project's AI is Off, and `LLMConfigurationError` when the project's route or its
+    `inputs` need the local model and none is configured (never a silent fallback to the third-party model).
+    Other standard-route calls always use the configured API model only. Queued work passes its `requester`, who is
+    rechecked before every request.
     """
     ensure_ai_on(project)
-    meter = ProjectMeter(project.id, settings, purpose=purpose, run_id=run_id, budget_override=project.token_budget_override)
+
+    def meter(*, standard: bool) -> ProjectMeter:
+        return _meter(settings, project, inputs, purpose=purpose, standard=standard, run_id=run_id, requester=requester)
+
     if project.ai_model_route == AiModelRoute.local:
-        return OpenAICompatibleLLM.local(settings, meter=meter)
-    return OpenAICompatibleLLM(settings, meter=meter)
+        return OpenAICompatibleLLM.local(settings, meter=meter(standard=False))
+    reason = _participant_reason(project, inputs)
+    if reason is None:
+        return OpenAICompatibleLLM(settings, meter=meter(standard=True))
+    has_local = bool(settings.local_llm_api_base_url and settings.local_llm_model)
+    if settings.participant_data_requires_local_model and not has_local:
+        raise LLMConfigurationError(
+            f"{reason} Its text may go only to a local model, and none is configured, so nothing was sent. "
+            "An administrator can set LOCAL_LLM_API_BASE_URL and LOCAL_LLM_MODEL."
+        )
+    return OpenAICompatibleLLM.for_participant_data(settings, meter=meter(standard=not has_local))
 
 
-def extraction_llm_for_project(settings: Settings, project: Project) -> ExtractionLLM | OpenAICompatibleLLM:
+def extraction_llm_for_project(
+    settings: Settings, project: Project, *, inputs: AiInputs, requester: RequesterAccess
+) -> ExtractionLLM | OpenAICompatibleLLM:
     """Dedicated local extraction route; standard-route projects retain their configured provider."""
     if project.ai_model_route != AiModelRoute.local or not settings.extraction_local_llm_model:
-        return llm_for_project(settings, project, purpose="extraction")
+        return llm_for_project(settings, project, purpose="extraction", inputs=inputs, requester=requester)
     ensure_ai_on(project)
-    meter = ProjectMeter(project.id, settings, purpose="extraction", budget_override=project.token_budget_override)
+    meter = _meter(settings, project, inputs, purpose="extraction", standard=False, requester=requester)
     if not settings.local_llm_api_base_url:
         return OpenAICompatibleLLM.local(settings, meter=meter)
     def model(name: str) -> OpenAICompatibleLLM:
@@ -158,12 +237,19 @@ def participant_llm_for_project(
     return OpenAICompatibleLLM.for_participant_data(settings, meter=meter)
 
 
-def embedder_for_project(settings: Settings, project: Project, *, purpose: str) -> OpenAICompatibleEmbeddings:
+def embedder_for_project(
+    settings: Settings, project: Project, *, purpose: str, inputs: AiInputs, requester: RequesterAccess | None = None
+) -> OpenAICompatibleEmbeddings:
     """The embedding adapter for one of this project's AI steps, metered against its token budget.
 
-    Raises `AIOffError` when the project's AI is Off or routed to the local model only: embeddings have no
-    local-only variant, so no text may be sent.
+    Raises `AIOffError` when the project's AI is Off or routed to the local model only, or its `inputs` need the
+    local model: embeddings have no local-only variant, so no text may be sent.
     """
     ensure_embeddings_allowed(project)
-    meter = ProjectMeter(project.id, settings, purpose=purpose, budget_override=project.token_budget_override)
+    if settings.participant_data_requires_local_model and (reason := _participant_reason(project, inputs)):
+        raise AIOffError(
+            f"{reason} Its text may go only to a local model, and the embedding model is not covered by that rule, "
+            "so no text was sent to it."
+        )
+    meter = _meter(settings, project, inputs, purpose=purpose, standard=True, requester=requester)
     return OpenAICompatibleEmbeddings(settings, meter=meter)

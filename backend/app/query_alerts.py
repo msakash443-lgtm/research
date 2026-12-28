@@ -10,7 +10,8 @@ due slot. The sweep advances ``next_run_at`` to the next slot and enqueues with 
 idempotency key, so a crashed or repeated sweep can never enqueue the same slot twice. A run that
 crashed after the search version was saved but before the alert was updated simply re-runs as one
 more version; the idempotency guard (``last_run_at >= slot``) stops a *completed* run from running
-again.
+again. While gate G3 is approved the sweep leaves the alert due and enqueues nothing: a re-run would change the
+approved corpus (X.292). It runs once screening is reopened.
 
 "New" = the new version's records minus the union of **every earlier version** of that search, so
 a paper that left and came back is not re-surfaced. Surfacing = the new version row + the alert's
@@ -27,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.models import Project, SearchAlert, SearchQuery, utcnow
+from app.models import Gate, GateCode, GateStatus, Project, SearchAlert, SearchQuery, utcnow
 from app.search_rerun import rerun_refusal
 from app.task_queue import enqueue_task
 
@@ -103,8 +104,11 @@ def sweep_due_alerts(db: Session, *, now: datetime | None = None) -> int:
     """Enqueue one `query_alert` task per due alert and advance it to its next slot. The caller
     commits. Returns how many tasks were enqueued."""
     now = now or utcnow()
+    corpus_approved = select(Gate.id).where(
+        Gate.project_id == SearchAlert.project_id, Gate.code == GateCode.G3, Gate.status == GateStatus.approved
+    ).exists()
     due = db.scalars(select(SearchAlert).where(
-        SearchAlert.enabled.is_(True), SearchAlert.next_run_at <= now)).all()
+        SearchAlert.enabled.is_(True), SearchAlert.next_run_at <= now, ~corpus_approved)).all()
     enqueued = 0
     for alert in due:
         slot = now + timedelta(seconds=alert.interval_seconds)

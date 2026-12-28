@@ -1,6 +1,7 @@
 import { el, label, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { coverageBadge, errorCard } from "./common.js";
+import { newestRender } from "../inboxLogic.js";
 import { suggestionPanel } from "../suggestion.js";
 import { discussionBlock } from "./screeningDiscussion.js";
 import { afterDecision, authorsText, confidenceText, completionMode, completionView, countsText, fetchEntireQueue, groupByPreprint, keyAction, OTHER_EXCLUSION_REASON, runBulk, safeLink, SCREENING_STAGES, typedReason, undoEntries } from "./screenLogic.js";
@@ -11,6 +12,7 @@ import { afterDecision, authorsText, confidenceText, completionMode, completionV
 // Keys: I include, E exclude (then 1-9 for the reason), M maybe, J previous, K next, U undo, A show/hide the
 // AI suggestion, O open the source link, ? help. Bulk actions and the conflict queue are M2.3.2.
 let keyHandler = null;
+const renders = newestRender();
 
 function reasonDialog(decision, codes) {
   const dialog = el("dialog", { attrs: { "aria-labelledby": "screen-reason-title" } });
@@ -46,6 +48,7 @@ function reasonDialog(decision, codes) {
   let typed = "";
   let timer = null;
   const fire = () => {
+    if (!dialog.open) return; // closed during the wait, e.g. by moving to another view
     // A lone digit that waited (reason 1 when 10+ exist) is the reason itself once the wait runs out.
     const n = Number.parseInt(typed, 10);
     typed = "";
@@ -115,6 +118,9 @@ async function renderConflicts(box, agreement, names, who) {
 async function render(root, ctx, stage = "title_abstract", sort = "oldest") {
   if (keyHandler) document.removeEventListener("keydown", keyHandler, true);
   keyHandler = null;
+  const token = renders.start();
+  // A queue that arrives after a newer one was asked for, or after the person left, is not shown (X.297).
+  const stale = () => !renders.isCurrent(token) || !root.isConnected;
   const api = (suffix) => projectApi(ctx.project.id, `/screening${suffix}`);
   // Every page of the waiting list, not just the first 200 (M2.3.4).
   const loadQueue = () => fetchEntireQueue((offset) => request(api(`/queue?stage=${stage}&limit=200&offset=${offset}&sort=${sort}`)));
@@ -126,9 +132,10 @@ async function render(root, ctx, stage = "title_abstract", sort = "oldest") {
       request(api(`/decisions?stage=${stage}&mine=true&limit=1000`)),
     ]);
   } catch (error) {
-    root.replaceChildren(errorCard(error.message, ctx.refresh));
+    if (!stale()) root.replaceChildren(errorCard(error.message, ctx.refresh));
     return;
   }
+  if (stale()) return;
   const criteria = ctx.summary.criteria?.criteria || [];
   const exclusions = criteria.filter((c) => c.kind === "exclude");
   const state = { items: queue.items, counts: queue.counts, pending: queue.pending, index: 0, showAi: true, undoStack: undoEntries(savedUndoEntries), busy: false, selected: new Set(), revealed: null };
@@ -223,19 +230,21 @@ async function render(root, ctx, stage = "title_abstract", sort = "oldest") {
   }
 
   // Bulk actions (wireframe: bulk Maybe and bulk Exclude with one reason): each record still gets its own
-  // decision row, sent one at a time, so the audit file is the same as if they were decided singly.
+  // decision row, sent one at a time, so the audit file is the same as if they were decided singly. Leaving the queue
+  // stops the run: records not sent yet stay undecided, and the message says how many were recorded (X.297).
   async function bulkDecide(decision, reasonCode = null, note = null) {
     if (!canDecide || state.busy || state.selected.size === 0) return;
     state.busy = true;
     renderBulk();
     renderActions();
     const ids = [...state.selected];
-    const { done, failure } = await runBulk(ids, (id) =>
-      request(api("/decisions"), {
+    const { done, failure } = await runBulk(ids, (id) => {
+      if (!layout.isConnected) throw new Error("you left the screening queue. The rest are still waiting for a decision.");
+      return request(api("/decisions"), {
         method: "POST",
         body: JSON.stringify({ source_id: id, stage, decision, reason_code: reasonCode, note }),
-      })
-    );
+      });
+    });
     done.forEach((id) => {
       state.selected.delete(id);
       state.undoStack.push({ sourceId: id });
@@ -533,12 +542,13 @@ async function render(root, ctx, stage = "title_abstract", sort = "oldest") {
   }
 
   const handle = (event) => {
-    // #step-body outlives this screen, so tie the handler to this screen's own nodes: once another step
+    // The document outlives this screen, so tie the handler to this screen's own nodes: once another view
     // replaces them the keys must stop working.
     if (!layout.isConnected) {
       document.removeEventListener("keydown", handle, true);
       return;
     }
+    if (layout.closest("[inert]")) return; // behind an open drawer
     const action = keyAction({
       key: event.key,
       ctrlKey: event.ctrlKey,

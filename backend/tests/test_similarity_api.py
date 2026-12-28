@@ -57,7 +57,7 @@ def _request_check(client, project_id, document_id, **extra):
 
 def _run_task(payload):
     """Run a queued `similarity_check` task the way the worker would."""
-    get_handler(SIMILARITY_CHECK)(SimpleNamespace(payload=payload, ensure_owned=lambda: None))
+    get_handler(SIMILARITY_CHECK)(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None, finish=lambda _db: None))
 
 
 def _queued_payload(response):

@@ -33,6 +33,7 @@ from app.schemas import (
 )
 from app import audit
 from app.ai_controls import AIOffError, llm_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.stage_coach import PROMPT as COACH_PROMPT, StageCoachError, coach, context_digest, project_state
 
@@ -206,7 +207,7 @@ def stage_coach(
     condition_ids = [item["id"] for item in context["conditions"]]
     llm = None
     try:
-        llm = llm_for_project(get_settings(), project, purpose="stage_coach")
+        llm = llm_for_project(get_settings(), project, purpose="stage_coach", inputs=AiInputs.project_text())
         result = coach(llm, context)
     except (AIOffError, LLMConfigurationError) as exc:
         # Nothing was sent to a model, so there is nothing to audit.

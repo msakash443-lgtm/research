@@ -4,6 +4,8 @@
 queueing (so the researcher gets a clear answer at once) and the task calls it again before sending anything
 (so a level or lock change made while the task waited still stops it).
 
+The requester's access is rechecked too, before sending and before storing (`requester_access.py`, X.290).
+
 Failures are recorded: a refused or failed run writes an `ai.failed` audit event with a stable code and no text,
 and the task fails loudly. A failed run never stores a suggestion.
 """
@@ -19,12 +21,14 @@ from sqlalchemy.orm import Session
 from app import audit
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AIOffError, llm_for_project
+from app.ai_inputs import AiInputs
 from app.ai_item_locks import is_locked, locked_ids
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Document, Note, Project, Source, SourceExcerpt as ExcerptRow
+from app.requester_access import RequesterAccess
 from app.suggestion_store import create_suggestion
-from app.task_registry import PermanentTaskError
+from app.task_registry import ClaimedTask, PermanentTaskError
 from app.workspace_ai import (
     MAX_SOURCES,
     SourceExcerpt,
@@ -135,7 +139,7 @@ def _record_failure(db: Session, project: Project, actor: str, action: str, code
     db.commit()
 
 
-def run_workspace_ai_action(payload: dict) -> None:
+def run_workspace_ai_action(payload: dict, task: ClaimedTask) -> None:
     """The body of the `workspace_ai_action` task. Raises `PermanentTaskError` on any refusal or failure."""
     try:
         project_id = uuid.UUID(str(payload["project_id"]))
@@ -148,11 +152,10 @@ def run_workspace_ai_action(payload: dict) -> None:
         raise PermanentTaskError("A workspace_ai_action task needs project_id, action, text and a document_id or note_id.") from exc
 
     settings = get_settings()
+    requester = RequesterAccess(project_id, actor, action)
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
-        if project is None:
-            raise PermanentTaskError("The project for this AI request no longer exists.")
+        project = requester.open_project(db)
         try:
             target = check_request(db, project, action, document_id=document_id, note_id=note_id)
         except Refused as exc:
@@ -161,7 +164,10 @@ def run_workspace_ai_action(payload: dict) -> None:
 
         sources = project_excerpts(db, project) if action == "find_evidence" else []
         try:
-            llm = llm_for_project(settings, project, purpose=f"workspace_{action}")
+            llm = llm_for_project(
+                settings, project, purpose=f"workspace_{action}",
+                inputs=AiInputs.project_text((target.kind, target.id)), requester=requester,
+            )
             result = run_action(llm, action, text, sources)
         except AIOffError as exc:
             _record_failure(db, project, actor, action, "ai_off")
@@ -173,6 +179,8 @@ def run_workspace_ai_action(payload: dict) -> None:
             _record_failure(db, project, actor, action, getattr(exc, "code", "llm_failed"))
             raise PermanentTaskError(str(exc)) from exc
 
+        requester.before_save(db)
+        task.ensure_owned(db)
         digest = input_hash(text)
         for item in result.items:
             create_suggestion(
@@ -194,6 +202,7 @@ def run_workspace_ai_action(payload: dict) -> None:
             payload={"action": action, "target_kind": target.kind, "target_id": str(target.id), "proposed": len(result.items)},
             model_id=result.model_id, prompt_version=result.prompt_version,
         )
+        task.finish(db)
         db.commit()
     finally:
         db.close()

@@ -12,7 +12,8 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
 from app.models import AuditEvent, Project, ResearchRun, ResearchRunStatus, Source, SourceExcerpt, Task, User
-from tests.api_helpers import insert_project
+from app.requester_access import RequesterAccess
+from tests.api_helpers import insert_project, owner_id
 
 
 def _count(model, **where):
@@ -150,17 +151,21 @@ def arc(monkeypatch):
     return state
 
 
+def _requester(project_id):
+    return RequesterAccess(project_id, owner_id(project_id), "research_run")
+
+
 def _ingest(project_id, run):
     with SessionLocal() as db:
         project = db.get(Project, project_id)
         db_run = db.get(ResearchRun, run) if isinstance(run, uuid.UUID) else run
-        result = executor._ingest_arc_sources(db, project, db_run, get_settings())
+        result = executor._ingest_arc_sources(db, project, db_run, get_settings(), _requester(project_id))
         return result
 
 
 def _new_run(project_id):
     with SessionLocal() as db:
-        run = ResearchRun(project_id=project_id, question="A long enough question?")
+        run = ResearchRun(project_id=project_id, question="A long enough question?", created_by=owner_id(project_id))
         db.add(run)
         db.commit()
         return run.id
@@ -244,7 +249,7 @@ def test_an_arc_ingest_race_skips_the_item_another_worker_stored(monkeypatch, ar
             return scalars(statement, *args, **kwargs)
 
         monkeypatch.setattr(db, "scalars", hide_the_existing_key)
-        result = executor._ingest_arc_sources(db, db.get(Project, p), db.get(ResearchRun, run), get_settings())
+        result = executor._ingest_arc_sources(db, db.get(Project, p), db.get(ResearchRun, run), get_settings(), _requester(p))
 
     assert result == {"status": "completed", "added": 2, "retrieved": 3, "failed_stages": []}
     assert _count(Source, project_id=p) == 3
@@ -317,7 +322,7 @@ def test_losing_an_ingest_race_skips_that_item_and_keeps_the_rest(arc):
             return real_scalars(statement, *args, **kwargs)
 
         db.scalars = stale_keys
-        result = executor._ingest_arc_sources(db, db.get(Project, p), db.get(ResearchRun, run), get_settings())
+        result = executor._ingest_arc_sources(db, db.get(Project, p), db.get(ResearchRun, run), get_settings(), _requester(p))
         db.commit()
 
     assert hidden, "the stale ingest_key lookup never ran, so the race path was not exercised"

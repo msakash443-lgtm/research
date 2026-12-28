@@ -2,6 +2,8 @@ import uuid
 
 from fastapi.testclient import TestClient  # noqa: F401  (used through the `run` fixture's client)
 
+from app.database import SessionLocal
+from app.models import AnalysisPlan
 from tests.test_robustness_suite import CSV, run  # noqa: F401  (the `run` fixture: a locked plan with one stored run)
 
 
@@ -66,8 +68,13 @@ def test_an_unchanged_rerun_logs_no_deviations(run):  # noqa: F811
 def test_the_pre_registered_plan_must_be_locked_first(run):  # noqa: F811
     client, pid, dataset_id, plan_id, run_id = run
     actual = _dropped_y_run(client, pid, plan_id, run_id)
-    unlocked = client.post(f"/api/projects/{pid}/datasets/{dataset_id}/analysis-plans",
-                           json={"tests": ["descriptives"], "variables": ["x"], "seed": 1}).json()["id"]
+    with SessionLocal() as db:  # written directly: the API takes no new plan while G8 is approved
+        planned = db.get(AnalysisPlan, uuid.UUID(plan_id))
+        draft = AnalysisPlan(project_id=planned.project_id, dataset_id=planned.dataset_id, spec_json=planned.spec_json,
+                             plan_sha256=planned.plan_sha256, environment_sha256=planned.environment_sha256, created_by="test")
+        db.add(draft)
+        db.commit()
+        unlocked = str(draft.id)
     r = client.post(_log_url(pid, unlocked), json={"actual_run_id": actual, "reasons": {}})
     assert r.status_code == 409, r.text
 

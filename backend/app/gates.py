@@ -111,25 +111,30 @@ def reblock_tasks_for_gate(db: Session, project_id, code: GateCode, actor: str) 
     return len(blocked_ids)
 
 
+def _release_blocked(db: Session, project_id, code: GateCode, actor: str, **audit_extra) -> int:
+    """Queue the tasks still blocked on `code` when the database writes, and audit exactly those."""
+    released = db.scalars(
+        update(Task)
+        .where(Task.project_id == project_id, Task.status == TaskStatus.blocked, Task.blocked_by_gate == code)
+        .values(status=TaskStatus.queued, blocked_by_gate=None, run_after=None)
+        .returning(Task.id)
+        .execution_options(synchronize_session=False)
+    ).all()
+    if released:
+        audit.record(
+            db, actor=actor, action="task.released", project_id=project_id,
+            payload={"gate": code.value, "released": len(released), "task_ids": [str(t) for t in released], **audit_extra},
+        )
+    return len(released)
+
+
 def release_tasks_for_gate(db: Session, project_id, code: GateCode, actor: str) -> int:
     """Queue the tasks that were waiting on `code`. Called by `decide_gate` right after a person approves it.
 
     Nothing else may call this: a blocked task is released by a human approval and nothing
     else (plan rule 21). The caller commits.
     """
-    blocked = db.scalars(
-        select(Task).where(Task.project_id == project_id, Task.status == TaskStatus.blocked, Task.blocked_by_gate == code)
-    ).all()
-    for task in blocked:
-        task.status = TaskStatus.queued
-        task.blocked_by_gate = None
-        task.run_after = None
-    if blocked:
-        audit.record(
-            db, actor=actor, action="task.released", project_id=project_id,
-            payload={"gate": code.value, "released": len(blocked), "task_ids": [str(t.id) for t in blocked]},
-        )
-    return len(blocked)
+    return _release_blocked(db, project_id, code, actor)
 
 
 def release_tasks_for_approved_gates(db: Session) -> int:
@@ -138,21 +143,20 @@ def release_tasks_for_approved_gates(db: Session) -> int:
     This approves nothing. It only heals the race where a task was blocked just as its gate
     was being approved (so `decide_gate` found nothing to release). The caller commits.
     """
-    stuck = db.scalars(
-        select(Task)
+    stuck = db.execute(
+        select(Task.project_id, Task.blocked_by_gate)
         .join(Gate, (Gate.project_id == Task.project_id) & (Gate.code == Task.blocked_by_gate))
         .where(Task.status == TaskStatus.blocked, Gate.status == GateStatus.approved)
+        .distinct()
     ).all()
-    for task in stuck:
-        code = task.blocked_by_gate
-        task.status = TaskStatus.queued
-        task.blocked_by_gate = None
-        task.run_after = None
-        audit.record(
-            db, actor=audit.SYSTEM_WORKER, action="task.released", project_id=task.project_id,
-            payload={"gate": code.value, "released": 1, "task_ids": [str(task.id)], "via": "sweep"},
-        )
-    return len(stuck)
+    released = 0
+    for project_id, code in stuck:
+        # Gate decisions, reopening and re-entry hold the project row, so the approval read next stays in place
+        # until this commits.
+        db.execute(select(Project.id).where(Project.id == project_id).with_for_update(read=True, key_share=True))
+        if gate_is_approved(db, project_id, code):
+            released += _release_blocked(db, project_id, code, audit.SYSTEM_WORKER, via="sweep")
+    return released
 
 
 # The stage each gate completes (spec Appendix C: SCOPED(G1) -> SEARCH_PLANNED(G2) -> ... -> SUBMISSION_READY(G11)).

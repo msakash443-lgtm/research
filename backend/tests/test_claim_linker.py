@@ -42,6 +42,22 @@ def test_a_cite_to_an_unverified_source_is_flagged_and_left_out_of_the_reference
     assert report.reference_source_ids == []
 
 
+def test_a_cite_to_a_retracted_source_is_reported_as_retracted_whether_or_not_it_is_verified():
+    for verified in (True, False):
+        sources = {"s1": SourceFacts(id="s1", verified=verified, title="Withdrawn trial", retracted=True)}
+        report = check_section(_doc(_para(_cite("s1"))), [], sources)
+        assert [(f.kind, f.subject) for f in report.findings] == [("retracted_citation", "s1")]
+        assert "retracted: Withdrawn trial" in report.findings[0].message
+        assert report.reference_source_ids == []
+
+
+def test_uncited_retracted_evidence_is_reported_as_retracted_not_as_a_missing_citation():
+    sources = {"s1": SourceFacts(id="s1", verified=True, title="Withdrawn trial", retracted=True)}
+    claims = [ClaimFacts(claim_id="c1", verified=False, evidence_source_ids=("s1",))]
+    report = check_section(_doc(_para(_text("No citation here."))), claims, sources)
+    assert [(f.kind, f.subject) for f in report.findings] == [("retracted_evidence", "c1")]
+
+
 def test_a_cite_to_a_source_not_in_the_project_is_flagged_as_unknown():
     report = check_section(_doc(_para(_cite("nope"))), [], SOURCES)
     assert _kinds(report) == ["unknown_source"]

@@ -426,9 +426,12 @@ const OWN_PAPER_LOOKUP_POLL_MS = 2500;
 const OWN_PAPER_LOOKUP_MAX_ATTEMPTS = 40; // ~100s of polling, then the panel waits for the person to check again
 
 function pollOwnPaperLookup(ctx, taskId, statusSlot, onIncluded, attempt = 0) {
+  // The lookup state is shared by every visit to this step: another project must not show this one's result (X.297).
+  const otherProject = () => currentProjectId !== ctx.project.id;
   ownPaperLookupTimer = window.setTimeout(async () => {
     try {
       const row = await request(projectApi(ctx.project.id, `/sources/own/lookup?task_id=${taskId}`));
+      if (otherProject()) return;
       const outcome = describeOwnPaperLookup(row);
       ownPaperLookup = { taskId, ...outcome };
       statusSlot.replaceChildren(ownPaperLookupStatusNode());
@@ -437,6 +440,7 @@ function pollOwnPaperLookup(ctx, taskId, statusSlot, onIncluded, attempt = 0) {
         await onIncluded();
       }
     } catch (error) {
+      if (otherProject()) return;
       if (isLookupPending(error)) {
         if (attempt < OWN_PAPER_LOOKUP_MAX_ATTEMPTS) {
           pollOwnPaperLookup(ctx, taskId, statusSlot, onIncluded, attempt + 1);
@@ -479,6 +483,7 @@ function ownPaperLookupForm(ctx, errorSlot, statusSlot, onSaved) {
     submit.disabled = true;
     try {
       const queued = await request(projectApi(ctx.project.id, "/sources/own/lookup"), { method: "POST", body: JSON.stringify(payload) });
+      if (currentProjectId !== ctx.project.id) return;
       ownPaperLookup = { taskId: queued.task_id, ...describeOwnPaperLookup(null) };
       statusSlot.replaceChildren(ownPaperLookupStatusNode());
       pollOwnPaperLookup(ctx, queued.task_id, statusSlot, onSaved);

@@ -22,8 +22,8 @@ from app.connectors.access import is_enabled
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.models import Project, SeedPaper, SnowballRun, Source, Task, TaskStatus, User
-from app.screening import screening_locked
 from app.snowball import CONNECTORS, MAX_NEW, MAX_PER_PAPER, MAX_ROUNDS, MAX_STARTS
+from app.source_gate_guard import require_open_corpus
 from app.task_handlers import SNOWBALL_RUN
 from app.task_queue import enqueue_task
 
@@ -75,8 +75,7 @@ def queue_snowball(
     settings = get_settings()
     if body.connector not in CONNECTORS or not is_enabled(body.connector, settings.connectors_enabled, settings.connectors_allow_scraping):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The '{body.connector}' connector is not enabled on this server")
-    if screening_locked(db, project):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Gate G3 is approved, so no new records can enter screening. Reopen the screening stage first.")
+    require_open_corpus(db, project.id)
     source_ids = list(dict.fromkeys(body.source_ids))
     if source_ids:
         found = set(db.scalars(select(Source.id).where(Source.project_id == project.id, Source.id.in_(source_ids), Source.merged_into.is_(None))))
