@@ -9,8 +9,7 @@ from app.config import get_settings
 from app.connectors.base import ConnectorBase, PaperRecord, SearchPage, SearchRequest
 from app.database import SessionLocal
 from app.main import app
-from app.models import Source
-from tests.api_helpers import include_at_full_text
+from tests.api_helpers import include_at_full_text, record_stored_pdf
 from app.object_storage import fulltext_key
 from gate_helpers import approve_earlier_gates
 from tests.test_fulltext import make_pdf
@@ -57,14 +56,12 @@ def test_m3_exit_question_search_screen_verified_evidence_and_ranked_gap(monkeyp
         assert source.status_code == 201
         source_ids.append((source.json()["id"], country))
 
-    pdfs = {}
+    pdfs, digests = {}, {}
     for source_id, country in source_ids:
         key = fulltext_key(uuid.UUID(project_id), uuid.UUID(source_id), "pdf")
         pdfs[key] = make_pdf([["Output scale", f"100 knowledge workers in {country}",
                                "Remote work improved productivity", "Survey regression"]])
-        with SessionLocal() as db:
-            db.get(Source, uuid.UUID(source_id)).fulltext_path = key
-            db.commit()
+        digests[source_id] = record_stored_pdf(source_id, key, pdfs[key])
 
     class Store:
         def get(self, key):
@@ -88,7 +85,7 @@ def test_m3_exit_question_search_screen_verified_evidence_and_ranked_gap(monkeyp
         extraction = client.post(f"/api/projects/{project_id}/extractions", json=body)
         assert extraction.status_code == 201, extraction.text
         assert client.post(f"/api/projects/{project_id}/extractions/{extraction.json()['id']}/verify", json={
-            "confirmed_critical_fields": ["measures", "sample", "key_findings"]
+            "pdf_sha256": digests[source_id], "confirmed_critical_fields": ["measures", "sample", "key_findings"]
         }).status_code == 200
         assert client.post(f"/api/projects/{project_id}/screening/decisions", json={
             "source_id": source_id, "decision": "include"

@@ -14,6 +14,7 @@ fills it from the others with the rules of `app.merge`, and hides the rest.
   otherwise the flag is cleared, because a person confirmed the old metadata, not the merged one.
   `source.merged` records when that happened.
 * Merged ids, how each matched and every field decision go into the `source.merged` audit event.
+* **Not after G3.** Hiding a source removes it from the approved set, so screening must be reopened first (X.292).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from app.connectors.base import PaperRecord
 from app.dedupe import group_duplicates
 from app.merge import MergeError, merge_records
 from app.models import Claim, ClaimEvidence, Project, Source
+from app.source_gate_guard import require_open_corpus
 
 MAX_MERGE = 20
 _SYNTHETIC = re.compile(r"^src\d+$")
@@ -68,6 +70,7 @@ def merge_sources(
         raise SourceMergeError(f"Choose between 2 and {MAX_MERGE} different sources")
     if keep is not None and keep not in ids:
         raise SourceMergeError("The source to keep must be one of the sources being merged")
+    require_open_corpus(db, project.id)
     found = {
         s.id: s
         for s in db.scalars(

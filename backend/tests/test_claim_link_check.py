@@ -3,7 +3,8 @@
 import uuid
 
 from app.database import SessionLocal
-from app.models import Source
+from app.exit_conditions import ec_13_3, ec_15_2
+from app.models import Project, Source
 from tests.api_helpers import create_project, insert_source, sign_in_user
 
 
@@ -68,6 +69,24 @@ def test_a_cited_source_that_is_later_unverified_is_flagged_and_drops_from_refer
     assert report["reference_source_ids"] == []
     assert [f["kind"] for f in report["findings"]] == ["unverified_citation"]
     assert report["findings"][0]["subject"] == source
+
+
+def test_a_cited_source_that_is_later_retracted_is_flagged_and_fails_the_draft_and_submission_conditions():
+    client, _ = sign_in_user("link.retracted@example.org")
+    pid = create_project(client, "Link check")
+    intro = _section(client, pid, "Introduction", 0)
+    source = insert_source(pid, title="Later retracted", authors=["Lee, Ann"], year=2020, metadata_verified=True)
+    _save(client, pid, intro, {"type": "doc", "content": [{"type": "paragraph", "content": [_cite(source)]}]})
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(pid))
+        assert ec_13_3(db, project).met and ec_15_2(db, project).met
+        db.get(Source, uuid.UUID(source)).quality_flags = ["retracted"]
+        db.commit()
+        assert not ec_13_3(db, project).met
+        assert not ec_15_2(db, project).met
+    report = _check(client, pid, intro)
+    assert report["reference_source_ids"] == []
+    assert [(f["kind"], f["subject"]) for f in report["findings"]] == [("retracted_citation", source)]
 
 
 def test_claims_in_other_sections_are_not_reported():

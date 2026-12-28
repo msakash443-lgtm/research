@@ -1,4 +1,4 @@
-import { el, emptyCard, toast } from "../dom.js";
+import { el, emptyCard, formatDate, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
 import { coverageBadge } from "./common.js";
@@ -19,12 +19,15 @@ async function renderReview(root, ctx, item) {
   const documentPane = el("section", { className: "panel" });
   documentPane.append(el("h2", { text: `Stored PDF · ${item.title}` }),
     el("p", { className: "muted small", text: "Use the original PDF to check each value and its quoted page or section." }));
-  documentPane.append(el("iframe", { className: "verification-pdf", attrs: {
-    src: `${base}/pdf`, title: `Stored PDF for ${item.title}`, loading: "lazy"
+  if (item.pdf_sha256) documentPane.append(el("iframe", { className: "verification-pdf", attrs: {
+    src: `${base}/pdf?sha256=${item.pdf_sha256}`, title: `Stored PDF for ${item.title}`, loading: "lazy"
   } }));
+  else documentPane.append(el("p", { text: "No PDF is stored for this paper. Attach one on the Evidence step before verifying." }));
   const fieldsPane = el("section", { className: "panel" });
   fieldsPane.append(el("h2", { text: "Extraction review" }), coverageBadge(item.coverage),
     el("p", { className: "muted small", text: `${extraction.schema_version} · ${extraction.verified_by_human ? "Verified by a person" : "Awaiting human verification"}` }));
+  if (!extraction.verified_by_human && extraction.verified_at) fieldsPane.append(el("p", { className: "muted small",
+    text: `The review on ${formatDate(extraction.verified_at)} covered a PDF that was withdrawn or replaced, so it no longer counts.` }));
   if (extraction.extracted_by === "ai") fieldsPane.append(provenanceBadge({
     producer: "AI extraction", model: extraction.model_id, promptVersion: extraction.prompt_version,
     date: extraction.created_at, approval: { text: extraction.verified_by_human ? "Verified by person" : "Pending", state: extraction.verified_by_human ? "approved" : "pending" }
@@ -53,7 +56,7 @@ async function renderReview(root, ctx, item) {
     }
     fieldsPane.append(card);
   }
-  if (!extraction.verified_by_human && (ctx.canWrite || ctx.role === "supervisor")) {
+  if (item.pdf_sha256 && !extraction.verified_by_human && (ctx.canWrite || ctx.role === "supervisor")) {
     const verify = el("button", { text: "Verify critical fields" });
     verify.disabled = checks.length > 0;
     checks.forEach((check) => check.addEventListener("change", () => { verify.disabled = !checks.every((input) => input.checked); }));
@@ -61,6 +64,7 @@ async function renderReview(root, ctx, item) {
       verify.disabled = true;
       try {
         await request(`${base}/verify`, { method: "POST", body: JSON.stringify({
+          pdf_sha256: item.pdf_sha256,
           confirmed_critical_fields: checks.map((input) => input.value),
           confirmed_not_reported_fields: checks.filter((input) => input.dataset.notReported === "true").map((input) => input.value)
         }) });

@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.models import Project, Source, TaskStatus, User
+from app.source_gate_guard import require_open_corpus
 from app.task_handlers import ZOTERO_PULL, ZOTERO_PUSH
 from app.task_queue import enqueue_task
 from app.zotero import _stored_zotero_key, zotero_configured
@@ -108,6 +109,7 @@ def queue_zotero_pull(
 ):
     """Queue the pull: the Zotero library's items enter as unverified sources (behind gate G2)."""
     _require_configured(project)
+    require_open_corpus(db, project.id)
     return _queue(project, user, db, ZOTERO_PULL)
 
 

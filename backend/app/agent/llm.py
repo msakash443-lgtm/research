@@ -24,6 +24,10 @@ class LLMConfigurationError(RuntimeError):
     pass
 
 
+class LLMAccessDenied(RuntimeError):
+    """The person this call runs for may no longer use the project; the call was not made."""
+
+
 class LLMResponseError(RuntimeError):
     pass
 
@@ -143,7 +147,7 @@ def failure_outcome(exc: BaseException) -> str:
     """How a failed call ended, for its provenance record (X.281): the kind of failure, never its text."""
     if isinstance(exc, LLMQuotaError):
         return "quota"
-    if isinstance(exc, LLMConfigurationError):
+    if isinstance(exc, (LLMConfigurationError, LLMAccessDenied)):
         return "refused"  # includes a project that has used its token budget
     if isinstance(exc, LLMResponseError):
         cause = exc.__cause__
@@ -189,7 +193,8 @@ class OpenAICompatibleLLM:
             if allow_local_quota_fallback is None
             else allow_local_quota_fallback
         )
-        self._meter = meter  # optional: .before_call() may refuse, .after_call(model, response) records usage
+        # optional: .before_call() and .check_access() may refuse, .after_call(model, response) records usage
+        self._meter = meter
         self._last_model = self._model
         self._last_call_id = None  # the `ai_calls` row of the latest call, so a schema verdict can point at it
 
@@ -298,6 +303,8 @@ class OpenAICompatibleLLM:
         try:
             ticket = self._meter.before_call(max_tokens) if self._meter is not None else None
             for attempt in range(1, TRANSIENT_ATTEMPTS + 1):
+                if self._meter is not None:
+                    self._meter.check_access()  # again before each retry: the wait can be long
                 try:
                     with httpx.Client(timeout=self._timeout_seconds, follow_redirects=False) as client:
                         response = client.post(url, headers=headers, json=payload)

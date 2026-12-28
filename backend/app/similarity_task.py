@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app import audit, ledger, similarity
 from app.database import SessionLocal
 from app.models import Document, DocumentVersion, Project, SimilarityCheck, Source, SourceExcerpt
-from app.task_registry import PermanentTaskError
+from app.task_registry import ClaimedTask, PermanentTaskError
 
 
 def latest_version(db: Session, document_id: uuid.UUID) -> DocumentVersion | None:
@@ -43,7 +43,7 @@ def references(db: Session, project_id: uuid.UUID) -> list[similarity.Reference]
     return found
 
 
-def run_similarity_check(payload: dict) -> None:
+def run_similarity_check(payload: dict, task: ClaimedTask) -> None:
     """The body of the `similarity_check` task. Raises `PermanentTaskError` when the request no longer makes sense."""
     try:
         project_id = uuid.UUID(str(payload["project_id"]))
@@ -80,6 +80,7 @@ def run_similarity_check(payload: dict) -> None:
         db.flush()
         audit.record(db, actor=actor, action="similarity.completed", project_id=project.id,
                      payload={"document_id": str(document.id), "version": version.number, "check_id": str(row.id), **summary})
+        task.finish(db)
         db.commit()
     finally:
         db.close()

@@ -6,7 +6,6 @@ Covers `app.interpretation_map` (DB-aware generation/review), the new router
 """
 
 import uuid
-from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -33,10 +32,8 @@ from tests.api_helpers import create_project, sign_in_user
 
 def _prep(project_id: str, *, actor="test-setup", output_json=None, field_value=0.6, literature_value=0.3, run_before_g8=False):
     """Put the project at plan_locked with G1-G8 approved, one analysis run and one verified extraction
-    whose fields overlap the run's output keys, so a map can be generated and classified. The run's
-    `created_at` is set explicitly relative to G8's `decided_at` (after, unless `run_before_g8`) rather
-    than left to a server-side clock, so EC-12.2 ("run executed after G8 approved") is unambiguous
-    regardless of the dialect's timestamp resolution."""
+    whose fields overlap the run's output keys, so a map can be generated and classified. The run is
+    bound to G8's approval, as the run endpoint does, unless `run_before_g8` (X.296)."""
     pid = uuid.UUID(str(project_id))
     output_json = output_json if output_json is not None else {"results": {"pearson_r": field_value}}
     with SessionLocal() as db:
@@ -67,11 +64,11 @@ def _prep(project_id: str, *, actor="test-setup", output_json=None, field_value=
     approve_earlier_gates(project_id, GateCode.G9)
     with SessionLocal() as db:
         g8 = db.scalar(select(Gate).where(Gate.project_id == pid, Gate.code == GateCode.G8))
-        run_created_at = g8.decided_at - timedelta(days=1) if run_before_g8 else g8.decided_at + timedelta(days=1)
         run = AnalysisRun(
             project_id=pid, analysis_plan_id=plan_id, dataset_id=dataset_id, plan_sha256="b" * 64,
             dataset_sha256="a" * 64, script_sha256="d" * 64, environment_sha256="c" * 64, image="sandbox:1",
-            output_json=output_json, output_sha256="e" * 64, created_by=actor, created_at=run_created_at,
+            output_json=output_json, output_sha256="e" * 64, created_by=actor,
+            g8_approved_at=None if run_before_g8 else g8.decided_at,
         )
         db.add(run)
         db.commit()
@@ -240,6 +237,20 @@ def test_draft_succeeds_immediately_once_g9_is_approved(world):
 # findings no person had confirmed, and G9 stayed approved over it.
 
 
+def test_g9_and_its_draft_wait_when_an_extraction_the_map_used_is_no_longer_verified(world):
+    client, project_id, _ = world
+    _prep(project_id)
+    client.post(f"/api/projects/{project_id}/interpretation/generate")
+    _confirm_all_and_approve_g9(client, project_id)
+    with SessionLocal() as db:
+        db.scalar(select(Extraction).where(Extraction.project_id == uuid.UUID(project_id))).verified_by_human = False
+        db.commit()
+    refused = client.post(f"/api/projects/{project_id}/interpretation/draft")
+    assert refused.status_code == 409 and "no longer verified" in str(refused.json()["detail"])
+    assert client.post(f"/api/projects/{project_id}/gates/G9/reopen", json={"reason": "PDF withdrawn"}).status_code == 200
+    assert client.post(f"/api/projects/{project_id}/gates/G9/approve").status_code == 409
+
+
 def test_regenerating_the_map_after_g9_is_approved_is_refused_until_g9_is_reopened(world):
     client, project_id, _ = world
     _prep(project_id)
@@ -319,7 +330,7 @@ def test_g9_approval_is_refused_while_findings_are_unconfirmed(world):
     assert "EC-12.3" in unmet_ids
 
 
-def test_g9_approves_once_every_finding_is_confirmed_and_runs_postdate_g8(world):
+def test_g9_approves_once_every_finding_of_a_run_under_g8_is_confirmed(world):
     client, project_id, _ = world
     _prep(project_id)
     client.post(f"/api/projects/{project_id}/interpretation/generate")
@@ -333,9 +344,8 @@ def test_g9_approves_once_every_finding_is_confirmed_and_runs_postdate_g8(world)
 def test_ec_12_2_is_unmet_when_the_only_run_predates_g8s_approval(world):
     client, project_id, _ = world
     _prep(project_id, run_before_g8=True)
-    client.post(f"/api/projects/{project_id}/interpretation/generate")
-    for finding in client.get(f"/api/projects/{project_id}/interpretation/findings").json():
-        client.post(f"/api/projects/{project_id}/interpretation/findings/{finding['id']}/review", json={"decision": "confirmed"})
+    refused = client.post(f"/api/projects/{project_id}/interpretation/generate")
+    assert refused.status_code == 409 and "current G8 approval" in refused.json()["detail"]
     response = client.post(f"/api/projects/{project_id}/gates/G9/approve")
     assert response.status_code == 409, response.text
     unmet_ids = [item["id"] for item in response.json()["detail"]["required"]]

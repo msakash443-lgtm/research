@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app import audit, suggestion_store
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import llm_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.ai_item_locks import locked_uuids
 from app.config import get_settings
 from app.coverage_matrix import papers_for_project
@@ -92,7 +93,7 @@ def _run(db: Session, project: Project, user: User, *, kind: str, purpose: str, 
     require_ai_on(project)
     candidates, sources = _inputs(db, project)
     try:
-        llm = llm_for_project(get_settings(), project, purpose=purpose)
+        llm = llm_for_project(get_settings(), project, purpose=purpose, inputs=AiInputs.literature())
         result = produce(llm, project.title, candidates, sources)
     except LLMConfigurationError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc

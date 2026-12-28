@@ -11,7 +11,8 @@ Confirming a finding is a separate append-only `InterpretationReview` row; `is_c
 newest review. Nothing here lets an AI confirm a finding — `record_review` is only ever called by a
 router that requires a signed-in user. `g9_readiness` is the one check G9's approval and EC-12.3 both
 use: the map must exist and every finding in its current batch must carry a `confirmed` review from a
-person, not merely the AI-computed classification.
+person, not merely the AI-computed classification. Only runs made under the current G8 approval count
+(X.296, `app.analysis_approval`); a map built on earlier runs stays on record but has to be regenerated.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import interpretation
+from app import analysis_approval, interpretation
 from app.models import AnalysisRun, Extraction, InterpretationFinding, InterpretationReview, Project
 
 GENERATOR = "interpretation-map"
@@ -34,7 +35,7 @@ REVIEW_DECISIONS = frozenset({CONFIRMED, DISPUTED})
 
 
 class NoFindings(RuntimeError):
-    """The project has no analysis run with a numeric result yet, so there is nothing to map."""
+    """The project has no countable analysis run with a numeric result, so there is nothing to map."""
 
 
 def _numeric_leaves(data: Any, prefix: str = "") -> Iterable[tuple[str, str, float]]:
@@ -77,10 +78,10 @@ def _next_generation(db: Session, project_id: uuid.UUID) -> int:
 
 
 def generate_map(db: Session, project: Project, *, actor: str) -> list[InterpretationFinding]:
-    """Build a fresh findings-to-literature map over every stored analysis run and persist it as one new
-    append-only batch, one `generation` higher than any before it. The caller commits. Raises
-    `NoFindings` if no run has a numeric output yet."""
-    runs = db.scalars(select(AnalysisRun).where(AnalysisRun.project_id == project.id).order_by(AnalysisRun.created_at)).all()
+    """Build a fresh findings-to-literature map over every analysis run that counts now and persist it as
+    one new append-only batch, one `generation` higher than any before it. The caller commits. Raises
+    `NoFindings` if no such run has a numeric output yet."""
+    runs = analysis_approval.current_runs(db, project)
     literature = project_literature_values(db, project.id)
     batch_id = uuid.uuid4()
     generation = _next_generation(db, project.id)
@@ -105,7 +106,8 @@ def generate_map(db: Session, project: Project, *, actor: str) -> list[Interpret
             db.add(row)
             rows.append(row)
     if not rows:
-        raise NoFindings("No analysis run has a numeric result yet, so there is nothing to map to the literature.")
+        under = " made under the current G8 approval" if analysis_approval.needs_g8(project) else ""
+        raise NoFindings(f"No analysis run{under} has a numeric result yet, so there is nothing to map to the literature.")
     return rows
 
 
@@ -181,14 +183,24 @@ class G9Readiness:
     reason: str
 
 
-def g9_readiness(db: Session, project_id: uuid.UUID) -> G9Readiness:
-    """Whether G9 (EC-12.3) can be approved: the current findings-to-literature map batch exists and every
-    finding in it carries a `confirmed` review from a person. An AI-computed classification alone is
-    never enough (research-integrity rule: AI never silently decides substantive correctness)."""
-    batch = current_batch(db, project_id)
+def g9_readiness(db: Session, project: Project) -> G9Readiness:
+    """Whether G9 (EC-12.3) can be approved: the current findings-to-literature map batch exists, rests only
+    on runs that count under the current G8 approval, and every finding in it carries a `confirmed` review
+    from a person. An AI-computed classification alone is never enough (research-integrity rule: AI never
+    silently decides substantive correctness)."""
+    batch = current_batch(db, project.id)
     if not batch:
         return G9Readiness(False, "no findings-to-literature map has been generated yet")
+    superseded = {row.analysis_run_id for row in batch} - {run.id for run in analysis_approval.current_runs(db, project)}
+    if superseded:
+        return G9Readiness(False, f"the map uses {len(superseded)} analysis run(s) that were not made under the current "
+                                  "G8 approval; run the approved plan and regenerate the map")
     unconfirmed = sum(1 for row in batch if not is_confirmed(db, row.id))
     if unconfirmed:
         return G9Readiness(False, f"{unconfirmed} of {len(batch)} finding(s) in the map have not been confirmed by a person")
+    used = {uuid.UUID(ref) for row in batch for ref in row.literature_extraction_ids or []}
+    verified = set(db.scalars(select(Extraction.id).where(Extraction.id.in_(used), Extraction.verified_by_human.is_(True))))
+    if used - verified:
+        return G9Readiness(False, f"{len(used - verified)} extraction(s) the map relies on are no longer verified; "
+                                  "verify them again or regenerate the map")
     return G9Readiness(True, "")

@@ -1,7 +1,8 @@
 """Analysis plans and generated scripts (M5.3.1-M5.3.2, spec 5.9).
 
 Plans are created against one intact dataset version. Lock is owner-only and freezes the plan; once G8 is approved
-no plan can be created or locked, matching the meta-analysis rule. Nothing here runs a script or calls a model.
+no plan can be created or locked, matching the meta-analysis rule. A formal run needs that approval and records it
+(X.296); robustness checks compare variants with such a run and never count as formal runs. No model is called.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import analysis_plan as rules, analysis_preregistration as prereg
-from app import analysis_runner, audit, datasets, deviation_log, journal_tables, notebook_export, robustness
+from app import analysis_approval, analysis_runner, audit, datasets, deviation_log, journal_tables, notebook_export, robustness
 from app import robustness_suite as suite
 from app.config import get_settings
 from app.database import get_db
@@ -257,6 +258,7 @@ def _run_read(row: AnalysisRun) -> dict[str, Any]:
         "image": row.image,
         "output_sha256": row.output_sha256,
         "outputs": row.output_json,
+        "g8_approved_at": row.g8_approved_at.isoformat() if row.g8_approved_at else None,
         "created_by": row.created_by,
         "created_at": row.created_at.isoformat() if isinstance(row.created_at, datetime) else None,
     }
@@ -269,10 +271,16 @@ def create_run(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Run a locked plan in the Docker sandbox over its dataset (M5.3.3). Refused until the plan is locked."""
+    """Run a locked plan in the Docker sandbox over its dataset (M5.3.3). Refused until the plan is locked and, where
+    the research type has G8, approved. No lock is held while the script runs, so the approval is checked again before
+    the result is saved: if it was taken back meanwhile, the result is discarded."""
     row = _plan(db, project, analysis_plan_id)
     if row.locked_at is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Lock the analysis plan before running it.")
+    try:
+        approved_at = analysis_approval.require_approved_plan(db, project, row)
+    except analysis_approval.NotApproved as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     dataset = db.get(DatasetVersion, row.dataset_id)
     if datasets.sha256_hex(dataset.content) != dataset.sha256 or not _plan_intact(row, dataset):
         raise HTTPException(status.HTTP_409_CONFLICT, "The plan or its dataset no longer matches its hash; nothing was run.")
@@ -292,6 +300,14 @@ def create_run(
                      payload={"plan_id": str(row.id), "reason": str(exc)[:300]})
         db.commit()
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    # Gate decisions and re-entry lock this row too, so the approval can't change between this check and the commit.
+    db.refresh(project, with_for_update=True)
+    if approved_at is not None and analysis_approval.g8_approved_at(db, project.id) != approved_at:
+        reason = "The G8 approval changed while the analysis was running, so its result was discarded."
+        audit.record(db, actor=audit.user_actor(user), action="analysis.run_discarded", project_id=project.id,
+                     payload={"plan_id": str(row.id), "reason": reason})
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, reason)
     run = AnalysisRun(
         project_id=project.id,
         analysis_plan_id=row.id,
@@ -303,6 +319,7 @@ def create_run(
         image=result["image"],
         output_json=result["outputs"],
         output_sha256=result["output_sha256"],
+        g8_approved_at=approved_at,
         created_by=str(user.id),
     )
     db.add(run)
@@ -419,13 +436,21 @@ def create_robustness_check(
     """Robustness suite over a stored run (M5.4.2, spec 5.9 bullet 3): re-run the same spec unchanged, a variant
     with one variable dropped, or the same spec against a different, already governed dataset version (e.g. one an
     approved exclusion rule produced). Each variant is its own locked plan and sandboxed run; the two outputs are
-    compared by fingerprint (`app.robustness.fingerprint_results`), never by eye. Owner-only: it creates and locks
-    new analysis plans, the same gate as `lock_plan`."""
+    compared by fingerprint (`app.robustness.fingerprint_results`), never by eye. Owner-only, as `lock_plan` is. Where
+    the research type has G8, the base must be a formal run under the current approval (X.296); the variant's own plan
+    and run are never formal ones, so G9 does not count them."""
     db.refresh(project, with_for_update=True)
-    if gate_is_approved(db, project.id, GateCode.G8):
-        raise HTTPException(status.HTTP_409_CONFLICT, "G8 has locked the analysis plan")
     base_plan = _plan(db, project, analysis_plan_id)
     base_run = _run(db, project, analysis_plan_id, run_id)
+    try:
+        approved_at = analysis_approval.require_approval(db, project)
+    except analysis_approval.NotApproved as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if base_run.g8_approved_at != approved_at:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This run was not made as the formal analysis under the current G8 approval. Run the approved plan again and check that run.",
+        )
     base_dataset = db.get(DatasetVersion, base_run.dataset_id)
     settings = get_settings()
 

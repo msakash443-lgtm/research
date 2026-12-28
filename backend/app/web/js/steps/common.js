@@ -117,6 +117,7 @@ export function advanceCard(ctx, option) {
             go.disabled = false;
             return;
           }
+          if (!go.isConnected) return; // don't ask for reasons over a view that isn't this project's (X.297)
           const overrideReasons = await collectOverrideReasons(recommended);
           if (overrideReasons === null) {
             go.disabled = false;

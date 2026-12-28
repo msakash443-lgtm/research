@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from app import task_runner
+from app.artifacts import reenter_stage
 from app.config import get_settings
 from app.connectors.http import ConnectorHttpClient, HttpPolicy
 from app.database import SessionLocal
@@ -357,6 +358,26 @@ def test_push_adopts_an_item_an_earlier_crashed_attempt_already_created(world):
     assert row.source_ids == {"zotero": "Z9"}
     pushed = audits_of(world["project"])["zotero.pushed"].payload_json
     assert pushed["created"] == 0 and pushed["adopted"] == 1 and pushed["skipped_existing"] == 0
+
+
+def test_push_keeps_the_keys_it_created_when_the_project_re_enters_a_stage_meanwhile(world, monkeypatch):
+    add_source(world["project"], "No DOI to adopt by", verified=True)
+    create = ZoteroClient.create_item
+
+    def create_then_reenter(self, item):
+        key = create(self, item)
+        with SessionLocal() as db:
+            project = db.get(Project, uuid.UUID(str(world["project"])))
+            reenter_stage(db, project, project.stage, actor="tester", reason="Rework")
+            db.commit()
+        return key
+
+    monkeypatch.setattr(ZoteroClient, "create_item", create_then_reenter)
+    queue_push(world)
+    assert task_runner.run_one_task() is True
+    (row,) = sources_of(world["project"])
+    assert row.source_ids == {"zotero": "K1000"}  # lost, the next push would create the item again
+    assert task_after_run(world["project"], "zotero_push").status == TaskStatus.completed
 
 
 def test_push_skips_sources_that_already_have_a_zotero_key(world):

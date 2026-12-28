@@ -34,6 +34,7 @@ from app.agent.llm import LLMResponseError, OpenAICompatibleLLM
 from app.answer_guard import check_answer
 from app.models import AutoExcludeAudit, Project, ScreeningCriterion, ScreeningDecision, Source
 from app.screening_suggestions import store_prescreen_suggestion
+from app.source_gate_guard import corpus_lock_reason, require_open_corpus
 from app.prompt_registry import Prompt, load_prompt
 from app.screening import ai_human_agreement, ai_suggestion, autoexclude_threshold, check_reason, final_decision, next_seq, rows_for_stage, screenable_sources
 from app.untrusted_text import clean_untrusted
@@ -180,7 +181,9 @@ def run_prescreen(
     llm: OpenAICompatibleLLM,
     min_confidence: float,
     actor: str,
-    ensure_owned: Callable[[Session], None] | None = None,
+    ensure_owned: Callable[..., None] | None = None,
+    before_save: Callable[[Session], None] | None = None,
+    finish: Callable[[Session], None] | None = None,
     limit: int = 200,
     autoexclude_default_threshold: float = 0.9,
     autoexclude_sample_rate: float = 0.10,
@@ -200,6 +203,8 @@ def run_prescreen(
     """
     if project.ai_prescreen_disabled:
         raise PrescreenError(project.ai_prescreen_disabled_reason or "AI pre-screen is disabled for this project.")
+    if reason := corpus_lock_reason(db, project.id):
+        raise PrescreenError(reason)
     criteria = list(
         db.scalars(select(ScreeningCriterion).where(ScreeningCriterion.project_id == project.id).order_by(ScreeningCriterion.position))
     )
@@ -217,7 +222,7 @@ def run_prescreen(
     result = PrescreenResult(locked=len(undecided) - len(todo))
     for source in todo[:limit]:
         if ensure_owned:
-            ensure_owned(db)
+            ensure_owned()  # takes no lock: the model call comes next
         if is_locked(db, project.id, "source", source.id):
             result.locked += 1
             continue
@@ -235,6 +240,11 @@ def run_prescreen(
             )
             db.commit()
             continue
+        if before_save:
+            before_save(db)  # the requester's access; suggestions already saved for earlier sources stay
+        require_open_corpus(db, project.id)  # G3 may have been approved while the model was answering
+        if ensure_owned:
+            ensure_owned(db)
         decision_row = ScreeningDecision(
             project_id=project.id, source_id=source.id, stage="title_abstract", seq=next_seq(db, source.id, "title_abstract"),
             decision=suggestion.decision, reason_code=suggestion.reason_code, decided_by="ai", decider=AI_DECIDER,
@@ -282,6 +292,7 @@ def run_prescreen(
     if not project.ai_prescreen_disabled:
         agreement = ai_human_agreement(db, project, "title_abstract")
         if ai_quality.should_disable_prescreen(agreement, min_n=agreement_min_n, min_kappa=agreement_min_kappa):
+            require_open_corpus(db, project.id)
             project.ai_prescreen_disabled = True
             project.ai_prescreen_disabled_reason = (
                 f"AI-human agreement (kappa={agreement.kappa:.2f} over {agreement.n} compared decisions) "
@@ -291,7 +302,11 @@ def run_prescreen(
                 db, actor=audit.SYSTEM_WORKER, action="screening.ai_prescreen_auto_disabled", project_id=project.id,
                 payload={"kappa": agreement.kappa, "n": agreement.n, "threshold": agreement_min_kappa},
             )
-            db.commit()
+    # The caller fails the task when some records failed, so only a clean batch completes it here.
+    last_check = ensure_owned if result.failed else finish
+    if last_check:
+        last_check(db)
+    db.commit()
     return result
 
 

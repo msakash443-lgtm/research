@@ -1,4 +1,5 @@
 import re
+import threading
 import uuid
 from pathlib import Path
 
@@ -195,6 +196,70 @@ def test_sweep_releases_only_tasks_whose_gate_a_person_already_approved(gated_ty
 
     assert _task(stuck).status == TaskStatus.queued
     assert _task(waiting).status == TaskStatus.blocked
+
+
+def _stuck_task(team):
+    """A blocked task whose gate is approved, which only the sweep can release."""
+    task_id = _enqueue(team["project"])
+    with SessionLocal() as db:
+        gates = {g.code: g for g in ensure_gates(db, db.get(Project, uuid.UUID(team["project"])))}
+        gates[GateCode.G2].status = GateStatus.approved
+        db.commit()
+    return task_id
+
+
+def _release_audits(team):
+    with SessionLocal() as db:
+        return [e.payload_json for e in db.scalars(select(AuditEvent).where(
+            AuditEvent.project_id == uuid.UUID(team["project"]), AuditEvent.action == "task.released"))]
+
+
+@pytest.mark.parametrize("change", ["released_and_claimed", "gate_reopened"])
+def test_the_sweep_releases_nothing_that_changed_after_it_looked(gated_type, team, change):
+    task_id = _stuck_task(team)
+    raced = []
+
+    def compete(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT DISTINCT tasks.project_id") and not raced:
+            raced.append(True)
+            if change == "gate_reopened":
+                conn.execute(update(Gate).where(Gate.code == GateCode.G2).values(status=GateStatus.pending))
+            else:
+                conn.execute(update(Task).where(Task.id == task_id).values(status=TaskStatus.running, blocked_by_gate=None, attempts=1))
+
+    event.listen(engine, "after_cursor_execute", compete)
+    try:
+        assert worker.release_gated_tasks() == 0
+    finally:
+        event.remove(engine, "after_cursor_execute", compete)
+
+    assert raced and _release_audits(team) == []
+    expected = TaskStatus.blocked if change == "gate_reopened" else TaskStatus.running
+    assert _task(task_id).status == expected
+
+
+@pytest.mark.real_db  # two sweeps on separate connections
+def test_two_sweeps_at_once_release_a_task_once(gated_type, team):
+    task_id = _stuck_task(team)
+    start = threading.Barrier(2, timeout=30)
+    counts = []
+
+    def both_have_looked(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT DISTINCT tasks.project_id"):
+            start.wait()
+
+    event.listen(engine, "after_cursor_execute", both_have_looked)
+    try:
+        sweeps = [threading.Thread(target=lambda: counts.append(worker.release_gated_tasks())) for _ in range(2)]
+        for sweep in sweeps:
+            sweep.start()
+        for sweep in sweeps:
+            sweep.join(timeout=30)
+    finally:
+        event.remove(engine, "after_cursor_execute", both_have_looked)
+
+    assert sorted(counts) == [0, 1]
+    assert _release_audits(team) == [{"gate": "G2", "released": 1, "task_ids": [str(task_id)], "via": "sweep"}]
 
 
 def test_the_sweep_never_approves_a_gate(gated_type, team):

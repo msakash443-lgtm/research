@@ -36,6 +36,7 @@ AGENT_ADAPTER_EXTERNAL_IMPORTS = frozenset({"app.config", "app.doi", "app.models
 AGENT_EXECUTOR_EXTERNAL_IMPORTS = frozenset(
     {
         "app.ai_controls",
+        "app.ai_inputs",
         "app.ai_item_locks",
         "app.answer_guard",
         "app.artifacts",
@@ -47,7 +48,9 @@ AGENT_EXECUTOR_EXTERNAL_IMPORTS = frozenset(
         "app.objective_context",
         "app.output_schemas",
         "app.prompt_registry",
+        "app.requester_access",
         "app.source_flags",
+        "app.source_gate_guard",
         "app.task_registry",
         "app.untrusted_text",
         "app.venue_check",

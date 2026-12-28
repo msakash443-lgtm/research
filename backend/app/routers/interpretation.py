@@ -85,8 +85,8 @@ def generate_findings(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[FindingRead]:
-    """Build a fresh findings-to-literature map from every stored analysis run and this project's
-    verified extractions, and persist it as a new append-only batch."""
+    """Build a fresh findings-to-literature map from the analysis runs that count under the current G8
+    approval and this project's verified extractions, and persist it as a new append-only batch."""
     _refuse_if_g9_approved(db, project)
     actor = audit.user_actor(user)
     try:
@@ -173,7 +173,7 @@ def draft_discussion(
             detail="no findings-to-literature map has been generated yet; generate one first",
         )
     # G9 approved is not enough on its own: the batch drafted from must still be the fully confirmed one.
-    readiness = interpretation_map.g9_readiness(db, project.id)
+    readiness = interpretation_map.g9_readiness(db, project)
     if not readiness.ready:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=readiness.reason)
     items = [interpretation_map.to_item(row) for row in batch]

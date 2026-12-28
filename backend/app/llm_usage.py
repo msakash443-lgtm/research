@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -85,13 +86,20 @@ def parse_usage(data: object) -> tuple[int | None, int | None, int | None]:
 class ProjectMeter:
     def __init__(
         self, project_id: uuid.UUID, settings: Settings, *, purpose: str, run_id: uuid.UUID | None = None,
-        budget_override: int | None = None,
+        budget_override: int | None = None, before_send: Callable[[], None] | None = None,
     ):
         self.project_id, self.purpose, self.run_id = project_id, purpose, run_id
+        self._before_send = before_send
         # None = no project-specific override, use the global default; 0 or a positive number is the
         # project's own budget (0 means "no limit" here too, same as the global setting).
         self.budget = settings.project_token_budget if budget_override is None else budget_override
         self._window = reservation_window(settings)
+
+    def check_access(self) -> None:
+        """Called before every request, retries included. Raises when queued work has lost its authorization
+        (`RequesterAccess.before_send`); a call made during a person's own request has nothing to recheck."""
+        if self._before_send is not None:
+            self._before_send()
 
     def before_call(self, max_tokens: int = 0) -> uuid.UUID | None:
         """Admit a call only if recorded usage plus the reservations of calls still in flight is under the budget,

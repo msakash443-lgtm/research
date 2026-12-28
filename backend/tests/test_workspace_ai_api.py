@@ -7,12 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from app.database import SessionLocal
-from app.models import AiSuggestion, AuditEvent, Task
+from app.models import AiSuggestion, AuditEvent, Project, Task, TaskStatus, User
+from app.requester_access import RequesterAccess
 from app.task_handlers import WORKSPACE_AI_ACTION
 from app.task_registry import PermanentTaskError, get_handler
-from tests.api_helpers import create_project, sign_in
+from app.task_runner import run_one_task
+from tests.api_helpers import create_project, owner_id, sign_in, sign_in_user
 
 
 def _project_with_ai_mode(email, *, ai="suggestions_only"):
@@ -52,8 +55,9 @@ def _reply(fake_llm, payload):
 
 
 def _run_workspace_task(payload):
+    """Run the task as the project's owner unless the payload names another requester."""
     handler = get_handler(WORKSPACE_AI_ACTION)
-    handler(SimpleNamespace(payload=payload, ensure_owned=lambda: None))
+    handler(SimpleNamespace(payload={"actor": owner_id(payload["project_id"]), **payload}, ensure_owned=lambda _db=None: None, finish=lambda _db: None))
 
 
 def _suggestions(pid):
@@ -154,7 +158,7 @@ def test_the_handler_stores_one_suggestion_per_comment_with_the_record_of_what_w
     doc = _document(client, pid)
     text = "Output rose in every country studied."
     _reply(fake_llm, {"items": [{"text": "Which countries, and how many?"}, {"text": "Does this hold outside the trial?"}]})
-    _run_workspace_task({"project_id": pid, "action": "challenge", "text": text, "document_id": doc, "actor": "user:test"})
+    _run_workspace_task({"project_id": pid, "action": "challenge", "text": text, "document_id": doc})
 
     rows = _suggestions(pid)
     assert [r.content for r in rows] == ["Which countries, and how many?", "Does this hold outside the trial?"]
@@ -174,7 +178,7 @@ def test_a_reply_naming_an_unsent_source_stores_nothing_and_fails_loudly(fake_ll
     _source_with_excerpt(client, pid)
     _reply(fake_llm, {"items": [{"source_id": str(uuid.uuid4()), "excerpt_id": str(uuid.uuid4()), "stance": "supports", "why": "Trust me."}]})
     with pytest.raises(PermanentTaskError):
-        _run_workspace_task({"project_id": pid, "action": "find_evidence", "text": "Output rose.", "document_id": doc, "actor": "user:test"})
+        _run_workspace_task({"project_id": pid, "action": "find_evidence", "text": "Output rose.", "document_id": doc})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "unknown_source"
@@ -186,7 +190,7 @@ def test_evidence_suggestions_keep_the_source_and_stance_and_the_model_sees_only
     sid = _source_with_excerpt(client, pid)
     excerpt_id = _excerpt_id(sid)
     _reply(fake_llm, {"items": [{"source_id": sid, "excerpt_id": excerpt_id, "stance": "supports", "why": "Same direction of effect."}]})
-    _run_workspace_task({"project_id": pid, "action": "find_evidence", "text": "Output rose.", "document_id": doc, "actor": "user:test"})
+    _run_workspace_task({"project_id": pid, "action": "find_evidence", "text": "Output rose.", "document_id": doc})
     [row] = _suggestions(pid)
     assert row.evidence_json == [{"source_id": sid, "excerpt_id": excerpt_id, "stance": "supports"}]
     [sent] = fake_llm.requests
@@ -201,7 +205,7 @@ def test_a_reply_that_repeats_the_prompt_is_refused(fake_llm):
     system = load_prompt("workspace_challenge", 1).system
     _reply(fake_llm, {"items": [{"text": system[:200]}]})
     with pytest.raises(PermanentTaskError):
-        _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc, "actor": "user:test"})
+        _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc})
     assert _suggestions(pid) == []
     [failed] = _audit(pid, "ai.failed")
     assert failed["code"] == "leaked_prompt"
@@ -211,7 +215,7 @@ def test_a_stored_workspace_suggestion_is_decided_through_the_shared_accept_endp
     client, pid = _project_with_ai_mode("wai-accept@example.com")
     doc = _document(client, pid)
     _reply(fake_llm, {"items": [{"text": "Which countries?"}]})
-    _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc, "actor": "user:test"})
+    _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc})
     [row] = _suggestions(pid)
     accepted = client.post(f"/api/projects/{pid}/suggestions/{row.id}/accept")
     assert accepted.status_code == 200
@@ -222,6 +226,117 @@ def test_the_list_says_which_workspace_action_made_each_suggestion(fake_llm):
     client, pid = _project_with_ai_mode("wai-list@example.com")
     doc = _document(client, pid)
     _reply(fake_llm, {"items": [{"text": "Which countries?"}]})
-    _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc, "actor": "user:test"})
+    _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc})
     [row] = client.get(f"/api/projects/{pid}/suggestions?target_kind=document&target_id={doc}").json()
     assert row["action"] == "challenge"
+
+
+def _join(owner, member, pid, email, role):
+    invited = owner.post(f"/api/projects/{pid}/members", json={"email": email, "role": role})
+    assert invited.status_code == 202
+    path = f"/api/projects/{pid}/members/invitations/{invited.json()['invitation_id']}/accept"
+    assert member.post(path).status_code == 201
+
+
+def _queued_by_a_co_author(prefix):
+    """A request queued by a co-author, so the owner can take their access away."""
+    owner, pid = _project_with_ai_mode(f"{prefix}-owner@example.com")
+    email = f"{prefix}-author@example.com"
+    member, member_id = sign_in_user(email)
+    _join(owner, member, pid, email, "co_author")
+    queued = _request(member, pid, document_id=_document(owner, pid))
+    assert queued.status_code == 202
+    return SimpleNamespace(
+        owner=owner, member=member, member_id=member_id, email=email, pid=pid, task_id=uuid.UUID(queued.json()["task_id"]),
+    )
+
+
+def _remove(case):
+    assert case.owner.delete(f"/api/projects/{case.pid}/members/{case.member_id}").status_code == 204
+
+
+def _make_reviewer(case):
+    _remove(case)
+    _join(case.owner, case.member, case.pid, case.email, "reviewer")
+
+
+def _archive(case):
+    assert case.owner.post(f"/api/projects/{case.pid}/archive").status_code == 200
+
+
+def _erase(case):
+    assert case.member.post("/api/auth/erase-account", json={"confirm_email": case.email}).status_code == 204
+
+
+REVOCATIONS = [
+    pytest.param(_remove, "requester_access_revoked", id="removed"),
+    pytest.param(_make_reviewer, "requester_access_revoked", id="reduced-to-reviewer"),
+    pytest.param(_erase, "requester_access_revoked", id="account-erased"),
+    pytest.param(_archive, "project_archived", id="project-archived"),
+]
+
+
+def _assert_denied(case, code, *, stage):
+    with SessionLocal() as db:
+        task = db.get(Task, case.task_id)
+        assert task.status == TaskStatus.failed and task.attempts == 1  # not retried
+        assert "text" not in task.payload
+        events = db.scalars(
+            select(AuditEvent).where(AuditEvent.project_id == uuid.UUID(case.pid), AuditEvent.action == "ai.failed")
+        ).all()
+        assert [(e.actor, e.payload_json) for e in events] == [
+            (case.member_id, {"action": "challenge", "code": code, "stage": stage})
+        ]
+    assert _suggestions(case.pid) == []
+    assert _audit(case.pid, "ai.proposed") == []
+
+
+@pytest.mark.parametrize("revoke,code", REVOCATIONS)
+def test_a_queued_request_sends_nothing_once_its_requester_lost_access(fake_llm, request, revoke, code):
+    case = _queued_by_a_co_author(f"wai-pre-{request.node.callspec.id}")
+    revoke(case)
+    assert run_one_task(task_id=case.task_id) is True
+    assert fake_llm.requests == []
+    _assert_denied(case, code, stage="before_send")
+
+
+@pytest.mark.real_db  # the revocation must commit from a second connection while the task is running
+@pytest.mark.parametrize("revoke,code", REVOCATIONS)
+def test_an_answer_is_discarded_when_access_is_lost_during_the_model_call(fake_llm, request, revoke, code):
+    case = _queued_by_a_co_author(f"wai-mid-{request.node.callspec.id}")
+
+    def revoke_then_answer(_request):
+        revoke(case)  # would hang here if the task held a lock during the call
+        return {"choices": [{"message": {"content": json.dumps({"items": [{"text": "Which countries?"}]})}}]}
+
+    fake_llm.handler = revoke_then_answer
+    assert run_one_task(task_id=case.task_id) is True
+    assert len(fake_llm.requests) == 1
+    _assert_denied(case, code, stage="before_save")
+
+
+def test_a_co_author_who_keeps_access_still_gets_a_suggestion(fake_llm):
+    case = _queued_by_a_co_author("wai-kept")
+    _reply(fake_llm, {"items": [{"text": "Which countries?"}]})
+    assert run_one_task(task_id=case.task_id) is True
+    assert [row.content for row in _suggestions(case.pid)] == ["Which countries?"]
+
+
+def test_a_request_without_a_person_behind_it_is_refused(fake_llm):
+    client, pid = _project_with_ai_mode("wai-noperson@example.com")
+    doc = _document(client, pid)
+    with pytest.raises(PermanentTaskError):
+        _run_workspace_task({"project_id": pid, "action": "challenge", "text": "A claim.", "document_id": doc, "actor": None})
+    assert fake_llm.requests == []
+    [failed] = _audit(pid, "ai.failed")
+    assert failed["code"] == "requester_access_revoked"
+
+
+@pytest.mark.real_db  # row locks only show between two connections
+def test_access_cannot_change_between_the_last_check_and_the_save():
+    _, pid = _project_with_ai_mode("wai-race@example.com")
+    with SessionLocal() as saving:
+        RequesterAccess(uuid.UUID(pid), owner_id(pid), "test").before_save(saving)
+        for row in (select(Project).where(Project.id == uuid.UUID(pid)), select(User).where(User.id == uuid.UUID(owner_id(pid)))):
+            with SessionLocal() as revoking, pytest.raises(OperationalError):
+                revoking.scalar(row.with_for_update(nowait=True))

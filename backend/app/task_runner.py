@@ -14,7 +14,9 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.gates import gate_is_approved
 from app.task_queue import block_claimed_task, claim_next_task, complete_task, fail_task, heartbeat
-from app.task_registry import MAX_RUN_SECONDS, REQUIRED_GATES, ClaimedTask, PermanentTaskError, TaskOwnershipLost, get_handler
+from app.task_registry import (
+    MAX_RUN_SECONDS, REQUIRED_GATES, ClaimedTask, PermanentTaskError, TaskOwnershipLost, WorkflowChanged, get_handler,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,8 @@ def _heartbeat_loop(task: ClaimedTask, stop: threading.Event, interval: float, m
             logger.warning("Task %s (%s) passed its %ss maximum run time; no longer renewing its lease", task.id, task.type, max_run_seconds)
             return
         if not heartbeat(task.id, task.attempt):
+            if task.finished.is_set():
+                return  # completed with its result; there is no lease left to renew
             task.lost.set()  # the handler's next ensure_owned() stops it
             logger.warning("Task %s lost its lease; another worker may have taken it over", task.id)
             return
@@ -61,6 +65,10 @@ def run_one_task(now: datetime | None = None, task_id: uuid.UUID | None = None) 
     try:
         with ai_context.task_scope(uuid.UUID(str(task.id)), str((task.payload or {}).get("actor") or audit.SYSTEM_WORKER)):
             handler(task)
+    except WorkflowChanged as exc:
+        stop.set()
+        # Still ours: hand it back, so the next attempt works from the project as it is now (and waits for its gate).
+        fail_task(task.id, task.attempt, str(exc), now=now)
     except TaskOwnershipLost:
         stop.set()
         # Another worker owns the task now; it reports the outcome. Report nothing from here.
@@ -74,7 +82,7 @@ def run_one_task(now: datetime | None = None, task_id: uuid.UUID | None = None) 
         fail_task(task.id, task.attempt, f"{type(exc).__name__}: {exc}", now=now)
     else:
         stop.set()
-        if not complete_task(task.id, task.attempt):
+        if not complete_task(task.id, task.attempt) and not task.finished.is_set():
             logger.warning("Task %s (%s) finished but attempt %s no longer owns it", task.id, task.type, task.attempt)
     finally:
         stop.set()

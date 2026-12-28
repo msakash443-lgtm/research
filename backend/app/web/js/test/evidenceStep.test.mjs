@@ -84,6 +84,39 @@ test("verification refuses a different extraction even when the paper matches", 
   assert.equal(button(root, "Verify critical fields"), undefined);
 });
 
+// X.293: what the reviewer is shown and what they confirm must be the same file.
+async function renderVerification(item, extraction) {
+  const { default: verification } = await import("../steps/verification.js");
+  const calls = [];
+  globalThis.fetch = async (path, options = {}) => {
+    calls.push({ path, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null });
+    const body = path.endsWith("/verification-queue") ? [{ source_id: "source-1", title: "A paper", extraction_id: "e1",
+      coverage: { level: "full_text" }, ...item }]
+      : path.includes("/extraction-schemas/") ? { fields: [] }
+      : { id: "e1", schema_version: "default@2", fields_json: {}, evidence_spans: {}, extracted_by: "human",
+        verified_by_human: false, verified_at: null, ...extraction };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  };
+  const root = new FakeNode("div");
+  await verification.render(root, ctxFor("p1"));
+  return { root, calls };
+}
+
+test("verification shows and confirms the same exact PDF", async () => {
+  const digest = "a".repeat(64);
+  const { root, calls } = await renderVerification({ pdf_sha256: digest }, { verified_at: "2026-12-01T10:00:00Z" });
+  assert.ok(walk(root).find((node) => node.tagName === "iframe").src.endsWith(`/extractions/e1/pdf?sha256=${digest}`));
+  assert.match(textOf(root), /withdrawn or replaced/);
+  await button(root, "Verify critical fields").listeners.click();
+  assert.equal(calls.find((call) => call.method === "POST").body.pdf_sha256, digest);
+});
+
+test("verification is not offered without a stored PDF", async () => {
+  const { root } = await renderVerification({ pdf_sha256: null });
+  assert.match(textOf(root), /No PDF is stored/);
+  assert.equal(button(root, "Verify critical fields"), undefined);
+});
+
 test("Start AI extraction and the bulk request both send the selected non-default schema", async () => {
   const calls = installApi();
   const root = new FakeNode("div");

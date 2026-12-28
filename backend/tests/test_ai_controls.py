@@ -9,11 +9,13 @@ from pydantic import SecretStr
 from app.agent.executor import execute_research_run
 from app.agent.llm import LLMConfigurationError
 from app.ai_controls import AIOffError, ExtractionLLM, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
 from app.models import AiInvolvement, AiModelRoute, AuditEvent, Project, ResearchRun, ResearchRunStatus
 from sqlalchemy import select
+from tests.api_helpers import owner_id
 
 
 def _setup(email):
@@ -145,7 +147,7 @@ def test_with_ai_off_every_ai_request_is_refused_before_anything_is_queued_or_se
 def test_a_run_queued_before_ai_was_switched_off_is_failed_without_calling_the_model(fake_llm):
     client, pid = _setup("ai-off-queued@example.com")
     with SessionLocal() as db:
-        run = ResearchRun(project_id=uuid.UUID(pid), question="Did output rise at all?", status=ResearchRunStatus.queued, created_by="user:x")
+        run = ResearchRun(project_id=uuid.UUID(pid), question="Did output rise at all?", status=ResearchRunStatus.queued, created_by=owner_id(pid))
         db.add(run)
         db.commit()
         run_id = run.id
@@ -240,9 +242,9 @@ def test_llm_for_project_refuses_when_off_and_does_not_fall_back_when_local_is_m
     settings = get_settings()
     project = Project(title="x", ai_involvement=AiInvolvement.off, ai_model_route=AiModelRoute.standard)
     with pytest.raises(AIOffError):
-        llm_for_project(settings, project, purpose="t")
+        llm_for_project(settings, project, purpose="t", inputs=AiInputs.literature())
     project.ai_involvement = AiInvolvement.full
     project.ai_model_route = AiModelRoute.local
     monkeypatch.setattr(settings, "local_llm_api_base_url", None)
     with pytest.raises(LLMConfigurationError):
-        llm_for_project(settings, project, purpose="t")
+        llm_for_project(settings, project, purpose="t", inputs=AiInputs.literature())

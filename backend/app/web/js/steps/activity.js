@@ -20,7 +20,8 @@ async function loadPage(ctx, append) {
   const params = new URLSearchParams({ limit: "50", offset: String(offset) });
   if (actionFilter) params.set("action", actionFilter);
   const page = await request(projectApi(ctx.project.id, `/audit?${params.toString()}`));
-  rows = append ? rows.concat(page) : page;
+  // `rows` is shared by every visit to this step: a late page must not mix into another project's list (X.297).
+  if (ctx.project.id === currentProjectId) rows = append ? rows.concat(page) : page;
   return page;
 }
 

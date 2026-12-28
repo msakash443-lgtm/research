@@ -1,6 +1,7 @@
 """X.42: a search run, a criteria save, a screening decision and an extraction are registered as artifacts,
 so re-entering scoped marks each one stale (and editing an extraction makes it current again)."""
 
+import hashlib
 import uuid
 
 import pytest
@@ -16,8 +17,9 @@ from app.models import Artifact, ArtifactStatus, AuditEvent, Project, ProjectSta
 from app.stage_order import StageNotInChain
 from app.search_query import BooleanQuery, ConceptBlock
 from app.search_runner import run_search
-from tests.api_helpers import include_at_full_text
+from tests.api_helpers import include_at_full_text, record_stored_pdf
 from gate_helpers import approve_earlier_gates
+from tests.test_fulltext import make_pdf
 
 
 QUERY = BooleanQuery(blocks=(ConceptBlock(label="a", terms=("remote work",)),))
@@ -98,29 +100,27 @@ def test_a_screening_decision_is_an_artifact_at_screened_and_goes_stale_on_re_en
     assert _statuses(world["pid"], "screening_decision") == {ArtifactStatus.stale}
 
 
+EXTRACTION_PDF = make_pdf([["Other", "Unrelated page text"], [
+    "Introduction", "We ask whether remote work raises output",
+    "Method", "120 clerks in the Netherlands", "a randomised trial",
+]])
+
+
 def _source_with_pdf(world, monkeypatch):
     """A source whose stored PDF contains the quotes in EXTRACTION (extractions are span-checked against it)."""
-    from app.models import Source
     from app.object_storage import fulltext_key
     from app.routers import extractions as extraction_routes
-    from tests.test_fulltext import make_pdf
 
     sid = world["owner"].post(f"/api/projects/{world['pid']}/sources", json={"title": "A paper"}).json()["id"]
-    pdf = make_pdf([["Other", "Unrelated page text"], [
-        "Introduction", "We ask whether remote work raises output",
-        "Method", "120 clerks in the Netherlands", "a randomised trial",
-    ]])
     key = fulltext_key(uuid.UUID(world["pid"]), uuid.UUID(sid), "pdf")
 
     class Store:
         def get(self, requested_key):
             assert requested_key == key
-            return pdf
+            return EXTRACTION_PDF
 
     monkeypatch.setattr(extraction_routes, "get_object_store", lambda settings: Store())
-    with SessionLocal() as db:
-        db.get(Source, uuid.UUID(sid)).fulltext_path = key
-        db.commit()
+    record_stored_pdf(sid, key, EXTRACTION_PDF)
     include_at_full_text(world["pid"], sid)
     return sid
 
@@ -143,7 +143,7 @@ def test_editing_a_stale_extraction_makes_its_artifact_current_again(world, monk
     assert len(_artifacts(world["pid"], "extraction")) == 1
 
 
-VERIFY = {"confirmed_critical_fields": ["measures", "sample", "key_findings"], "confirmed_not_reported_fields": ["measures", "key_findings"]}  # the default schema's critical fields
+VERIFY = {"pdf_sha256": hashlib.sha256(EXTRACTION_PDF).hexdigest(), "confirmed_critical_fields": ["measures", "sample", "key_findings"], "confirmed_not_reported_fields": ["measures", "key_findings"]}  # the default schema's critical fields
 
 
 def _ai_extraction(world, source_id):

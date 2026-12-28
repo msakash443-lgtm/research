@@ -12,7 +12,7 @@ from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_acce
 from app.database import get_db
 from app.config import get_settings
 from app.gates import GATE_APPROVER_ROLES
-from app.ai_item_locks import locked_uuids
+from app.ai_item_locks import locked_ids, locked_uuids
 from app.models import (
     Artifact, ArtifactStatus, AssistantConversation, AssistantMessage, ContextKind, Gate, GateStatus,
     Note, NoteKind, NoteRevision, Project, ResearchContextItem, Source, User, utcnow,
@@ -26,6 +26,7 @@ from app.schemas import (
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.answer_guard import check_answer
 from app.ai_controls import AIOffError, llm_for_project, require_ai_on
+from app.ai_inputs import AiInputs
 from app.untrusted_text import clean_untrusted
 router = APIRouter(prefix="/projects/{project_id}/assistant", tags=["assistant"])
 PROMPT = ("research_assistant", 1)
@@ -149,13 +150,20 @@ def send_message(payload: AssistantMessageCreate, conversation_id: uuid.UUID, pr
     recent = db.scalars(select(AssistantMessage).where(
         AssistantMessage.conversation_id == conversation.id, AssistantMessage.status != "capture_source",
     ).order_by(AssistantMessage.created_at.desc()).limit(HISTORY_WINDOW)).all()
-    history = _answered_turns(list(reversed(recent)))
+    history = _answered_turns(list(reversed(recent)), hidden=_locked_context(db, project, recent))
+    # An answer may repeat what an earlier turn said, so it carries the ids of the items those turns were given.
+    earlier = {ref for message in history for ref in message.context_ids or () if not ref.startswith("question:")}
+    context["context_ids"].extend(sorted(earlier.difference(context["context_ids"])))
     prompt = load_prompt(*PROMPT)
     note_context = "\n".join(f"Note {note['id']}: {note['body']}" for note in selected_notes)
     user_text = prompt.render_user(context=_safe_context(context), question=payload.content, history=_history_block(history, nonce) + ("\nSelected notes:\n" + note_context if note_context else ""))
     llm = None
     try:
-        llm = llm_for_project(get_settings(), project, purpose="research_assistant")
+        inputs = AiInputs.project_text(
+            *(("source", uuid.UUID(item["id"])) for item in context["selected_evidence"]),
+            *(("note", uuid.UUID(note["id"])) for note in selected_notes),
+        )
+        llm = llm_for_project(get_settings(), project, purpose="research_assistant", inputs=inputs)
         result = llm.complete_json(prompt.system, user_text, ANSWER_SCHEMA, max_tokens=2200)
         leaked = check_answer(result["answer"], system_prompt=prompt.system, nonce=nonce)
         if leaked:
@@ -182,13 +190,27 @@ MAX_HISTORY_CHARS = 1500
 MAX_HISTORY_MESSAGES = 12
 
 
-def _answered_turns(messages: list[AssistantMessage]) -> list[AssistantMessage]:
-    """Oldest first in, newest first out: completed assistant messages and the user message each one answered."""
+def _locked_context(db: Session, project: Project, messages: list[AssistantMessage]) -> frozenset[str]:
+    """Ids of the papers and notes given to these messages that are now set to 'never send to AI'."""
+    used = {ref for message in messages for ref in message.context_ids or ()}
+    note_ids = []
+    for ref in used:
+        try:
+            note_ids.append(uuid.UUID(ref))
+        except ValueError:
+            continue  # a condition id or a question link
+    notes = db.scalars(select(Note.id).where(Note.id.in_(note_ids), Note.ai_locked)).all()
+    return frozenset(used & locked_ids(db, project.id, "source")) | {str(note_id) for note_id in notes}
+
+
+def _answered_turns(messages: list[AssistantMessage], *, hidden: frozenset[str] = frozenset()) -> list[AssistantMessage]:
+    """Oldest first in, newest first out: completed assistant messages and the user message each one answered. A turn
+    whose answer was given a `hidden` item is left out, because the answer may repeat it."""
     # Concurrent replies can arrive out of order. Never infer a link for legacy or refinement messages.
     questions = {f"question:{m.id}": m for m in messages if m.role == "user" and m.status == "completed"}
     kept = []
     for answer in reversed(messages):
-        if answer.role != "assistant" or answer.status != "completed":
+        if answer.role != "assistant" or answer.status != "completed" or hidden.intersection(answer.context_ids or ()):
             continue
         question = next((questions[key] for key in answer.context_ids or () if key in questions), None)
         if question is not None:
@@ -228,7 +250,7 @@ def refine_idea(payload: AssistantRefineCreate, project: Project = Depends(proje
     ))
     prompt = load_prompt(*REFINE_PROMPT)
     try:
-        llm = llm_for_project(get_settings(), project, purpose="research_assistant_refine")
+        llm = llm_for_project(get_settings(), project, purpose="research_assistant_refine", inputs=AiInputs.project_text())
         result = llm.complete_json(prompt.system, prompt.render_user(stage=payload.stage, idea=payload.content), REFINE_SCHEMA, max_tokens=1800)
     except (AIOffError, LLMConfigurationError, LLMResponseError) as exc:
         raise HTTPException(status_code=503, detail={"message": str(exc), "retryable": True, "message_id": str(message.id)}) from exc

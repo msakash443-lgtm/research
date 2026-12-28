@@ -8,11 +8,13 @@ from app import audit
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_item_locks import is_locked
 from app.ai_controls import AIOffError, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import SessionLocal
 from app.front_matter import FrontMatterError, build
 from app.front_matter_run import run
-from app.models import Document, ManuscriptOutput, Project
+from app.models import Document, ManuscriptOutput
+from app.requester_access import RequesterAccess
 from app.workspace_ai_task import DOCUMENT_KIND
 from app.similarity_task import latest_version
 from app.suggestion_store import create_suggestion
@@ -28,11 +30,12 @@ def run_front_matter(task, payload: dict) -> None:
         actor = str(payload.get("actor") or audit.SYSTEM_WORKER)
     except (KeyError, ValueError, TypeError) as exc:
         raise PermanentTaskError("front-matter task payload is invalid") from exc
+    requester = RequesterAccess(project_id, actor, "front_matter")
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = requester.open_project(db)
         document = db.get(Document, document_id)
-        if project is None or document is None or document.project_id != project.id:
+        if document is None or document.project_id != project.id:
             raise PermanentTaskError("document is not in the requested project")
         version = latest_version(db, document.id)
         if version is None:
@@ -41,10 +44,13 @@ def run_front_matter(task, payload: dict) -> None:
             raise PermanentTaskError("the document changed after this front-matter request; request it again")
         if document.ai_locked or is_locked(db, project.id, DOCUMENT_KIND, document.id):
             raise PermanentTaskError("ai_locked: this section is marked 'never send to AI', so nothing was sent")
-        task.ensure_owned(db)
+        task.ensure_owned()
         try:
             result = run(
-                llm_for_project(get_settings(), project, purpose=f"front_matter:{kind}"),
+                llm_for_project(
+                    get_settings(), project, purpose=f"front_matter:{kind}",
+                    inputs=AiInputs.project_text((DOCUMENT_KIND, document.id)), requester=requester,
+                ),
                 kind,
                 version.content_text,
             )
@@ -56,6 +62,7 @@ def run_front_matter(task, payload: dict) -> None:
             )
             db.commit()
             raise PermanentTaskError(str(exc)) from exc
+        requester.before_save(db)
         task.ensure_owned(db)
         output = build(kind, result.text, source_version_id=str(version.id), source_content_json=version.content_json)
         db.add(ManuscriptOutput(
@@ -74,6 +81,7 @@ def run_front_matter(task, payload: dict) -> None:
             payload={"kind": kind, "document_id": str(document.id), "source_version_id": str(version.id)},
             model_id=result.model_id, prompt_version=result.prompt_version,
         )
+        task.finish(db)
         db.commit()
     finally:
         db.close()

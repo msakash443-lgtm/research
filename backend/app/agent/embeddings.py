@@ -67,6 +67,7 @@ class OpenAICompatibleEmbeddings:
         try:
             if self._meter is not None:
                 ticket = self._meter.before_call()
+                self._meter.check_access()
             with httpx.Client(timeout=self._timeout_seconds, follow_redirects=False) as client:
                 response = client.post(url, headers=headers, json={"model": self.model, "input": texts})
                 response.raise_for_status()

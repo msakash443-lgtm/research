@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from app import audit, suggestion_store
 from app.artifacts import register_artifact
 from app.models import AiSuggestion, Project, ProjectStage, ScreeningDecision, Source
+from app.source_gate_guard import require_open_corpus
 from app.screening import (
     UNDO,
     check_reason,
@@ -37,13 +38,11 @@ from app.screening import (
     human_decisions_by_decider,
     next_seq,
     rows_for_stage,
-    screening_locked,
 )
 
 TARGET_KIND = "screening"
 STAGE = "title_abstract"
 SCREENING_ARTIFACT_KIND = "screening_decision"  # same artifact kind the decisions endpoint registers (X.42)
-LOCKED_MESSAGE = "Gate G3 is approved for this screening. Reopen the project at the screening stage to change a decision."
 
 
 def decided_target_ids(db: Session, project: Project, actor: str, target_ids: list[str]) -> set[str]:
@@ -110,8 +109,7 @@ def _source_and_project(db: Session, suggestion: AiSuggestion) -> tuple[Project,
 
 def _apply(db: Session, suggestion: AiSuggestion, text: str, actor: str) -> str | None:
     project, source = _source_and_project(db, suggestion)
-    if screening_locked(db, project):
-        raise ValueError(LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     evidence = (suggestion.evidence_json or [{}])[0]
     decision, reason_code = evidence.get("decision"), evidence.get("reason_code")
     problem = check_reason(decision, reason_code, criterion_codes(db, project))
@@ -147,8 +145,7 @@ def _apply(db: Session, suggestion: AiSuggestion, text: str, actor: str) -> str 
 
 def _revert(db: Session, suggestion: AiSuggestion, result_ref: str | None, actor: str) -> str | None:
     project, source = _source_and_project(db, suggestion)
-    if screening_locked(db, project):
-        raise ValueError(LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     rows = rows_for_stage(db, project, STAGE).get(source.id, [])
     latest = final_decision(rows)
     if result_ref is None or latest is None or str(latest.id) != result_ref:

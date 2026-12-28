@@ -24,10 +24,11 @@ from app.doi import normalize_doi
 from app.lookups import live_source_or_404
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.connectors.factory import enabled_lookup_names, unpaywall_unavailable_reason
+from app.extraction_verification import lapse_reviews
 from app.fulltext import FullTextError, extract_pdf_text
 from app.models import SOURCE_ORIGIN_RETRIEVED, OwnPaperLookup, Project, Source, SourceExcerpt, Task, TaskStatus, User, excerpt_hash, utcnow
 from app.pagination import MAX_PAGE_SIZE, paginate
-from app.screening import screening_locked
+from app.source_gate_guard import require_open_corpus
 from app.object_storage import ObjectConflict, ObjectNotFound, ObjectStorageError, fulltext_key, get_object_store
 from app.task_handlers import FULLTEXT_FETCH, OWN_PAPER_LOOKUP, SOURCE_CHECK
 from app.task_queue import enqueue_task
@@ -145,6 +146,7 @@ def create_source(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    require_open_corpus(db, project.id)
     data = payload.model_dump(exclude={"evidence_excerpt", "locator"}, mode="json")
     source = Source(project_id=project.id, created_by=audit.user_actor(user), **data)
     db.add(source)
@@ -214,7 +216,8 @@ def merge_duplicate_sources(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """A person merges sources that are the same work into one; the others are hidden, not deleted."""
+    """A person merges sources that are the same work into one; the others are hidden, not deleted.
+    Refused once G3 is approved."""
     try:
         kept = merge_sources(db, project=project, source_ids=body.source_ids, actor=audit.user_actor(user), keep=body.keep)
     except SourceMergeError as exc:
@@ -408,7 +411,12 @@ def withdraw_fulltext(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Delete stored full text and record the licence withdrawal without deleting the source."""
+    """Delete stored full text and record the licence withdrawal without deleting the source.
+
+    Allowed whatever the gates say. Extraction reviews of the withdrawn PDF stop being current; an approved G4 is not
+    undone here, but the project cannot advance until a person reopens it and the evidence is reviewed again.
+    """
+    db.refresh(project, with_for_update=True)  # serialise with extraction review and G4 approval
     source = db.scalar(select(Source).where(Source.id == source_id, Source.project_id == project.id, Source.merged_into.is_(None)))
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
@@ -428,12 +436,13 @@ def withdraw_fulltext(
         "withdrawn_by": actor,
         "previous": previous_access,
     }
+    lapsed = lapse_reviews(db, project, source, actor=actor)
     audit.record(
         db,
         actor=actor,
         action="source.fulltext_withdrawn",
         project_id=project.id,
-        payload={"source_id": str(source_id)},
+        payload={"source_id": str(source_id), "sha256": previous_access.get("sha256"), "lapsed_extraction_ids": lapsed},
     )
     db.commit()
     return source_response(_load_source(db, source.id))
@@ -515,7 +524,8 @@ def import_references(
     db: Session = Depends(get_db),
 ):
     """Add sources from a BibTeX or RIS file. They arrive unverified; a bad or duplicate entry is
-    reported in `skipped` and the rest still import."""
+    reported in `skipped` and the rest still import. Refused once G3 is approved."""
+    require_open_corpus(db, project.id)
     parsed = (parse_bibtex if body.format == "bibtex" else parse_ris)(body.text)
     skipped = list(parsed.skipped)
     known_dois = set(db.scalars(select(Source.doi).where(Source.project_id == project.id, Source.doi.is_not(None), Source.merged_into.is_(None))))
@@ -559,8 +569,7 @@ def add_own_paper(
     decision (under dual-screen it still waits for a second reviewer). A DOI already in the project is
     a 409. Refused once G3 is approved. Attach the PDF afterwards with `…/fulltext/upload`.
     """
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=own_paper.LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     if "bibtex" in payload:
         if len(payload) != 1 or not isinstance(payload["bibtex"], str):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Give either one BibTeX entry or the paper's fields, not both")
@@ -622,8 +631,7 @@ def queue_own_paper_lookup(
     """Queue a DOI-only or title-only own-paper lookup (M2.14.1): a background task resolves the match
     through the enabled lookup connectors, then includes it the same way `POST .../sources/own` does.
     Poll `GET .../sources/own/lookup?task_id=` for the outcome. Refused once G3 is approved."""
-    if screening_locked(db, project):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=own_paper.LOCKED_MESSAGE)
+    require_open_corpus(db, project.id)
     if bool(payload.doi) == bool(payload.title):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Give exactly one of doi or title, not both or neither")
     doi = None

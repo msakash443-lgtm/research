@@ -19,7 +19,6 @@ from app.schemas import SourceCreate
 from app.screening import STAGES
 
 SCREENING_KIND = "screening_decision"  # same artifact kind as routers/screening.py
-LOCKED_MESSAGE = "Gate G3 is approved for this screening. Reopen the project at the screening stage to add a paper."
 
 
 def create_own_paper_source(db: Session, *, project: Project, actor: str, item: SourceCreate, note: str = "added by researcher") -> Source:

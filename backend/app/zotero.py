@@ -32,6 +32,7 @@ from app.connectors.http import ConnectorHttpClient, HttpPolicy
 from app.doi import normalize_doi
 from app.models import SOURCE_ORIGIN_RETRIEVED, Project, Source
 from app.refmanager import _clean, _year
+from app.source_gate_guard import require_open_corpus
 
 
 def _web_url(value: str | None) -> str | None:
@@ -236,6 +237,7 @@ def sync_pull(
     """Import the library's items as unverified sources. Safe to re-run: `ingest_key` stops
     duplicates. Returns the counts for the audit payload."""
     items = client.list_items(collection_key)
+    require_open_corpus(db, project.id)  # G3 may have been approved while Zotero was answering
     known_dois = _project_dois(db, project)
     existing_keys = {
         row for row in db.scalars(select(Source.ingest_key).where(Source.project_id == project.id)).all() if row

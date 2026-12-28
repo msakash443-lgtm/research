@@ -7,6 +7,7 @@ step's job (M3.4 span check, M3.6 human review), and an extraction someone verif
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import datetime
@@ -27,8 +28,8 @@ from app.dependencies import APPROVE_ROLES, READ_ROLES, WRITE_ROLES, current_use
 from app.config import get_settings
 from app.extraction_schema import SchemaError, check_extraction, schema_version
 from app.extraction_spans import check_evidence_spans
-from app.extraction_verification import current_rows, schema_for_row
-from app.fulltext import FullTextError, extract_pdf_text
+from app.extraction_verification import EXTRACTION_KIND, current_rows, schema_for_row, stored_pdf_sha256
+from app.fulltext import FullText, FullTextError, extract_pdf_text
 from app.models import Artifact, Extraction, Gate, GateCode, GateStatus, Project, ProjectStage, Source, Task, TaskStatus, User, utcnow
 from app.object_storage import ObjectStorageError, get_object_store
 from app.screening import included_sources
@@ -40,8 +41,8 @@ router = APIRouter(prefix="/projects/{project_id}/extractions", tags=["extractio
 
 MAX_PAYLOAD_BYTES = 200_000  # fields + evidence of one paper, serialised
 LOCKED_MESSAGE = "Gate G4 is approved for this project. Reopen the project at the extraction stage to change an extraction."
-
-EXTRACTION_KIND = "extraction"  # artifact kind for one extraction (X.42)
+PDF_CHANGED_MESSAGE = "The stored PDF is not the one you opened. Reload and check the current PDF."
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
 
 def _record_extraction(db: Session, project: Project, row: Extraction, actor: str) -> None:
@@ -83,6 +84,7 @@ class ExtractionRead(BaseModel):
     verified_by_human: bool
     verified_by: str | None
     verified_at: datetime | None
+    verified_pdf_sha256: str | None  # the PDF the last review covered; that review is current only while verified_by_human
     extracted_by: str
     extractor: str
     model_id: str | None
@@ -105,11 +107,33 @@ def _included_or_409(db: Session, project: Project, source: Source) -> None:
         )
 
 
+def _stored_fulltext(source: Source) -> FullText:
+    if not source.fulltext_path:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This source has no stored full-text PDF for quote verification",
+        )
+    try:
+        settings = get_settings()
+        pdf = get_object_store(settings).get(source.fulltext_path)
+        return extract_pdf_text(pdf, max_pages=settings.fulltext_max_pages)
+    except ObjectStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The source's stored full-text PDF is unavailable for quote verification",
+        ) from exc
+    except FullTextError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The source's stored full-text PDF could not be read for quote verification",
+        ) from exc
+
+
 def _checked(
     db: Session, project: Project, source: Source, schema_name: str,
-    fields: dict[str, Any], evidence: dict[str, Any],
+    fields: dict[str, Any], evidence: dict[str, Any], fulltext: FullText | None = None,
 ) -> str:
-    """The `schema_version` to store, or 422 with every problem found."""
+    """The `schema_version` to store, or 422 with every problem found. Reads the stored PDF unless given `fulltext`."""
     try:
         schema = project_schemas.resolve(db, project.id, schema_name)
     except SchemaError as exc:
@@ -124,26 +148,7 @@ def _checked(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=problems)
     if not any(value is not None for value in fields.values()):
         return schema_version(schema)
-    if not source.fulltext_path:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This source has no stored full-text PDF for quote verification",
-        )
-    try:
-        settings = get_settings()
-        pdf = get_object_store(settings).get(source.fulltext_path)
-        fulltext = extract_pdf_text(pdf, max_pages=settings.fulltext_max_pages)
-    except ObjectStorageError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="The source's stored full-text PDF is unavailable for quote verification",
-        ) from exc
-    except FullTextError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="The source's stored full-text PDF could not be read for quote verification",
-        ) from exc
-    problems = check_evidence_spans(fulltext, fields, evidence)
+    problems = check_evidence_spans(fulltext or _stored_fulltext(source), fields, evidence)
     if problems:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=problems)
     return schema_version(schema)
@@ -190,7 +195,7 @@ def verification_queue(
                       "extraction_id": str(row.id) if row else None,
                       "verified_by_human": row.verified_by_human if row else False,
                       "schema_version": row.schema_version if row else None,
-                      "critical_fields": critical, "schema_stale": stale,
+                      "critical_fields": critical, "schema_stale": stale, "pdf_sha256": stored_pdf_sha256(source),
                       "coverage": fulltext_coverage.coverage(source)})
     return items
 
@@ -207,8 +212,10 @@ def get_extraction(
 @router.get("/{extraction_id}/pdf")
 def extraction_pdf(
     extraction_id: uuid.UUID,
+    sha256: str | None = Query(default=None, pattern=SHA256_PATTERN),
     project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db),
 ) -> Response:
+    """The paper's stored PDF. With `sha256`, only that exact file: 409 when another one is stored now."""
     row = _extraction_or_404(db, project, extraction_id)
     source = db.scalar(select(Source).where(Source.id == row.source_id, Source.project_id == project.id))
     if source is None or not source.fulltext_path:
@@ -217,6 +224,8 @@ def extraction_pdf(
         pdf = get_object_store(get_settings()).get(source.fulltext_path)
     except ObjectStorageError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "Stored PDF is unavailable") from exc
+    if sha256 is not None and hashlib.sha256(pdf).hexdigest() != sha256:
+        raise HTTPException(status.HTTP_409_CONFLICT, PDF_CHANGED_MESSAGE)
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": 'inline; filename="source.pdf"',
         "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN",
@@ -227,6 +236,7 @@ def extraction_pdf(
 class ExtractionVerificationIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    pdf_sha256: str = Field(pattern=SHA256_PATTERN)  # the PDF the person checked, from the verification queue
     confirmed_critical_fields: list[str]
     # X.63(e): a critical field the paper does not report (null) needs its own explicit confirmation.
     confirmed_not_reported_fields: list[str] = Field(default_factory=list)
@@ -238,7 +248,7 @@ def verify_extraction(
     project: Project = Depends(project_access(WRITE_ROLES | APPROVE_ROLES)),
     user: User = Depends(current_user), db: Session = Depends(get_db),
 ):
-    """A person confirms every critical field after checking the stored PDF."""
+    """A person confirms every critical field after checking the stored PDF. The review covers that exact file (X.293)."""
     db.refresh(project, with_for_update=True)
     if _locked(db, project):
         raise HTTPException(status.HTTP_409_CONFLICT, LOCKED_MESSAGE)
@@ -264,12 +274,16 @@ def verify_extraction(
     source = db.get(Source, row.source_id)
     if source is None or not source.fulltext_path:
         raise HTTPException(status.HTTP_409_CONFLICT, "This source has no stored full-text PDF for review")
-    _checked(db, project, source, schema.name, row.fields_json, row.evidence_spans)
+    fulltext = _stored_fulltext(source)
+    if fulltext.sha256 != payload.pdf_sha256:
+        raise HTTPException(status.HTTP_409_CONFLICT, PDF_CHANGED_MESSAGE)
+    _checked(db, project, source, schema.name, row.fields_json, row.evidence_spans, fulltext)
     row.verified_by_human = True
+    row.verified_pdf_sha256 = fulltext.sha256
     row.verified_by = audit.user_actor(user)
     row.verified_at = utcnow()
     audit.record(db, actor=row.verified_by, action="extraction.verified", project_id=project.id,
-                 payload={"extraction_id": str(row.id), "source_id": str(source.id),
+                 payload={"extraction_id": str(row.id), "source_id": str(source.id), "pdf_sha256": fulltext.sha256,
                           "critical_fields": sorted(required), "confirmed_not_reported": sorted(not_reported)})
     _record_extraction(db, project, row, row.verified_by)  # X.42.1: a verified extraction goes stale on re-entry
     db.commit()
@@ -516,6 +530,7 @@ def update_extraction(
     before = sorted(k for k, v in row.fields_json.items() if v is not None)
     row.fields_json = payload.fields
     row.evidence_spans = payload.evidence
+    row.verified_by = row.verified_at = row.verified_pdf_sha256 = None  # a lapsed review covered the old values
     audit.record(
         db, actor=audit.user_actor(user), action="extraction.updated", project_id=project.id,
         payload={"extraction_id": str(row.id), "source_id": str(row.source_id), "fields_before": before,

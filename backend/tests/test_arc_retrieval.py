@@ -17,6 +17,7 @@ from app.models import ARC_SOURCE_TYPES, AuditEvent, Project, ResearchRun, Sourc
 from app.prompt_registry import load_prompt
 from app.task_registry import TaskOwnershipLost
 from app.task_runner import run_one_task
+from app.requester_access import RequesterAccess
 from tests.api_helpers import create_source, start_research_run
 
 QUESTION = "What does the evidence say about female labour participation?"
@@ -291,7 +292,8 @@ def test_arc_keeps_fetched_text_before_the_ingest_cap_without_touching_existing_
         # Leave room below the cap on retry so the existing matches must actually be deduplicated.
         monkeypatch.setattr(executor, "MAX_ARC_SOURCES_PER_RUN", 3)
         payload["scholar_papers"] = []
-        assert executor._ingest_arc_sources(db, db.get(Project, run.project_id), run, arc_enabled)["added"] == 0
+        requester = RequesterAccess(run.project_id, run.created_by, "research_run")
+        assert executor._ingest_arc_sources(db, db.get(Project, run.project_id), run, arc_enabled, requester)["added"] == 0
         sources = db.query(Source).filter_by(project_id=run.project_id).all()
         assert len(sources) == 3
         by_url = {source.url: source for source in sources}
@@ -519,8 +521,8 @@ def test_partial_discoveries_roll_back_if_worker_loses_ownership_before_finishin
     assert response.status_code == 202
     run_id = uuid.UUID(response.json()["id"])
 
-    def ensure_owned(db):
-        if db.get(ResearchRun, run_id).completed_at is not None:
+    def ensure_owned(db=None):
+        if db is not None and db.get(ResearchRun, run_id).completed_at is not None:
             raise TaskOwnershipLost("lease transferred")
 
     with pytest.raises(TaskOwnershipLost):

@@ -8,7 +8,7 @@ from app import front_matter_task
 from app.database import SessionLocal
 from app.models import AuditEvent, DocumentVersion, ManuscriptOutput
 from app.task_registry import PermanentTaskError
-from tests.api_helpers import sign_in_user
+from tests.api_helpers import owner_id, sign_in_user
 from tests.test_manuscript_export import _new_document, _save, _text
 
 
@@ -25,8 +25,8 @@ def _world():
 
 def _task(pid, doc, version):
     return SimpleNamespace(
-        payload={"project_id": pid, "document_id": doc, "source_version_id": version, "kind": "abstract", "actor": "user:test"},
-        ensure_owned=lambda db=None: None,
+        payload={"project_id": pid, "document_id": doc, "source_version_id": version, "kind": "abstract", "actor": owner_id(pid)},
+        ensure_owned=lambda db=None: None, finish=lambda db: None,
     )
 
 

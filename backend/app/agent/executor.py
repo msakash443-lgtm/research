@@ -18,12 +18,15 @@ from app.agent.arc_client import ArcRetrievalClient, ArcRetrievalError
 from app.agent.context import select_agent_context
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AI_OFF_MESSAGE, llm_for_project, web_retrieval_block_reason
+from app.ai_inputs import AiInputs
 from app.ai_item_locks import CONTEXT_ITEM_KIND, locked_ids, locked_uuids
 from app.objective_context import live_objective_items
 from app.source_flags import PREPRINT_LABEL, is_preprint
 from app.venue_check import PREDATORY_FLAG
 from app.output_schemas import EVIDENCE_SYNTHESIS_SCHEMA
 from app.prompt_registry import Prompt, load_prompt
+from app.requester_access import RequesterAccess, RequesterAccessLost
+from app.source_gate_guard import CorpusLocked, corpus_lock_reason
 from app.answer_guard import check_answer
 from app.untrusted_text import clean_untrusted, _strip_invisible
 from app.task_registry import TaskOwnershipLost
@@ -307,11 +310,13 @@ def _ingest_arc_sources(
     project: Project,
     run: ResearchRun,
     settings,
+    requester: RequesterAccess,
     ensure_owned: Callable[[Session | None], None] | None = None,
 ) -> dict[str, Any]:
     """Save discoveries unverified and report acquisition separately from synthesis."""
     if ensure_owned is not None:
-        ensure_owned(db)
+        ensure_owned()  # takes no lock: the retrieval call comes next
+    requester.before_send()
     try:
         result = ArcRetrievalClient(settings).retrieve(run.question)
     except ArcRetrievalError:
@@ -319,6 +324,7 @@ def _ingest_arc_sources(
             ensure_owned(db)
         return _arc_retrieval_outcome(db, run, "failed", failed_stages=[], reason="request_failed")
 
+    requester.before_save(db)
     if ensure_owned is not None:
         ensure_owned(db)
     retrieved = result.sources
@@ -534,9 +540,7 @@ def _agent_prompts(
     return prompt.system, user
 
 
-def _finish_research_run(
-    db: Session, run: ResearchRun, ensure_owned: Callable[[Session | None], None] | None,
-) -> None:
+def _finish_research_run(db: Session, run: ResearchRun, finish: Callable[[Session], None]) -> None:
     run.completed_at = utcnow()
     audit.record(
         db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.finished", project_id=run.project_id,
@@ -544,16 +548,20 @@ def _finish_research_run(
         model_id=run.provider_model,
         prompt_version=run.prompt_version,
     )
-    if ensure_owned is not None:
-        ensure_owned(db)
+    finish(db)
     db.commit()
 
 
 def execute_research_run(
     run_id: str | uuid.UUID,
-    ensure_owned: Callable[[Session | None], None] | None = None,
+    ensure_owned: Callable[..., None] | None = None,
+    finish: Callable[[Session], None] | None = None,
 ) -> None:
-    """Run one durable research task. Safe to call from the worker or inline in local development."""
+    """Run one durable research task. Safe to call from the worker or inline in local development.
+
+    `finish` completes the task in the transaction that saves the run's outcome (`ClaimedTask.finish`).
+    """
+    finish = finish or ensure_owned or (lambda _db: None)
     db = SessionLocal()
     try:
         if ensure_owned is not None:
@@ -579,18 +587,21 @@ def execute_research_run(
                 db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.failed", project_id=run.project_id,
                 payload={"run_id": str(run.id), "reason": "project_missing"},
             )
-            if ensure_owned is not None:
-                ensure_owned(db)
+            finish(db)
             db.commit()
             return
 
+        requester = RequesterAccess(project.id, run.created_by or audit.SYSTEM_WORKER, "research_run")
+        requester.open_project(db)
         settings = get_settings()
         # Project settings may have changed while the run was queued.
         refusal = None
         if project.ai_involvement == AiInvolvement.off:
             refusal = (AI_OFF_MESSAGE, "research_run.refused_ai_off")
-        elif run.use_web_retrieval and (reason := web_retrieval_block_reason(project)):
+        elif run.use_web_retrieval and (reason := web_retrieval_block_reason(db, project, settings)):
             refusal = (reason, "research_run.refused_local_web_retrieval")
+        elif run.use_web_retrieval and (reason := corpus_lock_reason(db, project.id)):
+            refusal = (f"{reason} Or run without web retrieval.", "research_run.refused_corpus_locked")
         if refusal is not None:
             run.status = ResearchRunStatus.failed
             run.answer = None
@@ -600,8 +611,7 @@ def execute_research_run(
                 db, actor=audit.AGENT_RESEARCH_RUN, action=action, project_id=run.project_id,
                 payload={"run_id": str(run.id)},
             )
-            if ensure_owned is not None:
-                ensure_owned(db)
+            finish(db)
             db.commit()
             return
 
@@ -613,13 +623,15 @@ def execute_research_run(
             retrieval_error = "Web retrieval is no longer enabled on this deployment. Run without web retrieval."
         else:
             try:
-                llm = llm_for_project(settings, project, purpose="research_run", run_id=run.id)
+                llm = llm_for_project(
+                    settings, project, purpose="research_run", inputs=AiInputs.project_text(), run_id=run.id, requester=requester
+                )
                 if run.use_web_retrieval:
                     llm.validate_configuration()
             except LLMConfigurationError as exc:
                 llm_configuration_error = exc
             if llm_configuration_error is None and run.use_web_retrieval:
-                web_retrieval = _ingest_arc_sources(db, project, run, settings, ensure_owned=ensure_owned)
+                web_retrieval = _ingest_arc_sources(db, project, run, settings, requester, ensure_owned=ensure_owned)
             retrieval_error = "Web retrieval failed. No answer was generated. Try again or run without web retrieval."
 
         if web_retrieval is not None and web_retrieval["status"] in {"partial", "failed"}:
@@ -632,7 +644,7 @@ def execute_research_run(
                 else retrieval_error
             )
             run.input_snapshot = {"context": [], "sources": [], "web_retrieval": web_retrieval}
-            _finish_research_run(db, run, ensure_owned)
+            _finish_research_run(db, run, finish)
             return
 
         # Items set to "never for this item" are left out before anything is built from them (X.46.3).
@@ -721,6 +733,7 @@ def execute_research_run(
                 if ensure_owned is not None:
                     ensure_owned()
                 reply = llm.complete_json(system_prompt, user_prompt, EVIDENCE_SYNTHESIS_SCHEMA)
+                requester.before_save(db)
                 abstained = bool(reply["insufficient_evidence"]["insufficient"])
                 # Both the answer and an abstention reason are model text: check whichever is stored.
                 answer = reply["insufficient_evidence"]["reason"] if abstained else reply["answer"]
@@ -793,7 +806,7 @@ def execute_research_run(
                 run.status = ResearchRunStatus.failed
                 run.answer = None
                 run.error_message = str(exc)
-            except UnstorableAnswer:
+            except (UnstorableAnswer, RequesterAccessLost, TaskOwnershipLost):
                 raise
             except Exception as exc:
                 # Provider adapters must not leak transport/adapter exceptions into the generic
@@ -802,10 +815,25 @@ def execute_research_run(
                 run.status = ResearchRunStatus.failed
                 run.answer = None
                 run.error_message = "The configured LLM service could not be reached."
-        _finish_research_run(db, run, ensure_owned)
+        _finish_research_run(db, run, finish)
     except TaskOwnershipLost:
         db.rollback()
         raise
+    except (RequesterAccessLost, CorpusLocked) as exc:
+        # Lost access is already in the audit log; G3 approved while web retrieval was running is recorded here.
+        # The run fails with the reason and the task completes, as for other refusals.
+        db.rollback()
+        run = db.get(ResearchRun, run_key)
+        if run is not None:
+            if isinstance(exc, CorpusLocked):
+                audit.record(
+                    db, actor=audit.AGENT_RESEARCH_RUN, action="research_run.refused_corpus_locked", project_id=run.project_id,
+                    payload={"run_id": str(run.id)},
+                )
+            run.status = ResearchRunStatus.failed
+            run.answer = None
+            run.error_message = str(exc)
+            _finish_research_run(db, run, finish)
     except UnstorableAnswer as exc:
         # The model's citations can't be tied to stored excerpts. Asking again would repeat the answer,
         # so the run fails at once with the reason and the task completes (X.106).
@@ -827,6 +855,7 @@ def execute_research_run(
                     payload={"run_id": str(run.id), "reason": "unstorable_claim"},
                     model_id=run.provider_model, prompt_version=run.prompt_version,
                 )
+                finish(db)
                 db.commit()
         except TaskOwnershipLost:
             db.rollback()

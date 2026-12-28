@@ -21,6 +21,7 @@ from app.main import app
 from app.models import Artifact, AuditEvent, ClusterRun, Project, ProjectStage, ScreeningDecision, Source, SourceEmbedding
 from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost
 from app.thematic_clusters import ClusteringError, _fill_empty, clusterable_sources, kmeans, run_clustering, source_text
+from tests.api_helpers import owner_id
 
 # Two clear themes: titles mentioning "sleep" point one way, "remote work" the other.
 TOPICS = {"sleep": [1.0, 0.1, 0.0], "remote": [0.0, 0.2, 1.0]}
@@ -424,7 +425,7 @@ def test_asking_queues_a_task_with_the_run_id(world, monkeypatch):
     monkeypatch.setattr("app.task_queue.owns_task", lambda *a, **k: True)
     monkeypatch.setattr("app.ai_controls.OpenAICompatibleEmbeddings", lambda settings, **kw: FakeEmbedder())
     task = ClaimedTask(id=body["task_id"], project_id=uuid.UUID(world["pid"]), type="thematic_clustering",
-                       payload={"project_id": world["pid"], "run_id": body["run_id"], "k": 2, "seed": 5, "actor": "tester"}, attempt=1)
+                       payload={"project_id": world["pid"], "run_id": body["run_id"], "k": 2, "seed": 5, "actor": owner_id(world["pid"])}, attempt=1)
     handlers.handle_thematic_clustering(task)
     handlers.handle_thematic_clustering(task)  # a retry after the run was stored adds nothing
     listed = world["owner"].get(f"/api/projects/{world['pid']}/clusters").json()
@@ -434,7 +435,8 @@ def test_asking_queues_a_task_with_the_run_id(world, monkeypatch):
 def test_the_handler_fails_permanently_when_not_configured(world, monkeypatch):
     monkeypatch.setattr("app.task_queue.owns_task", lambda *a, **k: True)
     task = ClaimedTask(id=uuid.uuid4(), project_id=uuid.UUID(world["pid"]), type="thematic_clustering",
-                       payload={"project_id": world["pid"], "run_id": str(uuid.uuid4()), "k": 2, "seed": 0}, attempt=1)
+                       payload={"project_id": world["pid"], "run_id": str(uuid.uuid4()), "k": 2, "seed": 0,
+                                "actor": owner_id(world["pid"])}, attempt=1)
     with pytest.raises(PermanentTaskError, match="EMBEDDING_MODEL"):
         handlers.handle_thematic_clustering(task)
 

@@ -185,7 +185,10 @@ CONNECTOR_BREAKER_SHARED=false               # true = share the circuit breaker 
 The worker (`python -m app.worker`) loops: reap expired task leases, release tasks whose gate a person has approved, then claim and run one due task (or sleep `RESEARCH_WORKER_POLL_SECONDS` if none is due).
 
 - A claimed task holds a lease of `TASK_LEASE_SECONDS`. The worker renews it every `TASK_LEASE_SECONDS / 3` while the task runs, so long LLM or retrieval calls are not mistaken for a crash.
-- If a worker dies, its lease expires and the next loop of any worker reaps the task and makes it claimable again. A worker that has lost its lease cannot complete the task.
+- If a worker dies, its lease expires and the next loop of any worker reaps the task and makes it claimable again. A worker that has lost its lease cannot save a result or complete the task.
+- A task's result and its completion are saved in one transaction, so a worker that dies after saving does not leave the task to be reported as failed or run again. AI pre-screening also saves each paper's suggestion as it goes; a retry carries on from there.
+- When a project re-enters a stage, results still being produced are discarded and their tasks go back in the queue (this uses one attempt). A task whose gate was reset waits for the new approval.
+- When a task fails for good, the record it was working on is marked failed with it. If that cleanup raises an error, the log shows `Failure hook for task …` and the worker tries again every `TASK_RETRY_MAX_SECONDS` until it succeeds.
 - A failed attempt is retried after `TASK_RETRY_BASE_SECONDS × 2^(attempt − 1)`, capped at `TASK_RETRY_MAX_SECONDS`. When the task's own `max_attempts` is reached (or the error is permanent), the task is marked failed and the failure is recorded; no placeholder result is written.
 - Tasks that need a human gate approval stay blocked until a person approves it; the worker never approves gates.
 - Keep `TASK_LEASE_SECONDS` well above the renewal interval and network hiccups. The defaults (300 s lease, renewed every 100 s) are fine for the 60 s LLM and 120 s ARC timeouts.

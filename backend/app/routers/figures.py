@@ -21,7 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit, figure_checks, figure_spec, figure_store, figure_suggestions  # noqa: F401  (registers the figure suggestion handler)
-from app.ai_controls import AIOffError, ensure_ai_on
+from app.agent.llm import LLMConfigurationError
+from app.ai_controls import AIOffError, ensure_ai_on, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
@@ -106,6 +108,16 @@ def _version(db: Session, figure: Figure, number: int) -> FigureVersion:
     return version
 
 
+def _refuse_without_model(project: Project, upload_id: uuid.UUID) -> None:
+    """409 now, instead of a task that can only fail, when no allowed model may read this document. Sends nothing."""
+    try:
+        llm_for_project(get_settings(), project, purpose="figure", inputs=AiInputs.upload(upload_id))
+    except LLMConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"code": "local_model_required", "message": str(exc)}
+        ) from exc
+
+
 @router.get("/figures", response_model=list[FigureRead])
 def list_figures(project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
     _require_enabled()
@@ -141,6 +153,7 @@ def request_figure(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That uploaded document is not in this project")
     if document.withdrawn_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="That uploaded document has been withdrawn")
+    _refuse_without_model(project, document.id)
     actor = audit.user_actor(user)
     figure = Figure(
         id=uuid.uuid4(), project_id=project.id, uploaded_document_id=document.id, kind=body.kind,
@@ -336,6 +349,7 @@ def request_figure_check(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": "ai_off", "message": str(exc)}) from exc
     figure = _load(db, project.id, figure_id)
     version = _version(db, figure, number)
+    _refuse_without_model(project, figure.uploaded_document_id)
     actor = audit.user_actor(user)
     task = enqueue_task(
         db, project.id, FIGURE_ACCURACY_CHECK,
@@ -367,6 +381,7 @@ def request_figure_correction(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": "ai_off", "message": str(exc)}) from exc
     figure = _load(db, project.id, figure_id)
     version = _version(db, figure, number)
+    _refuse_without_model(project, figure.uploaded_document_id)
     actor = audit.user_actor(user)
     task = enqueue_task(
         db, project.id, FIGURE_CORRECT,

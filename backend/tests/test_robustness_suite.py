@@ -12,8 +12,9 @@ from app import analysis_runner
 from app import robustness_suite as suite
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent, DatasetVersion
+from app.models import AuditEvent, DatasetVersion, Gate, GateCode, GateStatus, utcnow
 from app.routers import analysis_plan as router_module
+from gate_helpers import approve_earlier_gates
 
 CSV = "x,y\n1,2\n2,4.5\n3,5\n4,8\n"
 OTHER_CSV = "x,y\n1,3\n2,4\n3,9\n4,7\n"
@@ -65,6 +66,7 @@ def run(monkeypatch):
     plan = client.post(f"/api/projects/{pid}/datasets/{ds['id']}/analysis-plans",
                        json={"tests": ["descriptives", "correlations"], "variables": ["x", "y"], "seed": 1}).json()
     assert client.post(f"/api/projects/{pid}/analysis-plans/{plan['id']}/lock").status_code == 200
+    approve_earlier_gates(pid, GateCode.G9)
     monkeypatch.setattr(router_module, "get_settings", _settings(DIGEST))
     monkeypatch.setattr(analysis_runner, "_default_executor", _local_python)
     run_body = client.post(f"/api/projects/{pid}/analysis-plans/{plan['id']}/runs").json()
@@ -167,15 +169,18 @@ def test_robustness_checks_are_stored_listed_and_audited(run):
         assert events
 
 
-def test_robustness_check_refuses_once_g8_is_approved(run):
-    from app.models import Gate, GateCode, GateStatus
+@pytest.mark.parametrize("status, message", [
+    pytest.param(GateStatus.pending, "must be approved", id="g8-reset"),
+    pytest.param(GateStatus.approved, "current G8 approval", id="g8-approved-again"),
+])
+def test_robustness_check_needs_a_run_under_the_current_g8_approval(run, status, message):
     client, pid, dataset_id, plan_id, run_id = run
     with SessionLocal() as db:
         gate = db.query(Gate).filter(Gate.project_id == uuid.UUID(pid), Gate.code == GateCode.G8).one()
-        gate.status = GateStatus.approved
+        gate.status, gate.decided_at = status, utcnow() if status is GateStatus.approved else None
         db.commit()
     r = client.post(f"/api/projects/{pid}/analysis-plans/{plan_id}/runs/{run_id}/robustness", json={"kind": "rerun_identity"})
-    assert r.status_code == 409
+    assert r.status_code == 409 and message in r.json()["detail"]
 
 
 def test_a_run_that_does_not_exist_is_404(run):

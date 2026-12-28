@@ -271,7 +271,7 @@ built = false
 meaning = "A person must approve the interpretation of the results."
 step = "approvals"
 [conditions."EC-12.2"]
-meaning = "Every analysis run was executed after the locked plan was approved (G8)."
+meaning = "The approved plan was run under the current G8 approval. Runs from before it are kept but don't count."
 [conditions."EC-12.3"]
 meaning = "The findings-to-literature map exists and every finding is confirmed by a person, not just AI-computed."
 [conditions."EC-13.1"]

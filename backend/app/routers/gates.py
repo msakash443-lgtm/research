@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app import analysis_preregistration, audit, exit_conditions, prisma, section_approval
+from app import analysis_preregistration, audit, exit_conditions, prisma, screening, section_approval
 from app.models import PreregisteredAnalysis
 from app.database import get_db
 from app.extraction_verification import g4_problem
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/projects/{project_id}/gates", tags=["gates"])
 # The gate row for G3/G4/G6/G9 approval itself is excluded from the Required check below: it is unmet
 # until this approval. For G6 this makes EC-8.2 (research question linked to a selected gap, M4.8) and
 # EC-8.3 (conceptual-model path with construct-measure alignment, M4.8) real blockers on approving G6, not
-# just on advancing past it. For G9 this makes EC-12.2 (analysis runs post-date G8) and EC-12.3
+# just on advancing past it. For G9 this makes EC-12.2 (an analysis run under the current G8) and EC-12.3
 # (findings-to-literature map confirmed by a person, M6.9) real blockers on approving G9, likewise.
 _OWN_GATE_ROW = {GateCode.G3: "EC-4.1", GateCode.G4: "EC-5.1", GateCode.G6: "EC-8.1", GateCode.G9: "EC-12.1"}
 
@@ -214,6 +214,9 @@ def decide_gate(
         payload={
             "gate": code.value, "role": role.value, "note": note,
             **({"no_human_participants_confirmed": True} if code == GateCode.G7 and confirm_no_human_participants else {}),
+            # What was approved, so a later re-entry and re-approval can be compared with it (X.292).
+            **({"included_source_ids": [str(s.id) for s in screening.included_sources(db, project)]}
+               if code == GateCode.G3 and outcome == GateStatus.approved else {}),
         },
     )
     if outcome == GateStatus.approved:

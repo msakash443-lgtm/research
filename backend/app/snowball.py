@@ -37,6 +37,7 @@ from app import audit
 from app.connectors.base import Connector, ConnectorError, NotSupportedError, PaperRecord
 from app.dedupe import doi_key, work_key
 from app.models import SOURCE_ORIGIN_RETRIEVED, Project, SeedPaper, SnowballRun, Source
+from app.source_gate_guard import require_open_corpus
 
 AGENT_SNOWBALL = "agent:snowball"
 CONNECTORS = ("openalex", "semantic_scholar", "pubmed", "opencitations")  # services with both references and citations
@@ -272,6 +273,7 @@ def run_snowball(
     }
     if before_write is not None:
         before_write(db)
+    require_open_corpus(db, project.id)  # G3 may have been approved while the service was answering
     run = SnowballRun(
         id=run_id, project_id=project.id, connector=connector.name, directions=ordered, rounds=rounds,
         caps={"max_per_paper": max_per_paper, "max_new": max_new}, starts=result.starts, counts=counts,

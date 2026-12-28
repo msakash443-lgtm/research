@@ -47,6 +47,7 @@ def _apply(db: Session, suggestion: AiSuggestion, text: str, actor: str) -> str:
     row.verified_by_human = False
     row.verified_by = None
     row.verified_at = None
+    row.verified_pdf_sha256 = None
     artifact = db.scalar(select(Artifact).where(
         Artifact.project_id == project.id, Artifact.kind == "extraction", Artifact.ref_id == str(row.id)
     ))

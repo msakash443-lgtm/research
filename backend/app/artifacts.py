@@ -124,6 +124,16 @@ def _mark_stale(artifact: Artifact, reason: str) -> None:
     artifact.stale_at = utcnow()
 
 
+def invalidate_artifacts(db: Session, project_id: uuid.UUID, kind: str, ref_ids: set[str], reason: str) -> None:
+    """The input of these results is gone: they and everything built from them are stale."""
+    start = set(db.scalars(select(Artifact.id).where(
+        Artifact.project_id == project_id, Artifact.kind == kind, Artifact.ref_id.in_(ref_ids)
+    )))
+    affected = start | _downstream_ids(db, start)
+    for artifact in db.scalars(select(Artifact).where(Artifact.id.in_(affected), Artifact.status == ArtifactStatus.current)):
+        _mark_stale(artifact, reason)
+
+
 # ---- re-entry ---------------------------------------------------------------------------------
 
 @dataclass
@@ -141,7 +151,8 @@ def reenter_stage(db: Session, project: Project, target: ProjectStage, *, actor:
 
     Everything produced at `target` or later, and anything built from it, goes stale, and the gates of those
     stages (the target's own included) return to pending, so a person must redo the work and approve again
-    (decided with the owner 2026-10-12; before, the target kept its gate and artifacts).
+    (decided with the owner 2026-10-12; before, the target kept its gate and artifacts). Task attempts claimed
+    before this can no longer save a result (`ClaimedTask.ensure_owned`).
     """
     current = project.stage
     if stage_index(target, project) > stage_index(current, project):
@@ -171,6 +182,7 @@ def reenter_stage(db: Session, project: Project, target: ProjectStage, *, actor:
             audit.record(
                 db, actor=actor, action="gate.reset", project_id=project.id,
                 payload={"gate": gate.code.value, "previous_status": gate.status.value, "previous_decided_by": gate.decided_by,
+                         "previous_decided_at": gate.decided_at.isoformat() if gate.decided_at else None, "previous_note": gate.note,
                          "because": f"re-entered '{target.value}'"},
             )
             gate.status = GateStatus.pending
@@ -181,6 +193,7 @@ def reenter_stage(db: Session, project: Project, target: ProjectStage, *, actor:
 
     result.stages_to_redo = [(s, gate_for_stage(s)) for s in stage_chain(project) if cutoff <= stage_index(s, project) <= stage_index(current, project)]
     project.stage = target
+    project.workflow_revision = Project.workflow_revision + 1
     project.touch()
     audit.record(
         db, actor=actor, action="project.reentered", project_id=project.id,

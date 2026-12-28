@@ -17,7 +17,7 @@ from app.models import (
     ProjectRole, SearchQuery, Source,
     ProjectStage as S,
 )
-from tests.api_helpers import create_project, sign_in_user
+from tests.api_helpers import create_project, record_stored_pdf, sign_in_user
 
 ORDER = [s.value for s in S]
 
@@ -93,7 +93,7 @@ def _complete_interpretation(world):
             plan_sha256=plan.plan_sha256, dataset_sha256="0" * 64, script_sha256="0" * 64,
             environment_sha256=plan.environment_sha256, image="sandbox:test",
             output_json={"results": {"mean": 1.0}}, output_sha256="0" * 64, created_by="test-setup",
-            created_at=g8.decided_at + timedelta(days=1),  # explicit: avoids tying G8's and the run's clock to the same second
+            g8_approved_at=g8.decided_at,
         )
         db.add(run)
         db.commit()
@@ -149,11 +149,12 @@ def _complete_framework(world):
 def _verify_extraction(world):
     """G4 waits for a human-verified, current-schema extraction of every active source, including the
     one `world()` creates for G6's conceptual-model path."""
+    digest = record_stored_pdf(world["source_id"], "stored-pdf", b"%PDF-")
     with SessionLocal() as db:
         db.add(Extraction(
             project_id=world["pid"], source_id=uuid.UUID(world["source_id"]),
             schema_version=schema_version(load_schema()), fields_json={}, evidence_spans={},
-            verified_by_human=True, verified_by="test-setup", verified_at=datetime.now(timezone.utc),
+            verified_by_human=True, verified_by="test-setup", verified_at=datetime.now(timezone.utc), verified_pdf_sha256=digest,
             extracted_by="human", extractor="test-setup",
         ))
         db.commit()

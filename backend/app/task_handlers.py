@@ -8,6 +8,7 @@ from datetime import datetime
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app import audit, own_paper
 from app.agent.executor import execute_research_run
@@ -23,9 +24,11 @@ from app.connector_breaker_store import build_connector
 from app.models import GateCode, OwnPaperLookup, Project, ResearchRun, ResearchRunStatus, SearchAlert, SearchQuery, SnowballRun, Source, Task, TaskStatus, utcnow
 from app.agent.llm import LLMConfigurationError, LLMResponseError, OpenAICompatibleLLM
 from app.ai_controls import AIOffError, embedder_for_project, extraction_llm_for_project, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.own_paper_lookup import record_to_source_fields, resolve_by_doi, resolve_by_title
 from app.prescreen import PrescreenError, run_prescreen
+from app.requester_access import RequesterAccess
 from app.models import ClusterRun, SeedCheckRun
 from app.seed_check_runner import run_seed_check
 from app.thematic_clusters import ClusteringError, run_clustering
@@ -36,11 +39,12 @@ from app.search_query import BooleanQuery, QueryError
 from app.source_verification import verify_source
 from app.search_runner import SearchError, SearchFailed, rerun_search, run_search
 from app.schemas import SourceCreate
-from app.screening import included_sources, screening_locked
+from app.screening import included_sources
+from app.source_gate_guard import CorpusLocked, corpus_lock_reason
 from app.snowball import SnowballError, SnowballFailed, run_snowball
 from app.query_alerts import QUERY_ALERT, AlertError, _aware, latest_search, record_alert_run
 from app.zotero import ZoteroError, build_zotero_client, sync_pull, sync_push
-from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost, register
+from app.task_registry import ClaimedTask, PermanentTaskError, TaskOwnershipLost, WorkflowChanged, register
 from app.task_keys import retry_aware_key
 from app.task_queue import enqueue_task
 from app.similarity_task import run_similarity_check
@@ -72,27 +76,22 @@ REMINDER_DISPATCH = "submission_reminder_dispatch"
 FRONT_MATTER = "front_matter"
 
 
-def _research_run_abandoned(task: ClaimedTask) -> None:
+def _research_run_abandoned(task: ClaimedTask, db: Session) -> None:
     """The queue gave up on this run. Make sure the run itself doesn't keep looking in progress."""
     run_id = (task.payload or {}).get("run_id")
-    db = SessionLocal()
-    try:
-        run = db.get(ResearchRun, uuid.UUID(str(run_id))) if run_id else None
-        if run is None or run.status not in {ResearchRunStatus.queued, ResearchRunStatus.running}:
-            return  # already finished or failed with its own explanation
-        run.status = ResearchRunStatus.failed
-        run.error_message = (
-            f"The run was abandoned after {task.attempt} attempts without finishing. "
-            "Check the worker logs, then submit the question again."
-        )
-        run.completed_at = utcnow()
-        audit.record(
-            db, actor=audit.SYSTEM_WORKER, action="research_run.abandoned", project_id=run.project_id,
-            payload={"run_id": str(run.id), "attempts": task.attempt},
-        )
-        db.commit()
-    finally:
-        db.close()
+    run = db.get(ResearchRun, uuid.UUID(str(run_id))) if run_id else None
+    if run is None or run.status not in {ResearchRunStatus.queued, ResearchRunStatus.running}:
+        return  # already finished or failed with its own explanation
+    run.status = ResearchRunStatus.failed
+    run.error_message = (
+        f"The run was abandoned after {task.attempt} attempts without finishing. "
+        "Check the worker logs, then submit the question again."
+    )
+    run.completed_at = utcnow()
+    audit.record(
+        db, actor=audit.SYSTEM_WORKER, action="research_run.abandoned", project_id=run.project_id,
+        payload={"run_id": str(run.id), "attempts": task.attempt},
+    )
 
 
 @register(RESEARCH_RUN, on_failure=_research_run_abandoned)
@@ -101,8 +100,10 @@ def handle_research_run(task: ClaimedTask) -> None:
     if not run_id:
         raise PermanentTaskError("A research_run task needs a run_id in its payload.")
     try:
-        execute_research_run(run_id, ensure_owned=task.ensure_owned)
-    except TaskOwnershipLost:
+        execute_research_run(run_id, ensure_owned=task.ensure_owned, finish=task.finish)
+    except TaskOwnershipLost as exc:
+        if isinstance(exc, WorkflowChanged) and get_settings().run_research_inline:
+            raise PermanentTaskError(str(exc)) from exc  # inline mode has no worker to start the next attempt
         raise
     except Exception as exc:
         # Worker mode: the executor has put the run back to queued and the queue retries with backoff.
@@ -134,6 +135,8 @@ def handle_search_run(task: ClaimedTask) -> None:
         done = db.scalar(select(SearchQuery.id).where(SearchQuery.search_id == search_id, SearchQuery.version == version))
         if done is not None:
             return  # an earlier attempt saved this run before the worker could report it; never run it twice
+        if reason := corpus_lock_reason(db, project.id):
+            raise PermanentTaskError(reason)
         try:
             connector = build_connector(database)
             if payload.get("rerun"):
@@ -149,7 +152,7 @@ def handle_search_run(task: ClaimedTask) -> None:
         except (SearchError, QueryError, ConnectorError, ValueError) as exc:
             db.rollback()
             raise PermanentTaskError(f"The search could not be run: {exc}") from exc
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
         logger.info("Search %s v%s saved with %s results", search_id, row.version, row.n_results)
     finally:
@@ -178,7 +181,7 @@ def handle_source_check(task: ClaimedTask) -> None:
             db, project=project, source=source, connectors=[build_connector(n) for n in names],
             requested_by=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
         )
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
     finally:
         db.close()
@@ -193,22 +196,21 @@ def handle_screening_prescreen(task: ClaimedTask) -> None:
     except (KeyError, ValueError, TypeError) as exc:
         raise PermanentTaskError("A screening_prescreen task needs a project_id.") from exc
     settings = get_settings()
+    requester = RequesterAccess(project_id, str(payload.get("actor") or audit.SYSTEM_WORKER), SCREENING_PRESCREEN)
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
-        if project is None:
-            raise PermanentTaskError("The project for this pre-screen no longer exists.")
+        project = requester.open_project(db)
         try:
             result = run_prescreen(
-                db, project, llm=llm_for_project(settings, project, purpose="prescreen"),
+                db, project, llm=llm_for_project(settings, project, purpose="prescreen", inputs=AiInputs.literature(), requester=requester),
                 min_confidence=settings.prescreen_min_confidence,
-                actor=str(payload.get("actor") or audit.SYSTEM_WORKER), ensure_owned=task.ensure_owned,
+                actor=requester.actor, ensure_owned=task.ensure_owned, before_save=requester.before_save,
                 autoexclude_default_threshold=settings.screening_ai_autoexclude_confidence_threshold,
                 autoexclude_sample_rate=settings.screening_ai_autoexclude_sample_rate,
                 agreement_min_n=settings.screening_ai_agreement_min_n,
-                agreement_min_kappa=settings.screening_ai_agreement_min_kappa,
+                agreement_min_kappa=settings.screening_ai_agreement_min_kappa, finish=task.finish,
             )
-        except (AIOffError, LLMConfigurationError, PrescreenError) as exc:
+        except (AIOffError, LLMConfigurationError, PrescreenError, CorpusLocked) as exc:
             db.rollback()
             raise PermanentTaskError(str(exc)) from exc
         if result.failed:
@@ -234,23 +236,23 @@ def handle_seed_false_exclusion_check(task: ClaimedTask) -> None:
     except (KeyError, ValueError, TypeError) as exc:
         raise PermanentTaskError("A seed_false_exclusion_check task needs a project_id and a run_id.") from exc
     settings = get_settings()
+    requester = RequesterAccess(project_id, str(payload.get("actor") or audit.SYSTEM_WORKER), SEED_FALSE_EXCLUSION_CHECK)
     db = SessionLocal()
     try:
-        if db.get(SeedCheckRun, run_id) is not None:
-            return  # an earlier attempt stored this run before the worker could report it
-        project = db.get(Project, project_id)
-        if project is None:
-            raise PermanentTaskError("The project for this seed check no longer exists.")
-        try:
-            run = run_seed_check(
-                db, project, llm=llm_for_project(settings, project, purpose="seed_check"),
-                min_confidence=settings.prescreen_min_confidence,
-                autoexclude_default_threshold=settings.screening_ai_autoexclude_confidence_threshold,
-                actor=str(payload.get("actor") or audit.SYSTEM_WORKER), run_id=run_id, ensure_owned=task.ensure_owned,
-            )
-        except (AIOffError, LLMConfigurationError, PrescreenError) as exc:
-            db.rollback()
-            raise PermanentTaskError(str(exc)) from exc
+        run = db.get(SeedCheckRun, run_id)  # set if an earlier attempt stored this run before the worker could report it
+        if run is None:
+            project = requester.open_project(db)
+            try:
+                run = run_seed_check(
+                    db, project, llm=llm_for_project(settings, project, purpose="seed_check", inputs=AiInputs.literature(), requester=requester),
+                    min_confidence=settings.prescreen_min_confidence,
+                    autoexclude_default_threshold=settings.screening_ai_autoexclude_confidence_threshold,
+                    actor=requester.actor, run_id=run_id, ensure_owned=task.ensure_owned, before_save=requester.before_save,
+                    finish=task.finish,
+                )
+            except (AIOffError, LLMConfigurationError, PrescreenError) as exc:
+                db.rollback()
+                raise PermanentTaskError(str(exc)) from exc
         if run.summary["failed"]:
             raise PermanentTaskError(
                 f"The AI step failed on {run.summary['failed']} seed paper(s); the check is stored as incomplete."
@@ -270,26 +272,26 @@ def handle_thematic_clustering(task: ClaimedTask) -> None:
     except (KeyError, ValueError, TypeError) as exc:
         raise PermanentTaskError("A thematic_clustering task needs project_id, run_id, k and seed.") from exc
     settings = get_settings()
+    requester = RequesterAccess(project_id, str(payload.get("actor") or audit.SYSTEM_WORKER), THEMATIC_CLUSTERING)
     db = SessionLocal()
     try:
         if db.get(ClusterRun, run_id) is not None:
             return  # an earlier attempt stored this run before the worker could report it
-        project = db.get(Project, project_id)
-        if project is None:
-            raise PermanentTaskError("The project for this clustering no longer exists.")
+        project = requester.open_project(db)
         try:
-            embedder = embedder_for_project(settings, project, purpose="clustering")
+            embedder = embedder_for_project(settings, project, purpose="clustering", inputs=AiInputs.literature(), requester=requester)
         except AIOffError as exc:
             raise PermanentTaskError(str(exc)) from exc
         try:
             run_clustering(
-                db, project, embedder=embedder, k=k, seed=seed, actor=str(payload.get("actor") or audit.SYSTEM_WORKER),
+                db, project, embedder=embedder, k=k, seed=seed, actor=requester.actor,
                 batch_size=settings.embedding_batch_size, max_sources=settings.cluster_max_sources, run_id=run_id,
-                ensure_owned=task.ensure_owned,
+                ensure_owned=task.ensure_owned, before_save=requester.before_save,
             )
         except (LLMConfigurationError, ClusteringError) as exc:
             db.rollback()
             raise PermanentTaskError(str(exc)) from exc
+        task.finish(db)
         db.commit()
     finally:
         db.close()
@@ -355,6 +357,7 @@ def handle_fulltext_fetch(task: ClaimedTask) -> None:
                     action="extraction.ai_auto_fetch_completed", project_id=project.id,
                     payload={"source_id": str(source.id), "task_id": str(extraction_task.id)},
                 )
+        task.finish(db)
         db.commit()
     finally:
         db.close()
@@ -371,29 +374,33 @@ def handle_ai_extraction(task: ClaimedTask) -> None:
     except (KeyError, ValueError, TypeError) as exc:
         raise PermanentTaskError("An ai_extraction task needs project_id, source_id and schema_name.") from exc
     settings = get_settings()
+    requester = RequesterAccess(project_id, str(payload.get("requested_by") or audit.SYSTEM_WORKER), AI_EXTRACTION)
     db = SessionLocal()
     try:
-        task.ensure_owned(db)
-        project = db.get(Project, project_id)
+        task.ensure_owned()
+        project = requester.open_project(db)
         source = db.scalar(select(Source).where(Source.id == source_id, Source.project_id == project_id))
-        if project is None or source is None:
+        if source is None:
             raise PermanentTaskError("The source for this extraction no longer exists in the project.")
         if source.id not in {included.id for included in included_sources(db, project)}:
             raise PermanentTaskError("Only sources included at full text may be extracted.")
         llm = None
         try:
-            llm = extraction_llm_for_project(settings, project)
+            llm = extraction_llm_for_project(
+                settings, project, inputs=AiInputs.literature(("source", source.id)), requester=requester
+            )
             run_ai_extraction(
                 db, project, source, schema_name=schema_name, task_id=task.id,
-                actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER), store=get_object_store(settings),
+                actor=requester.actor, store=get_object_store(settings),
                 llm=llm, max_pages=settings.fulltext_max_pages, ensure_owned=task.ensure_owned,
+                before_save=requester.before_save, finish=task.finish,
             )
         except (AIOffError, AiExtractionError, LLMConfigurationError, LLMResponseError, ObjectStorageError) as exc:
             db.rollback()
             if isinstance(exc, (LLMResponseError, ExtractionOutputError)):
                 task.ensure_owned(db)
                 record_failed_attempt(db, project, source, task_id=task.id, schema_name=schema_name,
-                                      actor=str(payload.get("requested_by") or audit.SYSTEM_WORKER), llm=llm, exc=exc)
+                                      actor=requester.actor, llm=llm, exc=exc)
                 db.commit()
             raise PermanentTaskError(str(exc)) from exc
     finally:
@@ -422,8 +429,8 @@ def handle_snowball_run(task: ClaimedTask) -> None:
         project = db.get(Project, project_id)
         if project is None:
             raise PermanentTaskError("The project for this snowball run no longer exists.")
-        if screening_locked(db, project):
-            raise PermanentTaskError("Gate G3 is approved, so no new records can enter screening. Reopen the screening stage first.")
+        if reason := corpus_lock_reason(db, project.id):
+            raise PermanentTaskError(reason)
         try:
             run_snowball(
                 db, project=project, actor=str(payload.get("actor") or audit.SYSTEM_WORKER), connector=build_connector(connector_name),
@@ -433,10 +440,10 @@ def handle_snowball_run(task: ClaimedTask) -> None:
         except SnowballFailed:
             db.commit()  # keep the snowball.failed audit event, then let the queue retry with backoff
             raise
-        except (SnowballError, ConnectorError) as exc:
+        except (SnowballError, ConnectorError, CorpusLocked) as exc:
             db.rollback()
             raise PermanentTaskError(f"The snowball run could not be done: {exc}") from exc
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
     finally:
         db.close()
@@ -464,13 +471,15 @@ def handle_zotero_pull(task: ClaimedTask) -> None:
             raise PermanentTaskError("The project for this Zotero pull no longer exists.")
         if project.id not in get_settings().zotero_allowed_project_ids:
             raise PermanentTaskError("Zotero sync is not enabled for this project.")
+        if reason := corpus_lock_reason(db, project.id):
+            raise PermanentTaskError(reason)
         try:
             result = sync_pull(db, project, build_zotero_client(), collection_key=get_settings().zotero_collection_key,
                                 before_write=task.ensure_owned)
-        except (ZoteroError, ConnectorError) as exc:
+        except (ZoteroError, ConnectorError, CorpusLocked) as exc:
             db.rollback()
             raise PermanentTaskError(f"The Zotero pull could not be done: {exc}") from exc
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
         logger.info("Zotero pull for project %s: %s", project_id, result)
     finally:
@@ -494,13 +503,15 @@ def handle_zotero_push(task: ClaimedTask) -> None:
             raise PermanentTaskError("The project for this Zotero push no longer exists.")
         if project.id not in get_settings().zotero_allowed_project_ids:
             raise PermanentTaskError("Zotero sync is not enabled for this project.")
+        # Items already created in Zotero must keep their keys here even if the project re-enters a stage meanwhile,
+        # or the next push would create them again.
         try:
             result = sync_push(db, project, build_zotero_client(), collection_key=get_settings().zotero_collection_key,
-                                before_write=task.ensure_owned)
+                                before_write=lambda: task.ensure_owned(any_revision=True))
         except (ZoteroError, ConnectorError) as exc:
             db.rollback()
             raise PermanentTaskError(f"The Zotero push could not be done: {exc}") from exc
-        task.ensure_owned(db)
+        task.finish(db, any_revision=True)
         db.commit()
         logger.info("Zotero push for project %s: %s", project_id, result)
     finally:
@@ -540,6 +551,8 @@ def handle_query_alert(task: ClaimedTask) -> None:
         if enqueued_at is not None and _aware(alert.last_run_at) is not None \
                 and _aware(alert.last_run_at) >= _aware(enqueued_at):
             return  # a run already completed at or after this task was enqueued: a retried attempt
+        if reason := corpus_lock_reason(db, project.id):
+            raise PermanentTaskError(reason)
         try:
             connector = build_connector(latest.database)
             row = rerun_search(db, project=project, actor=actor, connector=connector, search_id=alert.search_id)
@@ -550,7 +563,7 @@ def handle_query_alert(task: ClaimedTask) -> None:
         except (AlertError, SearchError, QueryError, ConnectorError, ValueError) as exc:
             db.rollback()
             raise PermanentTaskError(f"The alert re-run could not be done: {exc}") from exc
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
         logger.info("Alert %s: search %s v%s, %s new", alert_id, alert.search_id, result.get("version"), result.get("new"))
     finally:
@@ -560,7 +573,7 @@ def handle_query_alert(task: ClaimedTask) -> None:
 @register(WORKSPACE_AI_ACTION, scrub_payload=scrub_action_payload)
 def handle_workspace_ai_action(task: ClaimedTask) -> None:
     """One side-panel AI action on a section or note (X.31.11). No gate: it only proposes; a person accepts."""
-    run_workspace_ai_action(task.payload or {})
+    run_workspace_ai_action(task.payload or {}, task)
 
 
 @register(FRONT_MATTER)
@@ -584,14 +597,16 @@ def handle_submission_reminder_dispatch(task: ClaimedTask) -> None:
             )
         ).all()
         for row in rows:
-            task.ensure_owned(db)
             row.status = "dispatched"
+        task.finish(db)
         db.commit()
+
+
 @register(SECTION_DRAFT, scrub_payload=scrub_draft_payload)
 def handle_section_draft(task: ClaimedTask) -> None:
     """Draft one section's opening prose from its bound claims (X.46.8 / M6.1.a). No gate: it only proposes a
     suggestion; a person must accept it and press Insert before anything reaches the document (Q27)."""
-    run_section_draft(task.payload or {})
+    run_section_draft(task.payload or {}, task)
 
 
 @register(FIGURE_GENERATE, scrub_payload=scrub_figure_payload)
@@ -615,7 +630,7 @@ def handle_figure_correct(task: ClaimedTask) -> None:
 @register(SIMILARITY_CHECK)
 def handle_similarity_check(task: ClaimedTask) -> None:
     """One similarity check of a saved section version against the project's sources (X.31.14). No gate: nothing leaves the server."""
-    run_similarity_check(task.payload or {})
+    run_similarity_check(task.payload or {}, task)
 
 
 def _own_paper_lookup_write_terminal(db, project_id: uuid.UUID, payload: dict, task_id: uuid.UUID, *, status: str, reason: str, detail: str) -> None:
@@ -634,7 +649,7 @@ def _own_paper_lookup_write_terminal(db, project_id: uuid.UUID, payload: dict, t
     )
 
 
-def _own_paper_lookup_abandoned(task: ClaimedTask) -> None:
+def _own_paper_lookup_abandoned(task: ClaimedTask, db: Session) -> None:
     """The queue gave up on this lookup (every retry hit a connector error). Write the terminal `failed`
     row the GET endpoint reports, so the person is told instead of seeing "not resolved yet" forever."""
     payload = task.payload or {}
@@ -642,19 +657,14 @@ def _own_paper_lookup_abandoned(task: ClaimedTask) -> None:
         project_id = uuid.UUID(str(payload["project_id"]))
     except (KeyError, ValueError, TypeError):
         return  # a malformed payload has no project to report to
-    db = SessionLocal()
-    try:
-        if db.scalar(select(OwnPaperLookup.id).where(OwnPaperLookup.task_id == task.id)) is not None:
-            return  # already ended with its own explanation
-        if db.get(Project, project_id) is None:
-            return
-        _own_paper_lookup_write_terminal(
-            db, project_id, payload, task.id, status="failed", reason="retries_exhausted",
-            detail=f"The lookup services kept failing; gave up after {task.attempt} attempts. Try again later.",
-        )
-        db.commit()
-    finally:
-        db.close()
+    if db.scalar(select(OwnPaperLookup.id).where(OwnPaperLookup.task_id == task.id)) is not None:
+        return  # already ended with its own explanation
+    if db.get(Project, project_id) is None:
+        return
+    _own_paper_lookup_write_terminal(
+        db, project_id, payload, task.id, status="failed", reason="retries_exhausted",
+        detail=f"The lookup services kept failing; gave up after {task.attempt} attempts. Try again later.",
+    )
 
 
 @register(OWN_PAPER_LOOKUP, on_failure=_own_paper_lookup_abandoned)
@@ -683,9 +693,9 @@ def handle_own_paper_lookup(task: ClaimedTask) -> None:
         project = db.get(Project, project_id)
         if project is None:
             raise PermanentTaskError("The project for this lookup no longer exists.")
-        if screening_locked(db, project):
-            _own_paper_lookup_write_terminal(db, project.id, payload, task.id, status="failed", reason="screening_locked", detail=own_paper.LOCKED_MESSAGE)
-            task.ensure_owned(db)
+        if reason := corpus_lock_reason(db, project.id):
+            _own_paper_lookup_write_terminal(db, project.id, payload, task.id, status="failed", reason="screening_locked", detail=reason)
+            task.finish(db)
             db.commit()
             return
         names = enabled_lookup_names()
@@ -706,27 +716,34 @@ def handle_own_paper_lookup(task: ClaimedTask) -> None:
                 db, project.id, payload, task.id, status="not_found", reason="not_found",
                 detail="No enabled lookup connector has a matching record for this " + ("DOI." if doi else "title."),
             )
-            task.ensure_owned(db)
+            task.finish(db)
             db.commit()
             return
         if result.record.doi and db.scalar(
             select(Source.id).where(Source.project_id == project.id, Source.doi == result.record.doi, Source.merged_into.is_(None))
         ):
             _own_paper_lookup_write_terminal(db, project.id, payload, task.id, status="failed", reason="duplicate_doi", detail="This DOI is already in the project.")
-            task.ensure_owned(db)
+            task.finish(db)
             db.commit()
             return
         try:
             item = SourceCreate(**record_to_source_fields(result.record))
         except (ValidationError, ValueError) as exc:
             _own_paper_lookup_write_terminal(db, project.id, payload, task.id, status="failed", reason="bad_metadata", detail=f"The matched record's metadata was invalid: {exc}")
-            task.ensure_owned(db)
+            task.finish(db)
             db.commit()
             return
         actor = str(payload.get("actor") or audit.SYSTEM_WORKER)
-        source = own_paper.create_own_paper_source(
-            db, project=project, actor=actor, item=item, note=f"added by researcher; resolved via {result.connector}",
-        )
+        try:
+            source = own_paper.create_own_paper_source(
+                db, project=project, actor=actor, item=item, note=f"added by researcher; resolved via {result.connector}",
+            )
+        except CorpusLocked as exc:  # G3 was approved while the lookup service was answering
+            db.rollback()
+            _own_paper_lookup_write_terminal(db, project_id, payload, task.id, status="failed", reason="screening_locked", detail=str(exc))
+            task.finish(db)
+            db.commit()
+            return
         row = OwnPaperLookup(
             project_id=project.id, task_id=task.id, doi=doi, title=title, status="included",
             source_id=source.id, matched_connector=result.connector, requested_by=actor,
@@ -736,7 +753,7 @@ def handle_own_paper_lookup(task: ClaimedTask) -> None:
             db, actor=actor, action="source.own_paper_lookup_resolved", project_id=project.id,
             payload={"task_id": str(task.id), "source_id": str(source.id), "connector": result.connector},
         )
-        task.ensure_owned(db)
+        task.finish(db)
         db.commit()
     finally:
         db.close()

@@ -4,6 +4,7 @@ Pure file checks, no app or network. The token contract is `css/themes/_template
 block, every real theme must define in the matching block."""
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -160,6 +161,56 @@ def test_reference_stylesheets_supply_all_primitive_token_values():
     available = {key for path in linked for key, _ in DECLARATION.findall((WEB / path).read_text(encoding="utf-8"))}
     required = {key for key, _ in DECLARATION.findall(PRIMITIVES.read_text(encoding="utf-8"))}
     assert required <= available
+
+
+class _Nesting(HTMLParser):
+    """Records each id's ancestors, and every end tag that does not close the innermost open element."""
+
+    VOID = {"area", "br", "col", "hr", "img", "input", "link", "meta", "source", "wbr"}
+
+    def __init__(self):
+        super().__init__()
+        self.open, self.parents, self.misplaced = [], {}, []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if attrs.get("id"):
+            self.parents[attrs["id"]] = [css_class for _, css_class in self.open]
+        if tag not in self.VOID:
+            self.open.append((tag, attrs.get("class") or ""))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.open and self.open[-1][0] == tag:
+            self.open.pop()
+        else:
+            self.misplaced.append(f"</{tag}> at line {self.getpos()[0]}")
+
+
+def test_the_app_page_closes_every_element_in_order_so_the_workspace_stays_in_the_shell():
+    # A stray </div> in the header closed `.shell` (min-height:100vh) early and put the workspace a screen down (X.333).
+    page = _Nesting()
+    page.feed((WEB / "index.html").read_text(encoding="utf-8"))
+    assert not page.misplaced
+    assert not page.open
+    assert page.parents["workspace"] == page.parents["auth-screen"] == ["", "", "shell"]
+
+
+def test_the_top_bar_wraps_its_controls_instead_of_hiding_them_past_the_window_edge():
+    # The controls cannot shrink, so a one-row bar pushed Sign out off screen and a scrolling strip hid it (X.334).
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", STYLES.read_text(encoding="utf-8"), flags=re.S))
+    bar = [
+        (selector.strip(), re.sub(r"\s", "", body))
+        for selector, body in rules
+        if re.search(r"\.(topbar|topbar-end|theme-controls|account)\s*(,|$)", selector.strip())
+    ]
+    assert any(selector == ".topbar" and "flex-wrap:wrap" in body for selector, body in bar)
+    for selector, body in bar:
+        assert "nowrap" not in body and "overflow" not in body, selector
+        # Nested flex boxes would wrap as one block, or not at all, instead of control by control.
+        assert selector == ".topbar" or "display:flex" not in body, selector
 
 
 def test_the_app_page_and_the_offline_shell_link_every_registered_theme_file():

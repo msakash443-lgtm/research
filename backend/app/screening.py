@@ -2,7 +2,8 @@
 
 A person's decision is final and the latest one wins; an AI decision is only a suggestion and never
 makes a source "decided". Decisions are appended, never edited. Once a person has approved gate G3 the
-screening is what was approved, so it can't change until G3 is reopened (plan rule 21).
+screening is what was approved, so it can't change until G3 is reopened (plan rule 21); every writer checks that
+with `source_gate_guard.require_open_corpus`.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ ARBITER = "arbiter"  # `decided_by` of an owner's or supervisor's ruling on a re
 
 
 def screening_locked(db: Session, project: Project) -> bool:
+    """For display only: it takes no lock, so a writer must use `require_open_corpus` instead."""
     status = db.scalar(select(Gate.status).where(Gate.project_id == project.id, Gate.code == GateCode.G3))
     return status == GateStatus.approved
 

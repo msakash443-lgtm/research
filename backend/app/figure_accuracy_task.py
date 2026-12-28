@@ -12,12 +12,14 @@ import uuid
 from app import audit, figure_accuracy, figure_generation, figure_store
 from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.ai_controls import AIOffError, llm_for_project
+from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import SessionLocal
 from app.figure_accuracy import AccuracyError
 from app.fulltext import FullTextError
 from app.models import Figure, FigureCheck, Project, UploadedDocument
 from app.prompt_registry import load_prompt
+from app.requester_access import RequesterAccess
 from app.task_registry import ClaimedTask, PermanentTaskError
 from app.uploaded_documents import error_code
 from app.workspace_ai_task import _record_failure
@@ -51,11 +53,12 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
         raise PermanentTaskError("A figure_accuracy_check task needs project_id, figure_id and number.") from exc
 
     settings = get_settings()
+    requester = RequesterAccess(project_id, actor, PURPOSE)
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = requester.open_project(db)
         figure = db.get(Figure, figure_id)
-        if project is None or figure is None or figure.project_id != project.id:
+        if figure is None or figure.project_id != project.id:
             raise PermanentTaskError("The figure for this check no longer exists.")
         version = figure_store.version_by_number(db, figure, number)
         if version is None:
@@ -72,7 +75,7 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
         try:
             items = figure_accuracy.elements(version.spec_json)
             fenced = figure_generation.fence(figure_generation.passages(full, figure.kind))
-            llm = llm_for_project(settings, project, purpose=PURPOSE)
+            llm = llm_for_project(settings, project, purpose=PURPOSE, inputs=AiInputs.upload(document.id), requester=requester)
             reply = llm.complete_json(
                 system_prompt.system,
                 system_prompt.render_user(document=fenced.block, elements=figure_accuracy.render(items)),
@@ -88,6 +91,7 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
         except AccuracyError as exc:
             _fail(db, project, actor, exc.code)
 
+        requester.before_save(db)
         task.ensure_owned(db)
         check = FigureCheck(
             project_id=project.id,
@@ -109,6 +113,7 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
             },
             model_id=llm._model, prompt_version=system_prompt.ref,
         )
+        task.finish(db)
         db.commit()
     finally:
         db.close()

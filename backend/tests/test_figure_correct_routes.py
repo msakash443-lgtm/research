@@ -15,7 +15,7 @@ from app.database import SessionLocal
 from app.models import AiSuggestion, AuditEvent, Figure
 from app.task_handlers import FIGURE_CORRECT
 from app.task_registry import get_handler
-from tests.api_helpers import create_project, sign_in
+from tests.api_helpers import create_project, owner_id, sign_in
 from tests.test_fulltext import make_pdf
 
 PDF = make_pdf([["Trust predicts collaboration among partners. Methods use a survey."]])
@@ -48,7 +48,7 @@ def _correct_project(email, *, ai="suggestions_only"):
 
 def _upload(client, pid):
     response = client.post(
-        f"/api/projects/{pid}/uploaded-documents/upload?filename=paper.pdf",
+        f"/api/projects/{pid}/uploaded-documents/upload?filename=paper.pdf&contains_participant_data=false",
         content=PDF, headers={"content-type": "application/pdf"},
     )
     assert response.status_code == 201
@@ -75,8 +75,8 @@ def _reply(fake_llm, payload):
 
 def _run_correction(pid, figure_id, number=1):
     handler = get_handler(FIGURE_CORRECT)
-    payload = {"project_id": pid, "figure_id": figure_id, "number": number, "actor": "test"}
-    handler(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None))
+    payload = {"project_id": pid, "figure_id": figure_id, "number": number, "actor": owner_id(pid)}
+    handler(SimpleNamespace(payload=payload, ensure_owned=lambda _db=None: None, finish=lambda _db: None))
 
 
 def _correction_id(pid):

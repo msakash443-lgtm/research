@@ -257,6 +257,7 @@ def _require_full_text_inclusion(db: Session, project: Project, source: Source) 
 def run_ai_extraction(
     db: Session, project: Project, source: Source, *, schema_name: str, task_id, actor: str,
     store: ObjectStore, llm, max_pages: int, ensure_owned: Callable[[Session], None],
+    before_save: Callable[[Session], None], finish: Callable[[Session], None],
 ) -> AiExtractionResult:
     """Extract one source from its immutable stored PDF and atomically persist an unverified result."""
     existing = db.scalar(select(Extraction).where(Extraction.task_id == task_id))
@@ -305,6 +306,7 @@ def run_ai_extraction(
     gate = db.scalar(select(Gate).where(Gate.project_id == project.id, Gate.code == GateCode.G4).with_for_update())
     if gate is not None and gate.status == GateStatus.approved:
         raise AiExtractionError("Gate G4 was approved while extraction was running; no result was saved.")
+    before_save(db)  # locks the project after the gate, the order gate approval takes them in
     ensure_owned(db)
     row = Extraction(
         id=extraction_id,
@@ -341,7 +343,7 @@ def run_ai_extraction(
                  "disagreements": sum(result == "disagree" for result in agreement["fields"].values()) if agreement else 0},
         model_id=model_id, prompt_version=row.prompt_version,
     )
-    ensure_owned(db)
+    finish(db)
     db.commit()
     return AiExtractionResult(str(row.id), row.schema_version, tuple(k for k, v in fields.items() if v is not None),
                               tuple(k for k, v in fields.items() if v is None), flags)

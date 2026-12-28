@@ -482,9 +482,23 @@ const STEP_DEPENDENCIES = {
   activity: [],
 };
 
+// Dialogs that belong to the account, not to a step: moving to another view leaves them open.
+const ACCOUNT_DIALOGS = new Set(["capture-dialog", "notes-dialog", "project-dialog"]);
+
+// Ends the step on screen (X.297). Its element is replaced, not emptied, so a render, timer or shortcut still in flight
+// is left holding a detached node and can't bring its controls back. The shallow copy keeps the data-* attributes that
+// Evidence sets for Verification. Its dialogs close too: their forms would act on whichever project is open next.
+function closeStep() {
+  write.leave();
+  $$("dialog[open]").filter((dialog) => !ACCOUNT_DIALOGS.has(dialog.id)).forEach((dialog) => dialog.close());
+  const old = $("#step-body");
+  const body = old.cloneNode(false);
+  body.append(el("p", { className: "muted", text: "Loading…" }));
+  old.replaceWith(body);
+}
+
 async function renderStep(stepId) {
   const step = STEPS.find((s) => s.id === stepId) || STEPS[0];
-  if (step.id !== "write") write.leave();
   const screenStages = SCREEN_STAGE[step.id];
   const stageNames = Array.isArray(screenStages) ? screenStages : [screenStages];
   const chain = state.summary.stage?.chain || [];
@@ -499,16 +513,25 @@ async function renderStep(stepId) {
   } else if (!screenInChain(step.id, state.summary.stage?.chain)) {
     body.replaceChildren(emptyCard("Not part of this research type", `This project's research type has no "${requiredStages}" stage, so this screen has no work for it.`));
   } else {
-    await STEP_MODULES[stepId].render(body, buildCtx());
+    try {
+      await STEP_MODULES[stepId].render(body, buildCtx());
+    } catch (error) {
+      if (body.isConnected) body.replaceChildren(errorCard(error.message, refresh));
+    }
+    if (!body.isConnected) return; // the person has moved on; the view they are on now looks after itself
   }
   $("#memory-sidebar").hidden = false;
   renderMemory($("#memory-body"), buildCtx());
   updatePoll();
 }
 
-async function loadSummary() {
-  if (!state.activeProject) return;
-  const projectId = state.activeProject.id;
+// Raised each time a project is opened or left. A response that belongs to an earlier visit is dropped, even when the
+// person has come back to the same project since (X.297).
+let projectVisit = 0;
+let summariesRequested = 0;
+let summaryShown = 0;
+
+async function fetchSummary(projectId) {
   const endpoints = {
     stage: "/stage", gates: "/gates", context: "/context", criteria: "/criteria", seeds: "/seeds",
     searches: "/searches", sources: "/sources", runs: "/research-runs", members: "/members",
@@ -516,7 +539,6 @@ async function loadSummary() {
   };
   const keys = Object.keys(endpoints);
   const settled = await Promise.allSettled(keys.map((key) => request(projectApi(projectId, endpoints[key]))));
-  if (!state.activeProject || state.activeProject.id !== projectId) return;
   const summary = { errors: {} };
   keys.forEach((key, index) => {
     const result = settled[index];
@@ -526,13 +548,33 @@ async function loadSummary() {
       summary.errors[key] = result.reason.message;
     }
   });
+  return summary;
+}
+
+function showSummary(summary) {
   state.summary = summary;
+  state.role = memberRole();
   if (summary.stage?.chain) setStageChain(summary.stage.chain);
 }
 
+// Reloads the open project's summary. False when the project was left meanwhile: the caller must then draw nothing.
+// An answer overtaken by a newer one is not shown, but the caller still redraws, from the newer data.
+async function reloadSummary() {
+  if (!state.activeProject) return false;
+  const visit = projectVisit;
+  summariesRequested += 1;
+  const request_ = summariesRequested;
+  const summary = await fetchSummary(state.activeProject.id);
+  if (visit !== projectVisit) return false;
+  if (request_ > summaryShown) {
+    summaryShown = request_;
+    showSummary(summary);
+  }
+  return true;
+}
+
 async function refresh() {
-  await loadSummary();
-  state.role = memberRole();
+  if (!(await reloadSummary())) return;
   renderShell();
   await renderStep(state.currentStep);
 }
@@ -551,13 +593,10 @@ function updatePoll() {
 }
 
 async function pollTick() {
-  const projectId = state.activeProject?.id;
   const wasActive = shouldPoll();
-  await loadSummary();
   // The project may have changed or been cleared (logout, switch) while this tick was in flight;
   // the new state already scheduled its own poll, so this stale tick must not touch the DOM.
-  if (state.activeProject?.id !== projectId) return;
-  state.role = memberRole();
+  if (!(await reloadSummary())) return;
   renderShell();
   if (wasActive && !shouldPoll()) {
     // Something just finished (e.g. a search or a run that adds sources): a full re-render
@@ -571,14 +610,32 @@ async function pollTick() {
   updatePoll();
 }
 
-async function setStep(stepId, updateHash) {
+async function setStep(stepId) {
+  closeStep();
   state.currentStep = STEP_IDS.has(stepId) ? stepId : "overview";
-  if (updateHash) window.location.hash = `#/p/${state.activeProject.id}/${state.currentStep}`;
-  $("#inbox-view").hidden = true;
-  $("#privacy-view").hidden = true;
   renderShell();
-  await renderStep(state.currentStep);
   setDrawer(null);
+  await renderStep(state.currentStep);
+}
+
+const MAIN_VIEWS = ["step-content", "inbox-view", "privacy-view", "empty-state"];
+const PROJECT_CONTROLS = ["progress-block", "later-stages", "memory-sidebar", "role-chip", "ai-chip", "idea-button", "memory-toggle", "assistant-button"];
+
+// Closes the open project and everything that acts on it, and shows `viewId` in its place.
+function leaveProject(viewId, crumb) {
+  projectVisit += 1;
+  window.clearTimeout(state.pollTimer);
+  closeStep();
+  resetAssistant();
+  $("#idea-popover").hidePopover();
+  state.activeProject = null;
+  state.role = null;
+  state.summary = {};
+  MAIN_VIEWS.forEach((id) => { $(`#${id}`).hidden = id !== viewId; });
+  PROJECT_CONTROLS.forEach((id) => { $(`#${id}`).hidden = true; });
+  $("#step-rail").replaceChildren();
+  $("#crumb").textContent = crumb;
+  renderProjectList();
 }
 
 // `#/inbox`, `#/inbox/{filed|archived|decisions}` and `#/inbox/decisions/{projectId}` (X.31.2.1, X.31.2.4).
@@ -588,85 +645,34 @@ function parseInboxHash() {
 }
 
 async function showInbox(tab, projectId = null) {
-  write.leave();
-  window.clearTimeout(state.pollTimer);
-  state.activeProject = null;
-  state.role = null;
-  state.summary = {};
-  $("#empty-state").hidden = true;
-  $("#step-content").hidden = true;
-  $("#inbox-view").hidden = false;
-  $("#privacy-view").hidden = true;
-  $("#progress-block").hidden = true;
-  $("#step-rail").replaceChildren();
-  $("#later-stages").hidden = true;
-  $("#memory-sidebar").hidden = true;
-  $("#crumb").textContent = "Inbox";
-  $("#role-chip").hidden = true;
-  $("#ai-chip").hidden = true;
-  $("#idea-button").hidden = true;
-  $("#memory-toggle").hidden = true;
-  renderProjectList();
+  leaveProject("inbox-view", "Inbox");
   setDrawer(null);
   await renderInbox($("#inbox-view"), tab, state.user.id, projectId);
 }
 
 // `#/privacy`: the account privacy screen (X.85). Like the Inbox it is not tied to a project, so the project rail is cleared.
 async function showPrivacy() {
-  write.leave();
-  resetAssistant();
-  window.clearTimeout(state.pollTimer);
-  state.activeProject = null;
-  state.role = null;
-  state.summary = {};
-  $("#empty-state").hidden = true;
-  $("#step-content").hidden = true;
-  $("#inbox-view").hidden = true;
-  $("#privacy-view").hidden = false;
-  $("#progress-block").hidden = true;
-  $("#step-rail").replaceChildren();
-  $("#later-stages").hidden = true;
-  $("#memory-sidebar").hidden = true;
-  $("#crumb").textContent = "Privacy";
-  $("#role-chip").hidden = true;
-  $("#ai-chip").hidden = true;
-  $("#idea-button").hidden = true;
-  $("#memory-toggle").hidden = true;
-  renderProjectList();
+  leaveProject("privacy-view", "Privacy");
   setDrawer(null);
   renderPrivacy($("#privacy-view"), { user: state.user, confirmNoPendingCaptures, onAccountEnded: endSession });
 }
 
 function showEmpty() {
-  write.leave();
-  resetAssistant();
-  state.activeProject = null;
-  state.role = null;
-  state.summary = {};
-  window.clearTimeout(state.pollTimer);
-  $("#inbox-view").hidden = true;
-  $("#privacy-view").hidden = true;
-  $("#empty-state").hidden = false;
-  $("#step-content").hidden = true;
-  $("#progress-block").hidden = true;
-  $("#step-rail").replaceChildren();
-  $("#later-stages").hidden = true;
-  $("#memory-sidebar").hidden = true;
-  $("#crumb").textContent = "";
-  $("#role-chip").hidden = true;
-  $("#ai-chip").hidden = true;
-  $("#idea-button").hidden = true;
-  $("#memory-toggle").hidden = true;
-  renderProjectList();
+  leaveProject("empty-state", "");
 }
 
+// The project opens only once everything it needs has arrived, and only if the person is still waiting for it.
 async function selectProject(id, stepId = "overview") {
-  write.leave();
-  if (state.activeProject?.id !== id) resetAssistant();
-  window.clearTimeout(state.pollTimer);
+  leaveProject("step-content", state.projects.find((p) => p.id === id)?.title || "");
+  const visit = projectVisit;
+  $("#step-group").textContent = "Project";
+  $("#step-title").textContent = "Opening project…";
+  $("#step-purpose").textContent = "";
+  let project;
   try {
-    state.activeProject = await request(`/api/projects/${id}`);
+    project = await request(`/api/projects/${id}`);
   } catch (error) {
+    if (visit !== projectVisit) return;
     toast(error.message);
     if (state.projects.some((p) => p.id !== id) && state.projects.length) {
       await selectProject(state.projects.find((p) => p.id !== id).id, "overview");
@@ -675,11 +681,12 @@ async function selectProject(id, stepId = "overview") {
     }
     return;
   }
-  $("#empty-state").hidden = true;
-  $("#step-content").hidden = false;
-  await loadSummary();
-  state.role = memberRole();
-  await setStep(stepId, false);
+  if (visit !== projectVisit) return;
+  const summary = await fetchSummary(id);
+  if (visit !== projectVisit) return;
+  state.activeProject = project;
+  showSummary(summary);
+  await setStep(stepId);
 }
 
 async function loadProjects() {
@@ -720,7 +727,7 @@ window.addEventListener("hashchange", () => {
     if (state.projects.some((p) => p.id === parsed.projectId)) selectProject(parsed.projectId, parsed.stepId);
     return;
   }
-  if (parsed.stepId !== state.currentStep) setStep(parsed.stepId, false);
+  if (parsed.stepId !== state.currentStep) setStep(parsed.stepId);
 });
 
 if (readMemoryCollapsed()) document.body.classList.add("memory-collapsed");
@@ -1128,6 +1135,7 @@ async function authenticate() {
     $("#account").hidden = false;
     $("#nav-toggle").hidden = false;
     $("#account-name").textContent = state.user.display_name || state.user.email;
+    $("#account-name").title = $("#account-name").textContent;
     await loadProjects();
     await syncOfflineCaptures();
     return;

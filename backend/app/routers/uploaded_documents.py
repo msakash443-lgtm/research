@@ -6,6 +6,9 @@ must extract (422 with a `code`: `no_extractable_text`, `encrypted`, `too_long` 
 capped by `object_storage_max_bytes`. Each file is stored once under a fresh id and never replaced.
 Withdrawing sets `withdrawn_at`; the row and the stored bytes remain.
 
+Someone must say whether the file contains participant data, at upload or later (`POST .../classification`). Until they
+do it is treated as if it does: AI steps may send it only to the local model (X.288).
+
 `GET .../content` re-extracts the stored bytes and returns them in the same shape as the source
 full-text route. A withdrawn document has no content (409).
 """
@@ -55,6 +58,13 @@ class UploadedDocumentRead(BaseModel):
     uploaded_by: str
     created_at: datetime
     withdrawn_at: datetime | None
+    contains_participant_data: bool | None  # null: nobody has said, so it is treated as participant data
+
+
+class DocumentClassification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contains_participant_data: bool
 
 
 def _require_enabled() -> None:
@@ -85,6 +95,14 @@ async def _read_capped(request: Request, max_bytes: int) -> bytes:
     return bytes(body)
 
 
+def _classify(db: Session, row: UploadedDocument, answer: bool, actor: str) -> None:
+    audit.record(
+        db, actor=actor, action="uploaded_document.classified", project_id=row.project_id,
+        payload={"upload_id": str(row.id), "from": row.contains_participant_data, "contains_participant_data": answer},
+    )
+    row.contains_participant_data = answer
+
+
 def _extraction_error(exc: FullTextError) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -96,6 +114,7 @@ def _extraction_error(exc: FullTextError) -> HTTPException:
 async def upload_document(
     request: Request,
     filename: str = Query(..., max_length=MAX_FILENAME_LENGTH),
+    contains_participant_data: bool | None = Query(None),
     project: Project = Depends(project_access(WRITE_ROLES)),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -137,6 +156,8 @@ async def upload_document(
         db, actor=actor, action="uploaded_document.created", project_id=project.id,
         payload={"upload_id": str(upload_id), "sha256": row.sha256, "size": row.size},
     )
+    if contains_participant_data is not None:
+        _classify(db, row, contains_participant_data, actor)
     db.commit()
     db.refresh(row)
     return row
@@ -180,6 +201,26 @@ def get_document_content(upload_id: uuid.UUID, project: Project = Depends(projec
         empty_pages=list(text.empty_pages),
         sha256=text.sha256,
     )
+
+
+@router.post("/uploaded-documents/{upload_id}/classification", response_model=UploadedDocumentRead)
+def classify_document(
+    upload_id: uuid.UUID,
+    body: DocumentClassification,
+    project: Project = Depends(project_access(WRITE_ROLES)),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Record a person's answer to whether the document contains participant data. The answer can be changed, and a
+    withdrawn document can still be classified because its bytes remain. Every answer is audited."""
+    _require_enabled()
+    row = _load(db, project.id, upload_id)
+    db.refresh(row, with_for_update=True)  # the audited "from" must be the answer this one replaces
+    if row.contains_participant_data is not body.contains_participant_data:
+        _classify(db, row, body.contains_participant_data, audit.user_actor(user))
+    db.commit()
+    db.refresh(row)
+    return row
 
 
 @router.post("/uploaded-documents/{upload_id}/withdraw", response_model=UploadedDocumentRead)

@@ -14,6 +14,7 @@ from app.main import app
 from app.models import AuditEvent, AutoExcludeAudit, Gate, GateCode, GateStatus, Project, ScreeningCriterion, ScreeningDecision, Source
 from app.prescreen import PrescreenError, build_prompts, load_prescreen_prompt, prescreen_source, run_prescreen
 from app.task_registry import ClaimedTask, PermanentTaskError
+from tests.api_helpers import owner_id
 
 
 class ScriptedLLM(OpenAICompatibleLLM):
@@ -226,7 +227,7 @@ def test_asking_for_a_prescreen_queues_a_task_that_waits_for_g2(world):
 
 def _claimed(pid, monkeypatch):
     monkeypatch.setattr("app.task_queue.owns_task", lambda *a, **k: True)
-    return ClaimedTask(id=uuid.uuid4(), project_id=uuid.UUID(pid), type="screening_prescreen", payload={"project_id": pid, "actor": "tester"}, attempt=1)
+    return ClaimedTask(id=uuid.uuid4(), project_id=uuid.UUID(pid), type="screening_prescreen", payload={"project_id": pid, "actor": owner_id(pid)}, attempt=1)
 
 
 def test_the_handler_writes_suggestions(world, monkeypatch):

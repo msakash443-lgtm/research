@@ -3,7 +3,7 @@ import hashlib
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import event, select, Boolean, CheckConstraint, Date, ForeignKeyConstraint, and_, or_, DateTime, Enum, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, false, func
+from sqlalchemy import event, select, Boolean, CheckConstraint, Date, ForeignKeyConstraint, and_, or_, DateTime, Enum, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, false, func, text
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -116,6 +116,8 @@ class Project(Timestamped, Base):
     stage: Mapped[ProjectStage] = mapped_column(
         Enum(ProjectStage, name="project_stage"), default=ProjectStage.idea, server_default=ProjectStage.idea.value
     )
+    # Raised by each stage re-entry. A task attempt claimed under an older value may not save its result (X.295.1).
+    workflow_revision: Mapped[int] = mapped_column(default=0, server_default="0")
     # Names a shipped discipline profile (app/profiles/); `config_json` holds this project's validated overrides.
     discipline: Mapped[str | None] = mapped_column(String(60))
     config_json: Mapped[dict | None] = mapped_column(JSON)
@@ -721,6 +723,8 @@ class Extraction(Timestamped, Base):
     key -> {quote, page, section}; `app.extraction_schema.check_extraction` keeps the two consistent.
     `schema_version` is `name@version` of the schema that produced it. `verified_by_human` is set only
     by the verification step (M3.4/M3.6), never on create or edit, and needs who and when (DB check).
+    `verified_pdf_sha256` is the PDF that review covered. Withdrawing the PDF clears `verified_by_human` only,
+    so the last review stays attributable (X.293).
     `model_id`/`prompt_version` are filled for AI extractions (M3.3) and NULL for a person's.
     """
 
@@ -749,6 +753,7 @@ class Extraction(Timestamped, Base):
     verified_by_human: Mapped[bool] = mapped_column(default=False, server_default=false())
     verified_by: Mapped[str | None] = mapped_column(String(100))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_pdf_sha256: Mapped[str | None] = mapped_column(String(64))
     extracted_by: Mapped[str] = mapped_column(String(10))  # "human" | "ai"
     extractor: Mapped[str] = mapped_column(String(100))  # user id, or `agent:<name>`
     model_id: Mapped[str | None] = mapped_column(String(200))
@@ -1006,7 +1011,9 @@ class AnalysisPlan(Timestamped, Base):
 
 class AnalysisRun(Timestamped, Base):
     """One sandboxed run of a locked analysis plan (M5.3.3). Records what ran (plan, dataset and script hashes, image
-    digest) and what came back. Results are stored as the script printed them; nothing is edited afterwards."""
+    digest) and what came back. Results are stored as the script printed them; nothing is edited afterwards.
+    `g8_approved_at` names the G8 approval a formal run was made under (X.296, `app.analysis_approval`); it is empty for
+    robustness variants and for research types without G8."""
 
     __tablename__ = "analysis_runs"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -1020,6 +1027,7 @@ class AnalysisRun(Timestamped, Base):
     image: Mapped[str] = mapped_column(String(300))
     output_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     output_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    g8_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str] = mapped_column(String(100))
 
 
@@ -1346,6 +1354,8 @@ class UploadedDocument(Timestamped, Base):
     storage_key: Mapped[str] = mapped_column(String(512))
     uploaded_by: Mapped[str] = mapped_column(String(100))
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A person's answer (X.288). NULL = nobody has said, which is treated as participant data.
+    contains_participant_data: Mapped[bool | None] = mapped_column()
 
 
 class Figure(Timestamped, Base):
@@ -1794,6 +1804,8 @@ class Task(Timestamped, Base):
         Index("uq_task_idempotency", "project_id", "idempotency_key", unique=True),
         # Serves the worker claim query: filter on status, take the oldest by created_at.
         Index("ix_tasks_claim", "status", "created_at"),
+        # Serves the worker's cleanup sweep; almost always empty.
+        Index("ix_tasks_cleanup_due", "cleanup_due_at", postgresql_where=text("cleanup_due_at IS NOT NULL")),
         CheckConstraint("max_attempts >= 1", name="ck_tasks_max_attempts_positive"),
         CheckConstraint("status != 'blocked' OR blocked_by_gate IS NOT NULL", name="ck_tasks_blocked_names_gate"),
     )
@@ -1810,6 +1822,8 @@ class Task(Timestamped, Base):
     run_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # retry backoff: not claimable before this
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set when the current attempt is claimed (X.7.1)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set when the task completes or fails for good (X.7.1)
+    # Set only while a failed task's cleanup (its type's `on_failure`) still has to be tried again, from this time on (X.295.3).
+    cleanup_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     blocked_by_gate: Mapped[GateCode | None] = mapped_column(Enum(GateCode, name="gate_code"))
     idempotency_key: Mapped[str | None] = mapped_column(String(200))
     error: Mapped[str | None] = mapped_column(Text)

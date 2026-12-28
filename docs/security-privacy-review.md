@@ -174,6 +174,8 @@ hardening.
 - **6c (note) Participant data protection is only half-built.** The participant-data switch exists, but
   there is no participant-data model yet, so nothing classifies data as participant data. Consent
   tracking and anonymisation belong to M5.6/M5.7 and stay there.
+  *Status 2026-12-27:* X.288 (awaiting review) routes AI input by what it contains: unclassified uploads, and text
+  written in a project holding participant data, go only to the local model. Consent and withdrawal remain X.291.
 
 ### 7. Copyright (spec §9)
 
