@@ -58,6 +58,13 @@ alembic -c /app/alembic.ini upgrade head
 Give this job, and only this job, the schema owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE`; see
 [Database roles](#database-roles).
 
+**Stop every worker before applying migration `20261228_0124`**, and start only workers of the new release after it. With
+Compose, run `docker compose stop worker` before `docker compose up`. A worker of an older release doesn't number the
+tasks it finishes, so the n8n notification feed never reports them, and nothing numbers them later. The same happens if
+you roll the worker back to an older image after this migration. A worker told to stop finishes the task in hand first;
+wait until it has exited. If the platform kills it before that, the task counts as a failed attempt once its lease
+expires, and is retried if it has attempts left.
+
 Never rely on `Base.metadata.create_all()` in production. Set `AUTO_CREATE_SCHEMA=false`.
 `/health` stays live even if PostgreSQL is unavailable. `/ready` returns HTTP 503 and the worker
 exits before polling unless the database has the release's Alembic revision and application tables.
@@ -429,7 +436,7 @@ These records contain no email, user ID, client address, OAuth provider error te
 ## Release checklist
 
 1. Run `pytest -q` and build the container image.
-2. Apply the database migration as a release job, with the schema owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE` set. After it, run `python -m app.database_roles` with the web service's environment and confirm it exits with 0. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
+2. If the release includes migration `20261228_0124`, stop all workers first (see "Build one image"). Apply the database migration as a release job, with the schema owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE` set. After it, run `python -m app.database_roles` with the web service's environment and confirm it exits with 0. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
 3. Deploy one web service and one worker service from the same image.
 4. Configure health checks: `/health` for web liveness, `/ready` for web/schema readiness, and the Compose worker check for worker PID-1 identity plus schema readiness.
 5. Verify Google sign-in and sign-out on the HTTPS domain.
