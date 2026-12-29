@@ -29,7 +29,7 @@ pytest -q -n0 -o addopts=""
 
 `test_database_roles.py` creates a second database role, so the `TEST_DATABASE_URL` role must be a superuser or have `CREATEROLE`; otherwise those tests are skipped. Both servers described here, and CI, meet this.
 
-`test_restore_check.py` makes and restores a real backup, so it needs `pg_dump` and `pg_restore` at least as new as the test server. They are found on `PATH` or in the standard Windows install folder. Without them the test is skipped locally and fails in CI.
+`test_restore_check.py` makes and restores a real backup, so it needs `pg_dump` and `pg_restore` of the same major version as the test server. Older ones refuse to make the backup, and `pg_restore` 17 or newer fails on a PostgreSQL 16 server (`unrecognized configuration parameter "transaction_timeout"`). They are found on `PATH` or in the standard Windows install folder. Without them the test is skipped locally and fails in CI.
 
 ## Test tiers
 

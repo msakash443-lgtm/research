@@ -324,7 +324,7 @@ The application's logs and saved task errors never contain the values of a faile
    python -m app.restore_check capture --output manifest.json
    ```
 
-3. Restore both into a **disposable** database and a separate bucket or folder. With PostgreSQL's own tools:
+3. Restore both into a **disposable** database and a separate bucket or folder. With PostgreSQL's own tools, of the same major version as the server (`pg_restore` 17 or newer fails on a PostgreSQL 16 server):
 
    ```bash
    pg_dump -Fc -f backup.dump <original database URL>

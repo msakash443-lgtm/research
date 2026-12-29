@@ -87,7 +87,9 @@ jobs:
 
   test:
 
-    runs-on: ubuntu-latest
+    # Pinned: this image has the PostgreSQL 16 client tools, matching the service below. test_restore_check.py
+    # needs them; pg_restore 17 and newer sends settings PostgreSQL 16 refuses. Change both together.
+    runs-on: ubuntu-24.04
 
     # Real PostgreSQL for the whole suite and for the Alembic steps. Same image as docker-compose.yml.
     services:
