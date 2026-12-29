@@ -24,7 +24,7 @@ MAX_PAGE = 50
 MAX_PAGES = 100
 SUPPORTED_FILTERS = ("year_from", "year_to")
 _UID = re.compile(r"^WOS:[A-Za-z0-9-]{1,100}$")
-_PAGE = re.compile(r"^\d{1,3}$")
+_CURSOR = re.compile(r"^(\d{1,3}):(\d{1,2})$")  # page number and the page size it counts in
 _YEAR = re.compile(r"^\d{4}$")
 
 
@@ -163,14 +163,17 @@ class WebOfScienceConnector(ConnectorBase):
         return text
 
     def search(self, request: SearchRequest) -> SearchPage:
-        page = 1
+        """The first request sets the page size for the whole search. Page N starts after N-1 pages of the size asked
+        for, so asking for a smaller last page would return records already fetched. A later page can therefore hold
+        more records than its `limit`; the caller cuts them (X.336)."""
+        page, limit = 1, min(request.limit, MAX_PAGE)
         if request.cursor is not None:
-            if not _PAGE.fullmatch(request.cursor):
+            match = _CURSOR.fullmatch(request.cursor)
+            if match is None or not 1 <= int(match[2]) <= MAX_PAGE:
                 raise ConnectorError("Invalid cursor for Web of Science")
-            page = int(request.cursor)
+            page, limit = int(match[1]), int(match[2])
         if not 1 <= page <= MAX_PAGES:
             raise ConnectorError("Web of Science search cannot page past the first 5,000 results")
-        limit = min(request.limit, MAX_PAGE)
         data = self._http.get_json(
             PATH,
             {"db": "WOS", "q": self._query(request.query, request.filters), "limit": limit, "page": page},
@@ -188,7 +191,7 @@ class WebOfScienceConnector(ConnectorBase):
             total = None
         more = bool(hits) and (total is None or page * limit < total)
         self.last_search_capped = more and page >= MAX_PAGES
-        return SearchPage(records=tuple(records), total=total, next_cursor=str(page + 1) if more and page < MAX_PAGES else None)
+        return SearchPage(records=tuple(records), total=total, next_cursor=f"{page + 1}:{limit}" if more and page < MAX_PAGES else None)
 
     def get_by_id(self, external_id: str) -> PaperRecord | None:
         uid = self._uid(external_id)

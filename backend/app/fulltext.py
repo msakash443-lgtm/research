@@ -16,6 +16,8 @@ Quote matching is verbatim apart from layout noise a PDF adds and a reader can't
 Case, punctuation and word order are never normalised: a quote that differs in any of those is not
 in the text.
 
+The application calls `document_parser.read_pdf`, which runs this in a process with limits (X.300.2).
+
 Failures are loud (plan §1.6): an unreadable, encrypted or page-capped PDF raises, and a PDF with no
 extractable text at all (a scan) raises rather than returning empty text. OCR is out of scope.
 
@@ -146,7 +148,7 @@ def extract_pdf_text(data: bytes, *, max_pages: int) -> FullText:
         if reader.is_encrypted:
             _decrypt_without_password(reader)
         page_count = len(reader.pages)
-    except FullTextError:
+    except (FullTextError, MemoryError):  # running out of memory is the process's limit, not a broken file
         raise
     except Exception as exc:  # pypdf raises many types on malformed input; all mean "can't read it"
         raise PdfUnreadable(f"not a readable PDF: {exc}") from exc
@@ -161,6 +163,8 @@ def extract_pdf_text(data: bytes, *, max_pages: int) -> FullText:
     for index, pdf_page in enumerate(reader.pages):
         try:
             page_text = pdf_page.extract_text() or ""
+        except MemoryError:
+            raise
         except Exception as exc:
             raise PdfUnreadable(f"page {index + 1} could not be read: {exc}") from exc
         if not page_text.strip():
@@ -200,6 +204,8 @@ def _page_labels(reader: PdfReader, page_count: int) -> list[str | None]:
     """Printed page labels when the PDF defines them; pypdf falls back to "1", "2", ... otherwise."""
     try:
         labels = list(reader.page_labels)
+    except MemoryError:
+        raise
     except Exception:  # a broken label tree shouldn't stop extraction; physical numbers still work
         logger.warning("PDF page labels unreadable; using physical page numbers only", exc_info=True)
         return [None] * page_count

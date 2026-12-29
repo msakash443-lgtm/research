@@ -63,6 +63,9 @@ def _file_secret_fields(settings_cls: type[BaseSettings]) -> list[str]:
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://research_ai:change-me-local-only@127.0.0.1:5432/research_ai"
+    # Set for the migration job only (X.301.1): the restricted role the web and worker sign in as. Alembic, connected
+    # as the schema owner, grants it row access and refuses a role that could change the schema or the audit guards.
+    database_runtime_role: str | None = None
     # Required, and exactly one of these (X.105): the production checks run only for "production", so any
     # other value (a typo, a different case, "prod") refuses to start instead of silently running without
     # them. No default: an unset value would otherwise turn on the development and X-User-Id logins.
@@ -207,7 +210,7 @@ class Settings(BaseSettings):
     object_storage_root: str = "./data/objects"
     object_storage_max_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
     # S3-compatible backend (M0.10.3): any service that speaks the S3 REST API with SigV4 auth (AWS S3,
-    # MinIO, Cloudflare R2, Backblaze B2's S3-compatible endpoint, …). Only read when
+    # MinIO, Cloudflare R2, …) and conditional writes (`If-None-Match`), which keep objects write-once. Only read when
     # OBJECT_STORAGE_BACKEND=s3; credentials are never logged. `path_style` addresses objects as
     # `<endpoint>/<bucket>/<key>` (works for every S3-compatible service and for AWS outside new
     # public buckets); set it false for virtual-hosted-style (`<bucket>.<endpoint-host>/<key>`).
@@ -217,10 +220,6 @@ class Settings(BaseSettings):
     object_storage_s3_access_key_id: str | None = None
     object_storage_s3_secret_access_key: SecretStr | None = None
     object_storage_s3_path_style: bool = True
-    # Conditional PUT (`If-None-Match: *`) is the write-once mechanism; a backend that rejects the
-    # header (400/405/501) falls back to check-then-put automatically. Set false to skip straight to
-    # the fallback for a backend known not to support conditional writes.
-    object_storage_s3_conditional_put: bool = True
     # Open-access full-text fetch (M2.7.1): Unpaywall licences under which a PDF may be stored. Anything
     # else (unknown, "implied-oa", "publisher-specific-oa") keeps the link and metadata only.
     fulltext_store_licences: list[str] = ["cc0", "pd", "public-domain", "cc-by", "cc-by-sa", "cc-by-nd", "cc-by-nc", "cc-by-nc-sa", "cc-by-nc-nd"]
@@ -229,6 +228,12 @@ class Settings(BaseSettings):
     fulltext_max_pages: int = Field(default=2000, gt=0)
     # Uploaded DOCX text extraction (M8.2): refuse DOCX files with more body paragraphs than this.
     uploaded_docx_max_paragraphs: int = Field(default=20000, gt=0)
+    # Every PDF or DOCX is parsed in its own process (X.300.2) under these limits. The concurrency cap is per API or
+    # worker process, so each needs up to `max_concurrent * memory_mb` on top of its own memory.
+    document_parse_timeout_seconds: float = Field(default=60, gt=0)
+    document_parse_memory_mb: int = Field(default=1024, ge=256)
+    document_parse_max_output_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
+    document_parse_max_concurrent: int = Field(default=2, ge=1)
     # Figure rendering (M8.3): the Graphviz `dot` executable and a hard time limit per render. The default `dot`
     # is looked up on PATH; a missing or failing renderer makes the preview route return 503, never a placeholder.
     graphviz_dot_path: str = "dot"

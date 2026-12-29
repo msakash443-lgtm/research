@@ -3,7 +3,7 @@ import { request, projectApi } from "../api.js";
 import { provenanceBadge } from "../provenance.js";
 import { coverageBadge } from "./common.js";
 import { aiCoachControl } from "./frame.js";
-import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, WATCH_LIMIT_MS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, rememberedSchemaRef, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
+import { PAPERS_AS_COLUMNS, PAPERS_AS_ROWS, WATCH_LIMIT_MS, aiExtractionAction, aiExtractionPayload, autoExtractionAction, canVerify, cellStatusText, earlierExtractionText, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, rememberedSchemaRef, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 import { comparisonGroups, directionText, gapPrefill, saveGapPrefill, skippedText } from "../comparisonLogic.js";
 import { buildManualExtractionPayload, manualExtractionError, submitManualExtraction, valueShape } from "../manualExtractionLogic.js";
 
@@ -21,6 +21,17 @@ function sourcePanel(panel, data, fieldText = "") {
   passage.append(el("mark", { text: data.text.slice(data.highlight_start, data.highlight_end) }));
   passage.append(document.createTextNode(data.text.slice(data.highlight_end)));
   panel.append(passage);
+}
+
+// A superseded extraction, read-only: what it said and the quotes it rested on (X.299.1).
+function earlierPanel(panel, paper, earlier, extraction) {
+  panel.replaceChildren(el("h2", { text: paper.title }),
+    el("p", { className: "small", text: `Earlier extraction: ${earlierExtractionText(earlier)}. It is history, not current evidence.` }));
+  Object.entries(extraction.fields_json).forEach(([key, value]) => {
+    panel.append(el("h3", { text: label(key) }), el("p", { text: display(value) }));
+    const quote = extraction.evidence_spans[key]?.quote;
+    if (quote) panel.append(el("blockquote", { text: quote }));
+  });
 }
 
 function findingItem(finding, showSource) {
@@ -298,7 +309,7 @@ async function render(root, ctx, poll = null) {
     : null;
   const heading = el("div", { className: "panel" });
   heading.append(el("h2", { text: "Evidence table" }),
-    el("p", { className: "muted", text: "One extraction per paper for the selected schema version. Checked means a person verified it; matched means the quote was checked against the stored PDF but awaits human review." }));
+    el("p", { className: "muted", text: "One extraction per paper for the selected schema version. Checked means a person verified it; matched means the quote was checked against the stored PDF but awaits human review. A newer extraction replaces an older one, even a verified one; older ones stay under Earlier extractions." }));
   const controls = el("div", { className: "evidence-controls" });
   const select = el("select", { attrs: { "aria-label": "Extraction schema" } });
   [...schemas.built_in, ...schemas.project].forEach((schema) => {
@@ -359,7 +370,17 @@ async function render(root, ctx, poll = null) {
     if (!paper.extraction_id && paper.task_status === "failed" && paper.task_error) {
       title.append(el("p", { className: "form-error", attrs: { role: "alert" }, text: paper.task_error }));
     }
-    if (paper.extraction_id && !paper.verified_by_human) {
+    if (paper.earlier_extractions?.length) {
+      const earlierList = el("details");
+      earlierList.append(el("summary", { text: `Earlier extractions (${paper.earlier_extractions.length})` }));
+      paper.earlier_extractions.forEach((earlier) => {
+        const view = el("button", { className: "quiet-button", text: earlierExtractionText(earlier) });
+        view.addEventListener("click", () => showEarlier(paper, earlier));
+        earlierList.append(view);
+      });
+      title.append(earlierList);
+    }
+    if (canVerify(paper)) {
       const verify = el("button", { className: "quiet-button", text: "Verify extraction" });
       verify.addEventListener("click", () => {
         root.dataset.sourceId = paper.source_id;
@@ -436,7 +457,7 @@ async function render(root, ctx, poll = null) {
       const td = el("td");
       if (cell.source_text_url) {
         const button = el("button", { className: "evidence-cell", text: display(cell.value), attrs: { "aria-pressed": "false" } });
-        button.append(el("small", { text: cell.status === "checked" ? "Checked" : "Matched · review needed" }));
+        button.append(el("small", { text: cellStatusText(cell.status) }));
         button.addEventListener("click", () => showSource(cell.source_text_url, button, `Field: ${label(field.key)}`));
         td.append(button);
       } else td.append(el("span", { className: "muted", text: cell.status === "not_extracted" ? "Not extracted" : "Not reported" }));
@@ -454,16 +475,25 @@ async function render(root, ctx, poll = null) {
   // The one place a quote is shown: the clicked cell stays marked, the panel is scrolled into view and takes focus
   // (so a keyboard or screen-reader user lands on the quote), and it names the field and paper it belongs to.
   let selectedCell = null;
-  const showSource = async (url, cellButton = null, fieldText = "") => {
+  let panelRequest = 0; // a slow answer to an earlier click must not replace what was opened after it
+  const showInPanel = async (url, draw, cellButton = null) => {
     if (selectedCell) { selectedCell.className = "evidence-cell"; selectedCell.setAttribute("aria-pressed", "false"); }
     selectedCell = cellButton;
     if (cellButton) { cellButton.className = "evidence-cell evidence-cell-selected"; cellButton.setAttribute("aria-pressed", "true"); }
+    const current = ++panelRequest;
     panel.replaceChildren(el("p", { text: "Loading source text…" }));
     panel.scrollIntoView?.({ block: "nearest" });
     panel.focus?.({ preventScroll: true });
-    try { sourcePanel(panel, await request(url), fieldText); }
-    catch (error) { panel.replaceChildren(el("p", { text: error.message })); }
+    try {
+      const data = await request(url);
+      if (current === panelRequest) draw(data);
+    } catch (error) {
+      if (current === panelRequest) panel.replaceChildren(el("p", { text: error.message }));
+    }
   };
+  const showSource = (url, cellButton = null, fieldText = "") => showInPanel(url, (data) => sourcePanel(panel, data, fieldText), cellButton);
+  const showEarlier = (paper, earlier) => showInPanel(projectApi(ctx.project.id, `/extractions/${earlier.extraction_id}`),
+    (extraction) => earlierPanel(panel, paper, earlier, extraction));
   root.append(workspace, el("p", { className: "muted small", text: "* Critical field. Export includes values, review status, quotes, pages and sections." }));
   root.append(await comparisonPanel(ctx, base, selected, showSource));
   if (heading.isConnected && matrixNeedsWatching(matrix.papers)) {

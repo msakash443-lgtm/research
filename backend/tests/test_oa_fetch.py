@@ -241,7 +241,7 @@ def test_a_cc_by_pdf_is_stored_write_once_with_its_licence(world, oa):
     access = source["fulltext_access"]
     assert access["status"] == "stored" and access["licence"] == "cc-by" and access["version"] == "publishedVersion"
     assert access["sha256"] == hashlib.sha256(PDF).hexdigest() and access["size"] == len(PDF)
-    assert source["fulltext_path"] == f"projects/{pid}/sources/{sid}/fulltext.pdf"
+    assert source["fulltext_path"].startswith(f"projects/{pid}/sources/{sid}/fulltext-")
     assert oa.store.get(source["fulltext_path"]) == PDF
     assert source["oa_url"] == "https://example.org/a.pdf"
     [event] = audit_of(c, pid, "source.fulltext_checked")
@@ -283,12 +283,22 @@ def test_a_refused_download_fails_the_task_loudly_and_records_nothing(world, oa)
     assert not audit_of(c, pid, "source.fulltext_checked")
 
 
-def test_a_different_file_never_replaces_a_stored_one(world, oa):
+@pytest.mark.real_db  # the upload commits while the fetch has its own transaction open
+def test_a_file_stored_during_the_download_is_not_replaced(world, oa, monkeypatch):
     c, pid, sid = world
-    oa.store.put(f"projects/{pid}/sources/{sid}/fulltext.pdf", PDF + b"older copy")
+    key = oa.store.put(f"projects/{pid}/sources/{sid}/fulltext-uploaded.pdf", PDF + b"uploaded copy").key
+
+    def upload_meanwhile(url, **kwargs):
+        with SessionLocal() as db:
+            db.get(Source, uuid.UUID(sid)).fulltext_path = key
+            db.commit()
+        return PDF, url
+
+    monkeypatch.setattr(task_handlers, "fetch_pdf", upload_meanwhile)
     source, task = run(c, pid, sid)
     assert task.status == TaskStatus.failed and "not replaced" in task.error
-    assert source["fulltext_path"] is None
+    assert source["fulltext_path"] == key and oa.store.get(key) == PDF + b"uploaded copy"
+    assert [path.name for path in oa.store.root.rglob("*.pdf")] == ["fulltext-uploaded.pdf"]  # the unused file is gone
 
 
 def test_a_fulltext_fetch_request_is_validated(world, oa, monkeypatch):

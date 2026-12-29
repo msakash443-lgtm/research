@@ -1,13 +1,14 @@
 """Object storage for PDFs and full text (plan M0.10.2/M0.10.3).
 
 Callers store and fetch bytes by *key* — a relative, slash-separated name such as
-`projects/<project_id>/sources/<source_id>/fulltext.pdf` — never by filesystem path. The key is what
+`projects/<project_id>/sources/<source_id>/fulltext-<id>.pdf` — never by filesystem path. The key is what
 goes in `Source.fulltext_path`. Two backends implement the same `ObjectStore` protocol: `LocalDiskStore`
 (disk) and `S3Store` (any S3-compatible REST API — AWS S3, MinIO, Cloudflare R2, …).
 
 Stored objects are write-once: putting identical bytes again is a no-op, putting different bytes
 under an existing key raises `ObjectConflict`. Quotes are verified against stored text (M3.4), so the
-text must not change underneath them; a corrected file goes under a new key.
+text must not change underneath them; a corrected file goes under a new key. A key is never used again after
+its object is deleted, so a late or repeated delete cannot remove a newer file (X.300.1).
 """
 
 from __future__ import annotations
@@ -102,12 +103,17 @@ def validate_key(key: str) -> str:
     return key
 
 
+def fulltext_prefix(project_id: uuid.UUID, source_id: uuid.UUID) -> str:
+    """What every full-text key of this source starts with, including keys from before X.300.1 (`…/fulltext.pdf`)."""
+    return f"projects/{uuid.UUID(str(project_id))}/sources/{uuid.UUID(str(source_id))}/"
+
+
 def fulltext_key(project_id: uuid.UUID, source_id: uuid.UUID, extension: str) -> str:
-    """The key for a source's full text, e.g. `projects/<p>/sources/<s>/fulltext.pdf`."""
+    """A new key for a source's full text, e.g. `projects/<p>/sources/<s>/fulltext-<id>.pdf`. Different on every call."""
     extension = extension.lower().lstrip(".")
     if extension not in {"pdf", "txt", "html", "xml", "json"}:
         raise InvalidObjectKey(f"unsupported full-text extension: {extension!r}")
-    return validate_key(f"projects/{uuid.UUID(str(project_id))}/sources/{uuid.UUID(str(source_id))}/fulltext.{extension}")
+    return validate_key(f"{fulltext_prefix(project_id, source_id)}fulltext-{uuid.uuid4()}.{extension}")
 
 
 def uploaded_document_key(project_id: uuid.UUID, document_id: uuid.UUID, extension: str) -> str:
@@ -205,9 +211,6 @@ class LocalDiskStore(_StatByReading):
             return
 
 
-_UNSUPPORTED_CONDITIONAL_STATUSES = frozenset({400, 405, 501})
-
-
 def _hmac(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
@@ -260,10 +263,9 @@ class S3Store(_StatByReading):
     a no-op, different bytes under an existing key raises `ObjectConflict`.
 
     Write-once is enforced with a conditional PUT (`If-None-Match: *`), the atomic mechanism AWS S3 and
-    most S3-compatible services support. If the backend rejects the header (400/405/501, or
-    `conditional_put=False`), falls back to check-then-put, which has the same race window `LocalDiskStore`
-    had before M0.10.2's `os.link` fix: a true concurrent write can lose the race and overwrite — acceptable
-    for a fallback path, not the default.
+    most S3-compatible services support. A backend that rejects the header cannot store files here: checking
+    first and writing afterwards would let two concurrent writers replace each other's bytes. A backend that
+    silently ignores the header can't be told apart by its answer; `python -m app.storage_check --test-write-once` finds it.
 
     Credentials (`access_key_id`/`secret_access_key`) are held in memory only, signed into each request's
     `Authorization` header (SigV4), and never logged or included in an exception message.
@@ -279,7 +281,6 @@ class S3Store(_StatByReading):
         secret_access_key: str,
         max_bytes: int,
         path_style: bool = True,
-        conditional_put: bool = True,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         if not endpoint_url or not bucket or not access_key_id or not secret_access_key:
@@ -295,7 +296,6 @@ class S3Store(_StatByReading):
         self._secret_access_key = secret_access_key
         self.max_bytes = max_bytes
         self._path_style = path_style
-        self._conditional_put = conditional_put
         self._transport = transport
 
     def _object_url(self, key: str) -> str:
@@ -315,8 +315,11 @@ class S3Store(_StatByReading):
         )
         if extra_headers:
             headers.update(extra_headers)
-        with httpx.Client(timeout=30.0, transport=self._transport) as client:
-            return client.request(method, url, content=content, headers=headers)
+        try:
+            with httpx.Client(timeout=30.0, transport=self._transport) as client:
+                return client.request(method, url, content=content, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ObjectStorageError(f"S3 {method} {key!r} failed: {type(exc).__name__}") from exc
 
     def _existing_or_conflict(self, key: str, stored: StoredObject) -> StoredObject:
         existing = self.get(key)
@@ -331,22 +334,12 @@ class S3Store(_StatByReading):
             raise ObjectTooLarge(f"object is {len(data)} bytes; the limit is {self.max_bytes}")
         data = bytes(data)
         stored = StoredObject(key=key, size=len(data), sha256=_digest(data))
-        if self._conditional_put:
-            response = self._send("PUT", key, content=data, extra_headers={"If-None-Match": "*"})
-            if response.status_code in (200, 201):
-                return stored
-            if response.status_code == 412:
-                return self._existing_or_conflict(key, stored)
-            if response.status_code not in _UNSUPPORTED_CONDITIONAL_STATUSES:
-                raise ObjectStorageError(f"S3 PUT {key!r} failed: {response.status_code} {_safe_body(response)}")
-            # Backend doesn't support conditional PUT; fall through to check-then-put below.
-        if self.exists(key):
-            return self._existing_or_conflict(key, stored)
-        response = self._send("PUT", key, content=data)
+        response = self._send("PUT", key, content=data, extra_headers={"If-None-Match": "*"})
         if response.status_code == 412:
             return self._existing_or_conflict(key, stored)
         if response.status_code not in (200, 201):
-            raise ObjectStorageError(f"S3 PUT {key!r} failed: {response.status_code} {_safe_body(response)}")
+            hint = " (the store must support conditional writes: If-None-Match)" if response.status_code in (400, 405, 501) else ""
+            raise ObjectStorageError(f"S3 PUT {key!r} failed: {response.status_code}{hint} {_safe_body(response)}")
         return stored
 
     def get(self, key: str) -> bytes:
@@ -385,6 +378,5 @@ def get_object_store(settings: Settings) -> ObjectStore:
             secret_access_key=secret.get_secret_value() if secret else "",
             max_bytes=settings.object_storage_max_bytes,
             path_style=settings.object_storage_s3_path_style,
-            conditional_put=settings.object_storage_s3_conditional_put,
         )
     raise ObjectStorageError(f"object storage backend {backend!r} is not available (only 'local', 's3' are implemented)")

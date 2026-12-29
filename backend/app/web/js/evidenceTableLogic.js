@@ -73,6 +73,7 @@ export function pollDelayMs(elapsedMs) {
 
 export function extractionState(paper) {
   if (paper.extraction_id) {
+    if (!paper.included) return { text: "No longer included: kept as history", tone: "" };
     return paper.verified_by_human
       ? { text: "Human verified", tone: "success" }
       : { text: "Needs human review", tone: "warning" };
@@ -94,6 +95,21 @@ export function extractionState(paper) {
     case "completed": return { text: "Extraction finished: refresh to see it", tone: "" };
     default: return { text: "Not extracted", tone: "" };
   }
+}
+
+const CELL_STATUS_TEXT = { checked: "Checked", history: "History · not current evidence" };
+
+export function cellStatusText(status) {
+  return CELL_STATUS_TEXT[status] ?? "Matched · review needed";
+}
+
+// Only the current extraction of an included paper can be verified (server: routers/extractions.py).
+export function canVerify(paper) {
+  return Boolean(paper.extraction_id && paper.included && !paper.verified_by_human);
+}
+
+export function earlierExtractionText(earlier) {
+  return `${earlier.schema_version} · ${earlier.created_at.slice(0, 10)} · ${earlier.was_verified ? "was verified, now replaced" : "never verified"}`;
 }
 
 export function startExtractionLabel(paper) {

@@ -1,4 +1,9 @@
-"""Read-only papers by schema fields view of the project's current extractions."""
+"""Read-only papers by schema fields view of the project's current extractions.
+
+Each paper shows its current extraction for the schema, chosen as gate G4 and the verification queue do. What is no
+longer current stays readable but is never reported as verified (X.299.1): superseded extractions are listed under
+`earlier_extractions`, and a paper that lost its final inclusion has `included: false` and `history` cells.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +21,8 @@ from sqlalchemy.orm import Session
 from app import fulltext_coverage
 from app.dedupe import doi_key
 from app.extraction_schema import schema_version
-from app.models import Extraction, Project, Task, TaskStatus
+from app.extraction_verification import rows_by_source
+from app.models import Project, Task, TaskStatus
 from app.project_schemas import resolve
 from app.screening import included_sources, rows_for_stage
 from app.source_flags import PREPRINT_LABEL, is_preprint
@@ -30,13 +36,6 @@ def original_url(source) -> str | None:
         return "https://doi.org/" + quote(doi, safe="/:()<>;")
     parts = urlsplit((source.url or "").strip())
     return source.url.strip() if parts.scheme in ("http", "https") and parts.netloc else None
-
-
-def _version_number(stored: str) -> int:
-    try:
-        return int(stored.rpartition("@")[2])
-    except ValueError:
-        return 0
 
 
 def build(db: Session, project: Project, name: str = "default") -> dict:
@@ -78,39 +77,17 @@ def build(db: Session, project: Project, name: str = "default") -> dict:
         if has_pdf and fetch is not None and fetch.status not in active:
             return None
         return fetch
-    same_schema = Extraction.schema_version.startswith(name + "@", autoescape=True)
-    screening_rows = rows_for_stage(db, project, "title_abstract")
-    screening_rows.update(rows_for_stage(db, project, "full_text"))
-    if screening_rows:
-        included_ids = {source.id for source in included_sources(db, project)}
-        extracted_ids = {
-            row.source_id for row in db.scalars(select(Extraction).where(
-                Extraction.project_id == project.id, same_schema
-            ))
-        }
-        source_rows = [
-            source for source in clusterable_sources(db, project)
-            if source.id in included_ids or source.id in extracted_ids
-        ]
-    else:
-        source_rows = clusterable_sources(db, project)
-    sources = {source.id: source for source in source_rows}
-    chosen = {}
-    for row in db.scalars(select(Extraction).where(
-        Extraction.project_id == project.id, same_schema
-    )):
-        if row.source_id not in sources:
-            continue
-        previous = chosen.get(row.source_id)
-        rank = lambda item: (
-            item.verified_by_human, item.schema_version == version, _version_number(item.schema_version),
-            item.updated_at or item.created_at, str(item.id),
-        )
-        if previous is None or rank(row) > rank(previous):
-            chosen[row.source_id] = row
+    extractions = rows_by_source(db, project, schema_name=name)
+    included_ids = {source.id for source in included_sources(db, project)}
+    source_rows = clusterable_sources(db, project)
+    if rows_for_stage(db, project, "title_abstract") or rows_for_stage(db, project, "full_text"):
+        source_rows = [source for source in source_rows if source.id in included_ids or source.id in extractions]
     papers = []
-    for source_id, source in sources.items():
-        row = chosen.get(source_id)
+    for source in source_rows:
+        source_id = source.id
+        row, *earlier = extractions.get(source_id) or [None]
+        included = source_id in included_ids
+        verified = included and row is not None and row.verified_by_human
         task = task_for(source_id, bool(source.fulltext_path))
         link = original_url(source)
         cells = {}
@@ -119,7 +96,7 @@ def build(db: Session, project: Project, name: str = "default") -> dict:
             span = (row.evidence_spans or {}).get(field.key) or {} if row else {}
             cells[field.key] = {
                 "value": value, "status": "not_extracted" if row is None else "absent" if value is None else (
-                    "checked" if row.verified_by_human else "matched"
+                    "history" if not included else "checked" if verified else "matched"
                 ),
                 "quote": span.get("quote"), "page": span.get("page"), "section": span.get("section"),
                 "original_url": link,
@@ -134,7 +111,13 @@ def build(db: Session, project: Project, name: str = "default") -> dict:
             "peer_reviewed_only_excluded": bool(project.peer_reviewed_only and is_preprint(source)),
             "extraction_id": str(row.id) if row else None,
             "extraction_schema_version": row.schema_version if row else None,
-            "verified_by_human": row.verified_by_human if row else False,
+            "included": included,
+            "verified_by_human": verified,
+            "earlier_extractions": [
+                {"extraction_id": str(old.id), "schema_version": old.schema_version,
+                 "was_verified": old.verified_by_human, "created_at": old.created_at.isoformat()}
+                for old in earlier
+            ],
             "extracted_by": row.extracted_by if row else None,
             "model_id": row.model_id if row else None,
             "prompt_version": row.prompt_version if row else None,

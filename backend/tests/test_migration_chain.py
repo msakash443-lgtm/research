@@ -13,7 +13,9 @@ from alembic.script import ScriptDirectory
 @pytest.mark.slow
 def test_the_whole_chain_upgrades_checks_and_downgrades_on_an_empty_database(scratch_database_url, monkeypatch):
     # migrations/env.py reads its URL from get_settings(); leave the shared settings cache untouched.
-    monkeypatch.setattr("app.config.get_settings", lambda: SimpleNamespace(database_url=scratch_database_url))
+    monkeypatch.setattr(
+        "app.config.get_settings", lambda: SimpleNamespace(database_url=scratch_database_url, database_runtime_role=None)
+    )
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
     engine = sa.create_engine(scratch_database_url)

@@ -39,7 +39,8 @@ from app import audit
 from app.connectors.base import ConnectorError
 from app.connectors.unpaywall import OaLocation
 from app.models import Project, Source, utcnow
-from app.object_storage import ObjectConflict, ObjectStore, fulltext_key
+from app.object_storage import ObjectStore
+from app.stored_files import FullTextAlreadyStored, store_fulltext
 
 STORED = "stored"
 LINK_ONLY = "link_only"
@@ -143,12 +144,10 @@ def fetch_open_access(
         _record_location(access, source, name, location)
         data, final_url = fetch_pdf(pdf_url)
         before_write()
-        key = fulltext_key(project.id, source.id, "pdf")
         try:
-            stored = store.put(key, data)
-        except ObjectConflict as exc:
-            raise OaFetchError("A different file is already stored for this source; it was not replaced") from exc
-        source.fulltext_path = stored.key
+            stored = store_fulltext(db, store, project.id, source, data)
+        except FullTextAlreadyStored as exc:
+            raise OaFetchError(str(exc)) from exc
         access.update(status=STORED, fetched_url=final_url, sha256=stored.sha256, size=stored.size)
     elif first_copy is not None:
         name, location, outcome = first_copy

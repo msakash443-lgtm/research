@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.database import SessionLocal
 from app.models import Extraction
 from app.main import app
+from tests.api_helpers import create_included_source
 
 
 def world():
@@ -32,7 +33,7 @@ def test_gap_requires_two_papers_or_matrix_evidence():
 
 def test_matrix_evidence_is_an_alternative_and_curation_is_audited():
     client, project_id = world()
-    source_id = client.post(f"/api/projects/{project_id}/sources", json={"title": "Matrix paper"}).json()["id"]
+    source_id = create_included_source(client, project_id, "Matrix paper")
     with SessionLocal() as db:
         db.add(Extraction(project_id=uuid.UUID(project_id), source_id=uuid.UUID(source_id), schema_version="default@1",
                           fields_json={"method": {"design": "Survey"}, "sample": {"population": "Teachers", "country": "UK"}},
@@ -68,7 +69,7 @@ def test_future_research_requires_extraction_provenance():
 
 def test_future_research_provenance_round_trips_in_gap_response():
     client, project_id = world()
-    source_id = client.post(f"/api/projects/{project_id}/sources", json={"title": "Future paper"}).json()["id"]
+    source_id = create_included_source(client, project_id, "Future paper")
     extraction_id = uuid.uuid4()
     with SessionLocal() as db:
         db.add(Extraction(id=extraction_id, project_id=uuid.UUID(project_id), source_id=uuid.UUID(source_id), schema_version="default@1",
@@ -98,7 +99,7 @@ def test_gap_rejects_cross_project_papers_and_unknown_matrix_cells():
 
 
 def _verified_source(client, project_id, title, statement):
-    source_id = client.post(f"/api/projects/{project_id}/sources", json={"title": title}).json()["id"]
+    source_id = create_included_source(client, project_id, title)
     extraction_id = uuid.uuid4()
     with SessionLocal() as db:
         db.add(Extraction(

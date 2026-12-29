@@ -13,7 +13,6 @@ from app.contradictions import detect
 from app.evidence_matrix import build as build_matrix
 from app.models import Cluster, ClusterRun, Gap, Project, Source
 from app.source_flags import is_preprint
-from app.screening import included_sources
 from app.coverage_matrix import papers_for_project
 from app.gap_miner import coverage_cell_ids, validate_gap_evidence
 
@@ -36,6 +35,8 @@ def exclusion_reason(paper: dict, source: Source | None, peer_reviewed_only: boo
         return "metadata_unverified"
     if peer_reviewed_only and is_preprint(source):
         return "preprint_peer_reviewed_only"
+    if not paper["included"]:
+        return "not_included"
     if paper["extraction_id"] is None:
         return "not_extracted"
     if not paper["verified_by_human"]:
@@ -70,12 +71,9 @@ def build(db: Session, project: Project, schema_name: str = "default") -> dict:
     matrix = build_matrix(db, project, schema_name)
     ids = {paper["source_id"] for paper in matrix["papers"]}
     sources = {str(s.id): s for s in db.scalars(select(Source).where(Source.id.in_(list(ids)))).all()} if ids else {}
-    included = {str(source.id) for source in included_sources(db, project)}
     eligible, excluded = [], []
     for paper in matrix["papers"]:
         reason = exclusion_reason(paper, sources.get(paper["source_id"]), project.peer_reviewed_only)
-        if reason is None and paper["source_id"] not in included:
-            reason = "not_included"
         if reason is None:
             eligible.append(paper)
         else:

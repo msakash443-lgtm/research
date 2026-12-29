@@ -11,8 +11,9 @@ from app import audit
 from app.connectors.arxiv import ArxivLicense, normalise_id
 from app.connectors.base import ConnectorError
 from app.models import SOURCE_ORIGIN_RETRIEVED, Project, Source, utcnow
-from app.object_storage import ObjectConflict, ObjectStore, fulltext_key
+from app.object_storage import ObjectStore
 from app.oa_fetch import LINK_ONLY, STORED, OaFetchError, licence_permits_storage
+from app.stored_files import FullTextAlreadyStored, store_fulltext
 
 ARXIV_FULLTEXT_FETCH = "arxiv_fulltext_fetch"
 _CC_LICENSE = re.compile(
@@ -86,12 +87,10 @@ def fetch_arxiv_fulltext(
     if allowed_name and licence_permits_storage(allowed_name, allowed_licences):
         data, final_url = fetch_pdf(pdf_url)
         before_write()
-        key = fulltext_key(project.id, source.id, "pdf")
         try:
-            stored = store.put(key, data)
-        except ObjectConflict as exc:
-            raise OaFetchError("A different file is already stored for this source; it was not replaced") from exc
-        source.fulltext_path = stored.key
+            stored = store_fulltext(db, store, project.id, source, data)
+        except FullTextAlreadyStored as exc:
+            raise OaFetchError(str(exc)) from exc
         access.update(status=STORED, fetched_url=final_url, sha256=stored.sha256, size=stored.size)
 
     source.fulltext_access = access

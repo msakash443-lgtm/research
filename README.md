@@ -64,8 +64,8 @@ For a private first deployment, run the web service and worker as two processes 
    Copy-Item .env.example .env
    ```
 
-3. Change `POSTGRES_PASSWORD` and `SESSION_SECRET` in `.env` to local-only values. Keep `ENVIRONMENT=development`: it is required (no default), must be exactly `development` or `production`, and the app, worker and Alembic refuse to start without it.
-4. Start the web service, worker, and local PostgreSQL:
+3. Change `POSTGRES_PASSWORD`, `POSTGRES_RUNTIME_PASSWORD` and `SESSION_SECRET` in `.env` to local-only values. Keep `ENVIRONMENT=development`: it is required (no default), must be exactly `development` or `production`, and the app, worker and Alembic refuse to start without it.
+4. Start local PostgreSQL, the web service and the worker. Compose first applies the migrations and creates the restricted database role the web and worker sign in as:
 
    ```powershell
    docker compose up --build

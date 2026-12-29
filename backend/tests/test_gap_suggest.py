@@ -7,7 +7,7 @@ import pytest
 
 from app.database import SessionLocal
 from app.models import AiSuggestion, Extraction
-from tests.api_helpers import create_project, insert_source, sign_in
+from tests.api_helpers import create_project, include_at_full_text, insert_source, sign_in
 
 SYSTEM_BAD_ID = str(uuid.uuid4())
 
@@ -25,6 +25,7 @@ def world(fake_llm):
                                              ("Retracted C", "survey", "nurses", ["retracted"])):
         sid = insert_source(pid, title=title, year=2020, abstract=f"{title} abstract", metadata_verified=True, quality_flags=flags)
         ids.append(sid)
+        include_at_full_text(pid, sid)
         with SessionLocal() as db:
             db.add(Extraction(project_id=uuid.UUID(pid), source_id=uuid.UUID(sid), schema_version="default@1",
                               fields_json={"method": {"design": method}, "sample": {"population": population, "country": "UK"}},

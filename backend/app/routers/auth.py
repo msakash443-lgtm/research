@@ -16,6 +16,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.dependencies import session_user
 from app.erasure import ErasureBlocked, erase_account
+from app.stored_files import delete_queued
 from app.models import ExternalIdentity, User
 from app.personal_data_export import export_personal_data
 
@@ -187,11 +188,12 @@ def erase_own_account(payload: EraseAccount, request: Request, db: Session = Dep
     if payload.confirm_email.strip().lower() != user.email:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type your account email to confirm erasure")
     try:
-        erase_account(db, user)
+        file_deletions = erase_account(db, user)
     except ErasureBlocked as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     db.commit()
     request.session.clear()
+    delete_queued(db, file_deletions)
 
 
 @router.post("/development/login")

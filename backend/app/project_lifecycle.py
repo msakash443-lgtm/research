@@ -5,7 +5,7 @@ Archive is a reversible, owner-only, read-only state transition: `Project.archiv
 themselves with 409 until the project is unarchived. Nothing is removed or rewritten.
 
 Hard deletion is owner-only and removes every row this project owns plus its stored objects
-(`ObjectStore.delete`, X.4.7.2) -- except the tables the database guards as append-only
+(queued with the rows, deleted after the commit, X.300.1) -- except the tables the database guards as append-only
 (`app/audit_guard.py`, `app/note_guard.py`, `app/ledger_guard.py`, `app/suggestion_guard.py`,
 `app/project_schema_guard.py`). A project cannot legitimately lose its own audit trail, and those
 guards would raise `ABORT`/`RAISE EXCEPTION` on any attempt to delete their rows anyway. The decision
@@ -28,7 +28,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.config import get_settings
 from app.database import Base
 from app.models import (
     AiSuggestion,
@@ -39,7 +38,10 @@ from app.models import (
     ClaimEvidence,
     Document,
     DocumentVersion,
+    FigureCheck,
+    FigureVersion,
     InterpretationFinding,
+    InterpretationReview,
     Note,
     NoteAttachment,
     NoteRevision,
@@ -51,10 +53,11 @@ from app.models import (
     SimilarityCheck,
     Source,
     SourceExcerpt,
+    UploadedDocument,
     User,
     utcnow,
 )
-from app.object_storage import get_object_store
+from app.stored_files import queue_deletion
 
 
 class ArchiveBlocked(Exception):
@@ -73,6 +76,9 @@ _DIRECT_APPEND_ONLY_TABLES: dict[str, type] = {
     "similarity_checks": SimilarityCheck,
     "provenance_reports": ProvenanceReport,
     "interpretation_findings": InterpretationFinding,
+    "interpretation_reviews": InterpretationReview,
+    "figure_versions": FigureVersion,
+    "figure_checks": FigureCheck,
     "own_paper_lookups": OwnPaperLookup,
     "section_approvals": SectionApproval,
 }
@@ -134,8 +140,7 @@ def unarchive_project(db: Session, project: Project, user: User) -> None:
     audit.record(db, actor=audit.user_actor(user), action="project.unarchived", project_id=project.id, payload={})
 
 
-def _delete_stored_objects(db: Session, project_id: uuid.UUID) -> None:
-    store = get_object_store(get_settings())
+def _queue_file_deletions(db: Session, project_id: uuid.UUID) -> list[uuid.UUID]:
     paths = list(
         db.scalars(select(Source.fulltext_path).where(Source.project_id == project_id, Source.fulltext_path.isnot(None)))
     )
@@ -144,41 +149,33 @@ def _delete_stored_objects(db: Session, project_id: uuid.UUID) -> None:
             select(NoteAttachment.path).join(Note, Note.id == NoteAttachment.note_id).where(Note.project_id == project_id)
         )
     )
-    # `delete` already treats a missing object as done, so any error here is a real storage failure.
-    # It propagates before any row is removed, leaving the project intact so the owner can retry.
-    for path in paths:
-        store.delete(path)
+    paths += list(db.scalars(select(UploadedDocument.storage_key).where(UploadedDocument.project_id == project_id)))
+    return [queue_deletion(db, path, "project_deleted") for path in paths]
 
 
 # Indirect children have no `project_id` column of their own; they are removed by joining through
 # their project-scoped parent, deepest first, before that parent row is deleted by the generic
-# cascade below. By the time this runs, `_append_only_blockers` has already guaranteed
-# `note_revisions`, `document_versions` and `ai_suggestion_events` are empty for this project.
+# cascade below. `note_revisions` and `ai_suggestion_events` need no DELETE: `_append_only_blockers` has
+# already guaranteed that they are empty for this project.
 def _delete_indirect_children(db: Session, project_id: uuid.UUID) -> None:
     db.execute(delete(ClaimEvidence).where(ClaimEvidence.claim_id.in_(select(Claim.id).where(Claim.project_id == project_id))))
     db.execute(delete(NoteAttachment).where(NoteAttachment.note_id.in_(select(Note.id).where(Note.project_id == project_id))))
-    db.execute(delete(NoteRevision).where(NoteRevision.note_id.in_(select(Note.id).where(Note.project_id == project_id))))
-    db.execute(
-        delete(DocumentVersion).where(DocumentVersion.document_id.in_(select(Document.id).where(Document.project_id == project_id)))
-    )
-    db.execute(
-        delete(AiSuggestionEvent).where(
-            AiSuggestionEvent.suggestion_id.in_(select(AiSuggestion.id).where(AiSuggestion.project_id == project_id))
-        )
-    )
     db.execute(delete(SourceExcerpt).where(SourceExcerpt.source_id.in_(select(Source.id).where(Source.project_id == project_id))))
 
 
 # `audit_events` keeps its audit trail even for a deleted project (its `project_id` is a plain
 # indexed column, not an FK, exactly so this can survive); `llm_usage` and `ai_calls` (hashes and outcomes
 # only, no content) outlive a project the same way it outlives an erased user. None is cascaded here.
-_EXCLUDED_FROM_CASCADE = {"audit_events", "llm_usage", "ai_calls", "projects"}
+# The other append-only tables are empty by now, and the runtime database role may not issue a DELETE on
+# them at all, not even one that matches no row (X.301.1).
+_EXCLUDED_FROM_CASCADE = {"llm_usage", "projects", "document_versions", "ai_calls", *_DIRECT_APPEND_ONLY_TABLES}
 
 
-def delete_project(db: Session, project: Project, user: User) -> None:
+def delete_project(db: Session, project: Project, user: User) -> list[uuid.UUID]:
     """Owner-only hard delete. Refuses with `DeletionBlocked` while any append-only-guarded row for
-    this project exists; otherwise removes stored objects via `ObjectStore.delete`, every other row
-    this project owns, and finally the project itself. Commits nothing; the caller commits."""
+    this project exists; otherwise queues its stored files for deletion and removes every other row
+    this project owns, and finally the project itself. Commits nothing; the caller commits and then
+    passes the returned ids to `stored_files.delete_queued`."""
     blockers = _append_only_blockers(db, project.id)
     if blockers:
         raise DeletionBlocked(
@@ -187,7 +184,7 @@ def delete_project(db: Session, project: Project, user: User) -> None:
             + ". Archive the project instead; hard deletion is only possible for a project with no recorded activity."
         )
     project_id, title = project.id, project.title
-    _delete_stored_objects(db, project_id)
+    file_deletions = _queue_file_deletions(db, project_id)
     _delete_indirect_children(db, project_id)
     for table in reversed(Base.metadata.sorted_tables):
         if table.name in _EXCLUDED_FROM_CASCADE or "project_id" not in table.c:
@@ -198,3 +195,4 @@ def delete_project(db: Session, project: Project, user: User) -> None:
         payload={"project_id": str(project_id), "title": title},
     )
     db.delete(project)
+    return file_deletions

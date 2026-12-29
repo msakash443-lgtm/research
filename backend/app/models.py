@@ -1358,6 +1358,23 @@ class UploadedDocument(Timestamped, Base):
     contains_participant_data: Mapped[bool | None] = mapped_column()
 
 
+class StoredFileDeletion(Timestamped, Base):
+    """A stored file nothing refers to any more and that must be deleted (X.300.1). Written in the transaction that
+    drops the reference, and kept with `deleted_at` as the record of the deletion. It has no `project_id` on purpose:
+    it outlives a deleted project."""
+
+    __tablename__ = "stored_file_deletions"
+    __table_args__ = (
+        Index("ix_stored_file_deletions_due", "next_attempt_at", postgresql_where=text("deleted_at IS NULL")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    storage_key: Mapped[str] = mapped_column(String(1000))
+    reason: Mapped[str] = mapped_column(String(40))
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Figure(Timestamped, Base):
     """A figure a project is building (M8.3): a conceptual framework or a methodology flowchart. Its content lives in
     `FigureVersion` rows; this row only names the figure and the document it was drawn from."""

@@ -41,7 +41,7 @@ const SCHEMAS = {
   project: [{ ref: "project:brief", label: "Brief", schema_version: "project:brief@1" }],
 };
 const PAPER = {
-  source_id: "source-1", title: "A paper", extraction_id: null, verified_by_human: false, task_status: null,
+  source_id: "source-1", title: "A paper", extraction_id: null, included: true, verified_by_human: false, task_status: null,
   coverage: { level: "full_text" }, cells: { research_question: { status: "not_extracted", value: null } },
 };
 
@@ -82,6 +82,21 @@ test("verification refuses a different extraction even when the paper matches", 
   await verification.render(root, ctx);
   assert.match(textOf(root), /Extraction changed/);
   assert.equal(button(root, "Verify critical fields"), undefined);
+});
+
+test("a superseded extraction can be opened and is labelled as history", async () => {
+  const earlier = { extraction_id: "old", schema_version: "default@2", was_verified: true, created_at: "2026-12-01T10:00:00Z" };
+  installApi({ papers: [{ ...PAPER, extraction_id: "new", earlier_extractions: [earlier] }] });
+  const root = new FakeNode("div");
+  await evidence.render(root, ctxFor("p1"));
+  const open = button(root, "default@2 · 2026-12-01 · was verified, now replaced");
+  globalThis.fetch = async (path) => {
+    assert.match(path, /\/extractions\/old$/);
+    return { ok: true, status: 200, text: async () => JSON.stringify({
+      fields_json: { research_question: "Old answer" }, evidence_spans: { research_question: { quote: "Old quote" } } }) };
+  };
+  await open.listeners.click();
+  assert.match(textOf(root), /not current evidence.*Old answer.*Old quote/);
 });
 
 // X.293: what the reviewer is shown and what they confirm must be the same file.

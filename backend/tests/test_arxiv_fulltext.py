@@ -108,7 +108,7 @@ def test_a_permitted_cc_license_fetches_and_stores_the_exact_current_version(arx
     assert source["fulltext_access"]["licence"] == "cc-by"
     assert source["fulltext_access"]["license_uri"] == "https://creativecommons.org/licenses/by/4.0/"
     assert source["fulltext_access"]["version"] == "v3"
-    assert source["fulltext_path"] == f"projects/{project_id}/sources/{source_id}/fulltext.pdf"
+    assert source["fulltext_path"].startswith(f"projects/{project_id}/sources/{source_id}/fulltext-")
     assert arxiv.store.get(source["fulltext_path"]) == PDF
     assert source["oa_url"] == f"https://arxiv.org/pdf/{ARXIV_ID}v3"
     events = client_audit(arxiv_world, "source.fulltext_checked")

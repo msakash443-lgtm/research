@@ -24,6 +24,7 @@ from app.models import utcnow
 from app.query_alerts import sweep_due_alerts
 from app.privacy_profile import effective_privacy
 from app.retention import purge_expired_run_snapshots
+from app.stored_files import delete_queued
 from app.task_queue import reap_expired_tasks
 from app.logging_config import configure_logging
 from app.task_runner import run_one_task
@@ -78,6 +79,12 @@ def sweep_run_snapshot_retention() -> int:
         db.close()
 
 
+def sweep_stored_file_deletions() -> int:
+    """Delete stored files whose reference is gone but whose deletion has not succeeded yet (X.300.1)."""
+    with SessionLocal() as db:
+        return delete_queued(db)
+
+
 def _install_shutdown_handlers(stop: threading.Event) -> None:
     """A SIGTERM (deploy, `docker stop`) or SIGINT ends the loop once the task in hand finishes."""
 
@@ -119,6 +126,7 @@ def run_forever(stop: threading.Event | None = None) -> None:
         _run_step("release gated tasks", release_gated_tasks)
         _run_step("sweep due query alerts", sweep_due_query_alerts)
         _run_step("sweep run snapshot retention", sweep_run_snapshot_retention)
+        _run_step("sweep stored file deletions", sweep_stored_file_deletions)
         ran = _run_step("run one task", run_one_task)
         if not ran:
             stop.wait(settings.research_worker_poll_seconds)

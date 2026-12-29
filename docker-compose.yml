@@ -5,6 +5,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-research_ai}
       POSTGRES_USER: ${POSTGRES_USER:-research_ai}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # Terse: the server log leaves out DETAIL lines, which quote the contents of a refused row (X.301.1).
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     ports:
       # X.4.4: loopback only, so the dev database is not reachable from the network.
       - "127.0.0.1:5432:5432"
@@ -16,13 +18,46 @@ services:
       timeout: 5s
       retries: 10
 
+  # X.301.1: creates the restricted role the web and worker sign in as, or sets its password again.
+  runtime-role:
+    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    command: ["psql", "-X", "-f", "/create_runtime_role.sql"]
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-research_ai}
+      PGUSER: ${POSTGRES_USER:-research_ai}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      RUNTIME_ROLE: ${POSTGRES_RUNTIME_USER:-research_ai_app}
+      RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:?set POSTGRES_RUNTIME_PASSWORD in .env}
+    volumes:
+      - ./scripts/create_runtime_role.sql:/create_runtime_role.sql:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Applies migrations as the schema owner, grants the runtime role its privileges, then exits.
+  migrate:
+    build: .
+    command: ["alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    env_file: .env
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:?set ENVIRONMENT in .env (development or production)}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-research_ai}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-research_ai}
+      DATABASE_RUNTIME_ROLE: ${POSTGRES_RUNTIME_USER:-research_ai_app}
+    depends_on:
+      runtime-role:
+        condition: service_completed_successfully
+
   web:
     build: .
     env_file: .env
     environment:
+      # The schema owner's password stays out of the running app; env_file would pass it on.
+      POSTGRES_PASSWORD: ""
+      AUTO_CREATE_SCHEMA: "false"
       # X.105: required, no default; `development` or `production` (copied from .env.example).
       ENVIRONMENT: ${ENVIRONMENT:?set ENVIRONMENT in .env (development or production)}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-research_ai}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-research_ai}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_RUNTIME_USER:-research_ai_app}:${POSTGRES_RUNTIME_PASSWORD:?set POSTGRES_RUNTIME_PASSWORD in .env}@db:5432/${POSTGRES_DB:-research_ai}
       RUN_RESEARCH_INLINE: "false"
       OBJECT_STORAGE_ROOT: /data/objects
     volumes:
@@ -30,8 +65,8 @@ services:
     ports:
       - "127.0.0.1:8000:8080"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
       interval: 15s
@@ -45,15 +80,17 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      POSTGRES_PASSWORD: ""
+      AUTO_CREATE_SCHEMA: "false"
       ENVIRONMENT: ${ENVIRONMENT:?set ENVIRONMENT in .env (development or production)}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-research_ai}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-research_ai}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_RUNTIME_USER:-research_ai_app}:${POSTGRES_RUNTIME_PASSWORD:?set POSTGRES_RUNTIME_PASSWORD in .env}@db:5432/${POSTGRES_DB:-research_ai}
       RUN_RESEARCH_INLINE: "false"
       OBJECT_STORAGE_ROOT: /data/objects
     volumes:
       - object_data:/data/objects
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-m", "app.worker_healthcheck"]
       interval: 30s

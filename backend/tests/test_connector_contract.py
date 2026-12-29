@@ -345,7 +345,7 @@ def _scopus_window_cap():
 
 def _wos_window_cap():
     connector, _ = wos_make(lambda request: {"hits": [wos_hit()], "metadata": {"total": 10000}})
-    page = connector.search(SearchRequest(query="x", limit=50, cursor=str(WOS_MAX_PAGES)))
+    page = connector.search(SearchRequest(query="x", limit=50, cursor=f"{WOS_MAX_PAGES}:50"))
     return page, connector
 
 
