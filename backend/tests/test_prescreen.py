@@ -65,8 +65,14 @@ def rows(world):
         return list(db.scalars(select(ScreeningDecision).where(ScreeningDecision.project_id == uuid.UUID(world["pid"])).order_by(ScreeningDecision.decided_at)))
 
 
+def audit_events(world):
+    """Read from the table: the audit endpoint hides AI judgments on records the caller has not decided (X.335)."""
+    with SessionLocal() as db:
+        return list(db.scalars(select(AuditEvent).where(AuditEvent.project_id == uuid.UUID(world["pid"]))))
+
+
 def audit_actions(world):
-    return [e["action"] for e in world["owner"].get(f"/api/projects/{world['pid']}/audit").json()]
+    return [e.action for e in audit_events(world)]
 
 
 def _revealed_after_deciding(world, source_id):
@@ -411,8 +417,8 @@ def test_a_quote_that_is_not_in_the_record_is_rejected_not_corrected(world):
     result, _ = run(world, [answer("include", "I1", quote="Workload caused burnout in every ward."),
                             answer("include", "I1", quote="Workload was linked to burnout"), answer("maybe", None, quote=None)])
     assert (result.suggested, result.failed) == (2, 1)
-    failure = next(e for e in world["owner"].get(f"/api/projects/{world['pid']}/audit").json() if e["action"] == "screening.ai_failed")
-    assert "evidence quote is not in the record" in failure["payload_json"]["reason"]
+    failure = next(e for e in audit_events(world) if e.action == "screening.ai_failed")
+    assert "evidence quote is not in the record" in failure.payload_json["reason"]
 
 
 def test_the_queue_shows_the_stored_quote_where_it_was_found_and_a_confidence_level(world):
