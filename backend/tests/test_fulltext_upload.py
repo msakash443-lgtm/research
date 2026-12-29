@@ -235,7 +235,7 @@ def test_fulltext_pdf_extraction_runs_off_the_event_loop(monkeypatch):
 
     from app.routers import sources
 
-    real = sources.extract_pdf_text
+    real = sources.read_pdf
     on_event_loop = []
 
     def spy(*args, **kwargs):
@@ -246,7 +246,7 @@ def test_fulltext_pdf_extraction_runs_off_the_event_loop(monkeypatch):
             on_event_loop.append(False)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(sources, "extract_pdf_text", spy)
+    monkeypatch.setattr(sources, "read_pdf", spy)
     client = sign_in("upload-offloop@example.com")
     project_id, source_id = _project_and_source(client)
 

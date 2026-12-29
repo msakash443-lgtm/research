@@ -11,7 +11,7 @@ from app.database import get_db
 from app.gates import new_gates
 from app.dependencies import MANAGE_ROLES, READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.models import AiItemLock, ContextKind, Gate, GateStatus, IdeaBrief, PreregisteredAnalysis, Project, ProjectMember, ProjectRole, ResearchContextItem, ProjectStage, User, utcnow
-from app.object_storage import ObjectStorageError
+from app.stored_files import delete_queued
 from app.schemas import ContextItemCreate, ContextItemRead, ContextItemUpdate, ProjectCreate, ProjectRead, ResearchTypeRead, ResearchTypeUpdate
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -283,15 +283,11 @@ def delete_project_route(
 ):
     """Owner-only hard delete (X.4.7.3, Q23). Refuses with 409 while the project still has any
     append-only-guarded audit/history row (see `app/project_lifecycle.py`); archiving is the
-    normal way to retire a project with real activity."""
+    normal way to retire a project with real activity. Stored files go after the commit; the worker
+    retries any that could not be deleted."""
     try:
-        project_lifecycle.delete_project(db, project, user)
+        file_deletions = project_lifecycle.delete_project(db, project, user)
     except project_lifecycle.DeletionBlocked as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except ObjectStorageError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Stored files could not be deleted; the project was not deleted. Try again.",
-        ) from exc
     db.commit()
+    delete_queued(db, file_deletions)

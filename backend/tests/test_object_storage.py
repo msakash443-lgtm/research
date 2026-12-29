@@ -145,7 +145,9 @@ def test_symlink_escaping_the_root_is_rejected(store, tmp_path):
 
 def test_fulltext_key_shape_and_extension_allow_list():
     project_id, source_id = uuid.uuid4(), uuid.uuid4()
-    assert fulltext_key(project_id, source_id, ".PDF") == f"projects/{project_id}/sources/{source_id}/fulltext.pdf"
+    first, second = (fulltext_key(project_id, source_id, ".PDF") for _ in range(2))
+    assert first.startswith(f"projects/{project_id}/sources/{source_id}/fulltext-") and first.endswith(".pdf")
+    assert first != second  # a deleted file's key is never used again
     with pytest.raises(InvalidObjectKey):
         fulltext_key(project_id, source_id, "exe")
     with pytest.raises(ValueError):
@@ -201,7 +203,7 @@ def test_max_bytes_must_be_positive(tmp_path):
 class _FakeS3Transport(httpx.BaseTransport):
     """A minimal in-memory stand-in for an S3-compatible bucket (path-style): honours `If-None-Match:
     *` on PUT like real S3/MinIO/R2 do, or refuses the header with 501 when `supports_conditional` is
-    False, so both of `S3Store.put`'s code paths can be exercised without a network call."""
+    False."""
 
     def __init__(self, *, supports_conditional: bool = True) -> None:
         self.objects: dict[str, bytes] = {}
@@ -313,19 +315,24 @@ def test_s3_non_bytes_data_is_rejected():
         store.put("a.txt", "text, not bytes")
 
 
-def test_s3_falls_back_to_check_then_put_when_conditional_put_is_unsupported():
-    store = _s3_store(_FakeS3Transport(supports_conditional=False))
-    first = store.put("a.txt", b"same")
-    assert store.put("a.txt", b"same") == first
-    with pytest.raises(ObjectConflict):
-        store.put("a.txt", b"different")
+def test_s3_never_writes_without_the_write_once_condition():
+    transport = _FakeS3Transport(supports_conditional=False)
+    store = _s3_store(transport)
+    with pytest.raises(ObjectStorageError, match="conditional writes"):
+        store.put("a.txt", b"x")
+    assert transport.objects == {}
+    assert [request.headers.get("if-none-match") for request in transport.requests if request.method == "PUT"] == ["*"]
 
 
-def test_s3_conditional_put_disabled_skips_the_conditional_attempt_entirely():
-    transport = _FakeS3Transport(supports_conditional=True)
-    store = _s3_store(transport, conditional_put=False)
-    store.put("a.txt", b"x")
-    assert all("if-none-match" not in request.headers for request in transport.requests)
+def test_s3_connection_failure_is_a_storage_error():
+    class Unreachable(httpx.BaseTransport):
+        def handle_request(self, request):
+            raise httpx.ConnectTimeout("timed out", request=request)
+
+    store = _s3_store(Unreachable())
+    for call in (lambda: store.put("a.txt", b"x"), lambda: store.get("a.txt"), lambda: store.delete("a.txt"), lambda: store.exists("a.txt")):
+        with pytest.raises(ObjectStorageError, match="ConnectTimeout"):
+            call()
 
 
 def test_s3_error_response_never_leaks_the_secret_key():

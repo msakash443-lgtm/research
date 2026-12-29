@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from app.contradictions import detect
 from app.database import SessionLocal
 from app.models import Extraction
+from tests.api_helpers import create_included_source
 from tests.test_evidence_matrix import _world
 
 
@@ -120,7 +121,7 @@ def test_contradictions_route_is_project_scoped_and_empty_without_verified_findi
 
 def test_contradictions_route_returns_a_conflict_for_opposing_verified_findings_from_different_sources():
     client, project, first_source = _world()
-    second_source = client.post(f"/api/projects/{project}/sources", json={"title": "Second paper"}).json()["id"]
+    second_source = create_included_source(client, project, "Second paper")
     for source_id, direction, quote in (
         (first_source, "positive", "Retention rose"),
         (second_source, "negative", "Retention fell"),

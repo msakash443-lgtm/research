@@ -26,7 +26,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import analysis_approval, interpretation
-from app.models import AnalysisRun, Extraction, InterpretationFinding, InterpretationReview, Project
+from app.extraction_verification import current_verified
+from app.models import AnalysisRun, InterpretationFinding, InterpretationReview, Project
 
 GENERATOR = "interpretation-map"
 CONFIRMED = "confirmed"
@@ -52,14 +53,12 @@ def _numeric_leaves(data: Any, prefix: str = "") -> Iterable[tuple[str, str, flo
             yield from _numeric_leaves(value, path)
 
 
-def project_literature_values(db: Session, project_id: uuid.UUID) -> list[interpretation.LiteratureValue]:
-    """Every numeric field of every human-verified extraction (M3.5's evidence table), one value per field."""
-    rows = db.scalars(
-        select(Extraction).where(Extraction.project_id == project_id, Extraction.verified_by_human.is_(True))
-    ).all()
+def project_literature_values(db: Session, project: Project) -> list[interpretation.LiteratureValue]:
+    """Every numeric field of the verified evidence G4 accepts now, one value per field. A superseded extraction or a
+    paper that is no longer included is not compared (X.299.1)."""
     return [
         interpretation.LiteratureValue(source_id=str(row.source_id), extraction_id=str(row.id), field_key=key, value=value)
-        for row in rows
+        for row in current_verified(db, project)
         for key, _path, value in _numeric_leaves(row.fields_json or {})
     ]
 
@@ -82,7 +81,7 @@ def generate_map(db: Session, project: Project, *, actor: str) -> list[Interpret
     one new append-only batch, one `generation` higher than any before it. The caller commits. Raises
     `NoFindings` if no such run has a numeric output yet."""
     runs = analysis_approval.current_runs(db, project)
-    literature = project_literature_values(db, project.id)
+    literature = project_literature_values(db, project)
     batch_id = uuid.uuid4()
     generation = _next_generation(db, project.id)
     rows: list[InterpretationFinding] = []
@@ -199,8 +198,8 @@ def g9_readiness(db: Session, project: Project) -> G9Readiness:
     if unconfirmed:
         return G9Readiness(False, f"{unconfirmed} of {len(batch)} finding(s) in the map have not been confirmed by a person")
     used = {uuid.UUID(ref) for row in batch for ref in row.literature_extraction_ids or []}
-    verified = set(db.scalars(select(Extraction.id).where(Extraction.id.in_(used), Extraction.verified_by_human.is_(True))))
-    if used - verified:
-        return G9Readiness(False, f"{len(used - verified)} extraction(s) the map relies on are no longer verified; "
+    outdated = used - {row.id for row in current_verified(db, project)} if used else used
+    if outdated:
+        return G9Readiness(False, f"{len(outdated)} extraction(s) the map relies on are no longer current verified evidence; "
                                   "verify them again or regenerate the map")
     return G9Readiness(True, "")

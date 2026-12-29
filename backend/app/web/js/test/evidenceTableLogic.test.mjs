@@ -1,7 +1,7 @@
 // Run with: node --test backend/app/web/js/test   (no packages; pytest does not run these)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WATCH_LIMIT_MS, aiExtractionAction, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
+import { WATCH_LIMIT_MS, aiExtractionAction, canVerify, cellStatusText, extractionExclusionPayload, extractionState, manualExtractionAction, matrixNeedsWatching, normalizeOrientation, pollDelayMs, startExtractionLabel, tableLayout } from "../evidenceTableLogic.js";
 
 const matrix = {
   fields: [{ key: "sample" }, { key: "measures" }],
@@ -86,8 +86,16 @@ test("a failed extraction says it can be retried and the start button becomes Re
 test("each task state has its own message and an extraction overrides a stale task state", () => {
   const texts = ["queued", "running", "blocked", "paused", "completed", null].map((task_status) => extractionState({ extraction_id: null, task_status }).text);
   assert.equal(new Set(texts).size, texts.length);
-  assert.equal(extractionState({ extraction_id: "e1", verified_by_human: false, task_status: "failed" }).text, "Needs human review");
-  assert.equal(extractionState({ extraction_id: "e1", verified_by_human: true }).tone, "success");
+  assert.equal(extractionState({ extraction_id: "e1", included: true, verified_by_human: false, task_status: "failed" }).text, "Needs human review");
+  assert.equal(extractionState({ extraction_id: "e1", included: true, verified_by_human: true }).tone, "success");
+});
+
+test("an extraction of a paper no longer included is shown as history and offers no review", () => {
+  const paper = { extraction_id: "e1", included: false, verified_by_human: false };
+  assert.match(extractionState(paper).text, /history/);
+  assert.equal(canVerify(paper), false);
+  assert.equal(canVerify({ ...paper, included: true }), true);
+  assert.match(cellStatusText("history"), /not current/);
 });
 
 test("task states have distinct tones: waiting is informational, blocked and paused need attention", () => {

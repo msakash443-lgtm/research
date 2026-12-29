@@ -55,6 +55,15 @@ Run migrations as a one-off release step from the same image before changing web
 ```text
 alembic -c /app/alembic.ini upgrade head
 ```
+Give this job, and only this job, the schema owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE`; see
+[Database roles](#database-roles).
+
+**Stop every worker before applying migration `20261228_0124`**, and start only workers of the new release after it. With
+Compose, run `docker compose stop worker` before `docker compose up`. A worker of an older release doesn't number the
+tasks it finishes, so the n8n notification feed never reports them, and nothing numbers them later. The same happens if
+you roll the worker back to an older image after this migration. A worker told to stop finishes the task in hand first;
+wait until it has exited. If the platform kills it before that, the task counts as a failed attempt once its lease
+expires, and is retried if it has attempts left.
 
 Never rely on `Base.metadata.create_all()` in production. Set `AUTO_CREATE_SCHEMA=false`.
 `/health` stays live even if PostgreSQL is unavailable. `/ready` returns HTTP 503 and the worker
@@ -73,7 +82,7 @@ Place all secrets in the platform's secret manager—not in `.env`, container la
 
 ```dotenv
 ENVIRONMENT=production
-DATABASE_URL=postgresql+psycopg://<least-privilege-user>:<password>@<private-host>:5432/<database>?sslmode=require
+DATABASE_URL=postgresql+psycopg://<runtime-role>:<password>@<private-host>:5432/<database>?sslmode=require
 SESSION_SECRET=<random-32-or-more-character-secret>
 PUBLIC_ORIGIN=https://research.example.com
 ALLOWED_HOSTS=["research.example.com"]
@@ -129,7 +138,8 @@ The application refuses to start in production (`ENVIRONMENT=production`) if:
 
 | Secret | Needed by | Notes |
 | --- | --- | --- |
-| `DATABASE_URL` (contains the DB password) | web, worker, migration job | Least-privilege application user. |
+| `DATABASE_URL` of the runtime role | web, worker | Row access only; see [Database roles](#database-roles). |
+| `DATABASE_URL` of the schema owner | migration job only | Never give it to the web or worker. |
 | `SESSION_SECRET` | web | Rotating it signs every user out. |
 | `GOOGLE_CLIENT_SECRET` | web | |
 | `LLM_API_KEY` | worker (and web only if `RUN_RESEARCH_INLINE=true`) | Set provider-side spend limits too. |
@@ -239,14 +249,107 @@ Google Scholar is optional in the vendored service. On a deployment intentionall
 
 All four historical checks above are closed. Keep `ARC_RETRIEVAL_ENABLED=false` until the current ARC review gates on the task board are closed and the owner approves enablement. Upgrade both deployments while ARC is disabled: the worker requires the service to distinguish completed retrieval, zero hits, partial results, and failure. Verify that contract before enabling retrieval; `/api/health` alone does not verify it.
 
+## Stored files: consistency and repair
+
+A stored file is never replaced, and its key is never used again. Withdrawing a PDF, deleting a project or erasing an account saves the change first and deletes the files after. If that fails, the worker tries again after 2 minutes, then at growing intervals of up to an hour. The web and worker services therefore need the same `OBJECT_STORAGE_*` settings.
+
+Run this from `backend/`, with the web service's environment, after a restore and whenever files seem to be missing:
+
+```bash
+python -m app.storage_check
+```
+
+It changes nothing. Exit status 0 means nothing was found, 1 means something needs repair, 2 means the check could not be completed.
+
+- `MISSING source <id> <key>`: restore the file under the same key from a storage backup. Without one, withdraw the source's full text and upload the PDF again; extractions of it then need a new review.
+- `MISSING uploaded_document` or `MISSING note_attachment`: restore the file from a storage backup. Without one, withdraw the uploaded document and upload it again; a note's photo or recording is lost.
+- `DELETION FAILING <id> <reason>`: withdrawn or erased content is still in storage. Fix the storage access; the worker then deletes the file.
+
+Before using an S3-compatible service, run `python -m app.storage_check --test-write-once`. It writes and removes one small test file to prove the service refuses to replace a file. A service without conditional writes (`If-None-Match`) can't be used. On a bucket with versioning or object lock, deleted files stay as old versions until the bucket's lifecycle rule removes them.
+
+## Document parsing limits
+
+The API and the worker read each PDF or DOCX in a separate, short-lived process with fixed limits. A file that goes over one is refused, and the message names the setting. A parser that crashes or can't start gives a 503 in the API; a worker task is retried.
+
+| Setting | Default | Limits |
+|---|---|---|
+| `DOCUMENT_PARSE_TIMEOUT_SECONDS` | 60 | Time for one file. Also the longest wait for a free slot. |
+| `DOCUMENT_PARSE_MEMORY_MB` | 1024 | Memory for one file, at least 256. |
+| `DOCUMENT_PARSE_MAX_OUTPUT_BYTES` | 33554432 | Size of the extracted text. |
+| `DOCUMENT_PARSE_MAX_CONCURRENT` | 2 | Files read at once, per API or worker process. |
+
+- **Memory:** give each API and worker process up to `DOCUMENT_PARSE_MAX_CONCURRENT × DOCUMENT_PARSE_MEMORY_MB` (2 GB by default) on top of its own needs. If the host has less, lower these values; otherwise the host may stop the whole container.
+- **Reuse:** each process keeps up to 64 MB of extracted text in memory, so reading the same file again is fast. The text of a withdrawn file is no longer shown, but it can stay in memory until newer texts replace it or the process restarts.
+- **Not a sandbox:** the parser gets no secrets in its environment, but it runs as the same user as the application and is not cut off from the network.
+- **Platforms:** the limits work on Linux and Windows. Where the system refuses to set them, no file is parsed.
+
 ## Database and network
 
 - Use managed PostgreSQL with automated backups and point-in-time recovery enabled.
-- Create a dedicated least-privilege application user; do not use the database administrator account.
+- Use separate roles for migrations and for the application (next section); do not use the database administrator account for either.
 - Restrict database ingress to the web/worker service identity or private network. Do not give it a public IP.
 - Require TLS from the application to the database.
-- Test a restore before relying on backups.
+- Test a restore before relying on backups (see "Restore test").
 - pgvector is available in the development image, but no vector index is needed for this MVP. Introduce it only when an evaluated retrieval use case requires it.
+
+### Database roles
+
+| Role | Used by | Can |
+| --- | --- | --- |
+| Schema owner | migration job | Create and change tables, functions and triggers. |
+| Runtime role | web and worker | Read, add, change and delete rows. In append-only tables such as `audit_events`: read and add only. |
+
+The runtime role owns nothing, so a compromised web or worker process cannot change the schema or remove the triggers that protect the audit log.
+
+Set it up once, using a database that only this application uses:
+
+1. Keep the role that already owns the tables as the schema owner; for a new installation, create a role that owns the database.
+2. Create the runtime role with psql 15 or newer, signed in as a role that may create roles. Run it again to change the password.
+
+   ```bash
+   RUNTIME_ROLE=research_ai_app RUNTIME_PASSWORD=<password> psql -X -h <host> -U <admin> -d <database> -f scripts/create_runtime_role.sql
+   ```
+
+3. Give the migration job the owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE=research_ai_app`. Every `alembic upgrade head` then sets the role's privileges in the same transaction as the migrations, so new tables are covered. It also takes the right to create tables and temporary tables away from all other roles in this database.
+4. Give the web and worker the runtime role's `DATABASE_URL`.
+5. Run `python -m app.database_roles` from `backend/` with the web service's environment. Exit status 0 means the role is restricted, 1 lists what is wrong, 2 means the check could not be completed.
+
+A migration stops, and changes nothing, if the runtime role is missing, is a superuser, has `CREATEROLE`, or owns or can act as the owner of any part of the schema. Without `DATABASE_RUNTIME_ROLE`, no privileges are granted, and a runtime role cannot use tables added by that migration.
+
+### Data in database errors
+
+The application's logs and saved task errors never contain the values of a failed database write: they keep the statement, the constraint name and the error type. The database server writes its own log. Set `log_error_verbosity = terse` there so it leaves out the contents of refused rows, and keep `log_parameter_max_length_on_error = 0` (the default). A value PostgreSQL cannot convert can still appear in the server's log, so restrict access to it.
+
+## Restore test
+
+`python -m app.restore_check` proves that a restored copy holds the same rows, tables, triggers, sequences and stored files as the original. It only reads; you make and restore the backup with the provider's tools. Run it from `backend/` before the first real use, after changing how backups are made, and at the interval you set.
+
+1. Stop the web and worker services of the original, so that nothing changes between the next two steps. The original must hold at least one stored file.
+2. With the original's environment, record what it holds, then take the backup of the database and of the storage bucket. Start the services again.
+
+   ```bash
+   python -m app.restore_check capture --output manifest.json
+   ```
+
+3. Restore both into a **disposable** database and a separate bucket or folder. With PostgreSQL's own tools, of the same major version as the server (`pg_restore` 17 or newer fails on a PostgreSQL 16 server):
+
+   ```bash
+   pg_dump -Fc -f backup.dump <original database URL>
+   pg_restore --exit-on-error --no-owner --no-privileges -d <disposable database URL> backup.dump
+   ```
+
+   Do not start the web or worker on the copy with the original's storage settings: the worker would delete files there.
+4. With `DATABASE_URL` and `OBJECT_STORAGE_*` naming the copy, compare. Use a database role that may read every table.
+
+   ```bash
+   python -m app.restore_check verify --manifest manifest.json --operator <who> --backup <backup ID> --output report.json
+   ```
+
+5. Keep `report.json` with the release record, then delete the copy and the dump: they hold research data.
+
+Exit status 0 means the copy matches, 1 lists what is missing or different, 2 means the check could not be completed. It refuses to compare the original with itself, and never replaces an existing manifest or report. The files hold counts, hashes, schema names and storage keys, not row contents.
+
+The report does not cover database privileges, secrets, encryption of the backup, or how long a restore takes. In a real recovery, also run the migration job, `python -m app.database_roles` and `python -m app.storage_check`. A passing report is evidence for the person who accepts the restore, not the acceptance itself.
 
 ## OAuth and browser security
 
@@ -333,12 +436,15 @@ These records contain no email, user ID, client address, OAuth provider error te
 ## Release checklist
 
 1. Run `pytest -q` and build the container image.
-2. Apply the database migration as a release job. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
+2. If the release includes migration `20261228_0124`, stop all workers first (see "Build one image"). Apply the database migration as a release job, with the schema owner's `DATABASE_URL` and `DATABASE_RUNTIME_ROLE` set. After it, run `python -m app.database_roles` with the web service's environment and confirm it exits with 0. CI applies every migration to a real PostgreSQL (upgrade, `alembic check`, full downgrade and upgrade again) and runs the task-queue concurrency tests there (plan X.1.1); still apply new migrations to a staging copy of the production database first, since CI starts from an empty database.
 3. Deploy one web service and one worker service from the same image.
 4. Configure health checks: `/health` for web liveness, `/ready` for web/schema readiness, and the Compose worker check for worker PID-1 identity plus schema readiness.
 5. Verify Google sign-in and sign-out on the HTTPS domain.
 6. Create a test project, save a source excerpt, and start one research run.
 7. Confirm that the worker completes the run and that a model error is safely shown without leaking credentials.
+   Run `python -m app.storage_check --test-write-once` and confirm it exits with 0 (see "Stored files: consistency and repair").
+   Confirm there is a passing restore report for the current way of making backups (see "Restore test").
+   From a source checkout's `backend/`, with the deployment's `LLM_*`, `LOCAL_LLM_*`, `EXTRACTION_LOCAL_LLM_*` and `PRESCREEN_MIN_CONFIDENCE`, run `python -m evals.release_check`. It lists, for each AI step that has a quality target, whether the deployed model was evaluated on approved gold data (`backend/evals/README.md`). While it reports `NOT MEASURED` or `FAILED`, do not call that step's quality accepted. The owner decides whether to release; record the decision.
 8. Set cost/usage alerts at the LLM provider and platform levels.
    If ARC retrieval is enabled: check `GET /api/health` on the ARC service, then start one run with retrieval ticked and confirm the new sources appear as "Auto-retrieved, unverified".
 9. Enable application/platform error logging with redaction for secrets and source content.

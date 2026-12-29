@@ -15,7 +15,8 @@ from app.dependencies import READ_ROLES, project_access
 from app.evidence_matrix import build, csv_bytes, xlsx_bytes
 from app.contradictions import detect
 from app.extraction_schema import SchemaError
-from app.fulltext import FullTextError, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullTextError
 from app.models import Extraction, Project, Source
 from app.object_storage import ObjectStorageError, get_object_store
 
@@ -79,8 +80,8 @@ def source_text(
         raise HTTPException(404, "Source text not found")
     try:
         settings = get_settings()
-        fulltext = extract_pdf_text(get_object_store(settings).get(source.fulltext_path),
-                                    max_pages=settings.fulltext_max_pages)
+        fulltext = read_pdf(get_object_store(settings).get(source.fulltext_path),
+                            max_pages=settings.fulltext_max_pages)
     except (ObjectStorageError, FullTextError) as exc:
         raise HTTPException(409, "Stored source text is unavailable") from exc
     matches = fulltext.find_quote(span["quote"], page=span.get("page"), section=span.get("section"))

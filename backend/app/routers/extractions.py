@@ -29,7 +29,8 @@ from app.config import get_settings
 from app.extraction_schema import SchemaError, check_extraction, schema_version
 from app.extraction_spans import check_evidence_spans
 from app.extraction_verification import EXTRACTION_KIND, current_rows, schema_for_row, stored_pdf_sha256
-from app.fulltext import FullText, FullTextError, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullText, FullTextError
 from app.models import Artifact, Extraction, Gate, GateCode, GateStatus, Project, ProjectStage, Source, Task, TaskStatus, User, utcnow
 from app.object_storage import ObjectStorageError, get_object_store
 from app.screening import included_sources
@@ -116,7 +117,7 @@ def _stored_fulltext(source: Source) -> FullText:
     try:
         settings = get_settings()
         pdf = get_object_store(settings).get(source.fulltext_path)
-        return extract_pdf_text(pdf, max_pages=settings.fulltext_max_pages)
+        return read_pdf(pdf, max_pages=settings.fulltext_max_pages)
     except ObjectStorageError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

@@ -6,12 +6,12 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import audit, erasure, main, task_runner
+from app import audit, main, stored_files, task_runner
 from app.agent import executor
 from app.config import get_settings
 from app.database import SessionLocal
 from app.logging_config import LOG_FORMAT, configure_logging
-from app.models import Note, NoteAttachment, NoteKind, NoteStatus, utcnow
+from app.models import Note, NoteAttachment, NoteKind, NoteStatus, StoredFileDeletion, utcnow
 from app.object_storage import ObjectStorageError
 
 
@@ -96,14 +96,16 @@ def test_a_storage_failure_while_erasing_an_unfiled_note_attachment_is_logged_an
         def delete(self, key):
             raise ObjectStorageError("S3 DELETE failed: 503")
 
-    monkeypatch.setattr(erasure, "get_object_store", lambda settings: StorageDown())
+    monkeypatch.setattr(stored_files, "get_object_store", lambda settings: StorageDown())
 
     response = client.post("/api/auth/erase-account", json={"confirm_email": "log-erase@example.com"})
 
     assert response.status_code == 204
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "during account erasure" in r.getMessage()]
-    assert warnings == [f"Could not delete stored object for note attachment {attachment_id} during account erasure"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "Could not delete stored file" in r.getMessage()]
     with SessionLocal() as db:
+        deletion = db.query(StoredFileDeletion).one()
+        assert deletion.storage_key == f"notes/{owner_id}/{note_id}/photo.png" and deletion.deleted_at is None
+        assert len(warnings) == 1 and str(deletion.id) in warnings[0]
         assert db.get(NoteAttachment, attachment_id) is None
         assert db.get(Note, note_id).body == ""
 

@@ -23,16 +23,29 @@ def test_password_has_no_known_fallback():
     assert "POSTGRES_PASSWORD:?" in text
 
 
-def test_every_service_that_uses_the_password_requires_it():
+def test_every_service_that_uses_a_database_password_requires_it():
     services = _compose()["services"]
-    for name in ("db", "web", "worker"):
-        env = services[name].get("environment", {})
-        password_entries = [value for value in env.values() if "POSTGRES_PASSWORD" in str(value)]
-        if name == "db":
-            assert env["POSTGRES_PASSWORD"].startswith("${POSTGRES_PASSWORD:?")
-        else:
-            assert password_entries, f"{name} should build its DATABASE_URL from POSTGRES_PASSWORD"
-            assert all(":?" in str(value) for value in password_entries), name
+    assert services["db"]["environment"]["POSTGRES_PASSWORD"].startswith("${POSTGRES_PASSWORD:?")
+    assert "${POSTGRES_PASSWORD:?" in services["migrate"]["environment"]["DATABASE_URL"]
+    for name in ("web", "worker"):
+        assert "${POSTGRES_RUNTIME_PASSWORD:?" in services[name]["environment"]["DATABASE_URL"], name
+
+
+def test_web_and_worker_never_receive_the_schema_owner_password():
+    # X.301.1: `env_file: .env` would hand them POSTGRES_PASSWORD, so it is blanked.
+    services = _compose()["services"]
+    for name in ("web", "worker"):
+        env = dict(services[name]["environment"])
+        assert env.pop("POSTGRES_PASSWORD") == "", name
+        assert not [value for value in env.values() if "${POSTGRES_PASSWORD" in str(value)], name
+
+
+def test_web_and_worker_wait_for_the_migration_that_grants_their_role():
+    services = _compose()["services"]
+    for name in ("web", "worker"):
+        assert services[name]["depends_on"]["migrate"] == {"condition": "service_completed_successfully"}, name
+        role = services["migrate"]["environment"]["DATABASE_RUNTIME_ROLE"]
+        assert f"//{role}:" in services[name]["environment"]["DATABASE_URL"], name
 
 
 def test_web_is_published_on_loopback_only():
