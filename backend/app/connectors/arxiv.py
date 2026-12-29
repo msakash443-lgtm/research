@@ -109,6 +109,12 @@ def _text(node: ET.Element | None, limit: int) -> str | None:
 
 def parse_feed(xml: str) -> tuple[list[PaperRecord], int | None]:
     """(records, reported total) from an Atom reply. Entries that can't be represented (no title) are skipped."""
+    records, total, _ = _parse_feed(xml)
+    return records, total
+
+
+def _parse_feed(xml: str) -> tuple[list[PaperRecord], int | None, int]:
+    """As `parse_feed`, plus how many entries the reply held, skipped ones included: paging counts those."""
     head = xml[:4096].lower()
     if "<!doctype" in head or "<!entity" in xml.lower():
         raise ConnectorError("arxiv: reply contained a DOCTYPE or ENTITY declaration and was refused")
@@ -119,7 +125,8 @@ def parse_feed(xml: str) -> tuple[list[PaperRecord], int | None]:
     total_node = root.find("os:totalResults", _NS)
     total = int(total_node.text) if total_node is not None and (total_node.text or "").strip().isdigit() else None
     records: list[PaperRecord] = []
-    for entry in root.findall("a:entry", _NS)[:MAX_ENTRIES]:
+    entries = root.findall("a:entry", _NS)[:MAX_ENTRIES]
+    for entry in entries:
         entry_id = _text(entry.find("a:id", _NS), 300) or ""
         if "/api/errors" in entry_id:
             raise ConnectorError("arxiv: the search was rejected (" + (_text(entry.find("a:summary", _NS), 200) or "no detail") + ")")
@@ -154,7 +161,7 @@ def parse_feed(xml: str) -> tuple[list[PaperRecord], int | None]:
                 quality_flags=("preprint",) + (() if abstract else ("no_abstract",)),
             )
         )
-    return records, total
+    return records, total, len(entries)
 
 
 class ArxivConnector(ConnectorBase):
@@ -178,9 +185,9 @@ class ArxivConnector(ConnectorBase):
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
-        records, total = parse_feed(self._http.get_text("/query", params))
-        nxt = start + len(records)
-        more = bool(records) and (total is None or nxt < total)
+        records, total, entries = _parse_feed(self._http.get_text("/query", params))
+        nxt = start + entries
+        more = entries > 0 and (total is None or nxt < total)
         return SearchPage(records=tuple(records), total=total, next_cursor=str(nxt) if more else None)
 
     def get_by_id(self, external_id: str) -> PaperRecord | None:

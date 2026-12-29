@@ -2,7 +2,7 @@
 
 `run_search` sends a `BooleanQuery` to one connector and stores a `SearchQuery` row: the exact
 string sent, the filters, when it ran, how it was counted and which records came back.
-`rerun_search` repeats a stored search with the **same string and filters** as the next version,
+`rerun_search` repeats a stored search with the **same string, filters and result cap** as the next version,
 so two runs can be compared (M1.14.1).
 
 Rules this module keeps:
@@ -43,7 +43,7 @@ from app.config import get_settings
 from app.connectors.access import is_enabled
 from app.connectors.base import Connector, ConnectorError, PaperRecord, SearchRequest
 from app.dedupe import DedupeRecord, doi_key, group_duplicates, work_key
-from app.models import SOURCE_ORIGIN_RETRIEVED, Project, ProjectStage, SearchQuery, Source
+from app.models import SOURCE_ORIGIN_RETRIEVED, Project, ProjectStage, SearchQuery, Source, Task
 from app.search_query import BooleanQuery
 from app.search_limits import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS
 
@@ -54,6 +54,7 @@ from app.source_gate_guard import require_open_corpus
 SEARCH_RUN_KIND = "search_run"  # artifact kind for one completed search (X.42)
 
 PAGE_SIZE = 100
+MAX_EMPTY_PAGES = 10  # in a row; a service that keeps promising more without a usable record is given up on
 
 
 class SearchError(ValueError):
@@ -83,12 +84,17 @@ def _collect(connector: Connector, text: str, filters: dict[str, Any], max_resul
     OpenAlex's "API key required for cursor paging" once a key-less caller goes past page 1, X.166)
     keeps the records already collected instead of discarding them: `truncated` is set and
     `stopped_early` names why, so the caller can record it as a caveat.
+
+    Only a missing `next_cursor` ends the results: a page can be empty because none of its records could be
+    represented. A repeated cursor or `MAX_EMPTY_PAGES` empty pages in a row stop the search early, as above.
     """
     search = getattr(connector, "boolean_search", None) or connector.search
     records: list[PaperRecord] = []
     cursor: str | None = None
     total: int | None = None
     page_number = 0
+    empty_pages = 0
+    used_cursors: set[str] = set()
     while True:
         page_number += 1
         try:
@@ -104,11 +110,15 @@ def _collect(connector: Connector, text: str, filters: dict[str, Any], max_resul
         records.extend(page.records)
         if len(records) > max_results:  # a page may hold more than asked for (S2 bulk pages hold 1,000)
             return records[:max_results], total, True, None
-        if not page.records or page.next_cursor is None:
+        if page.next_cursor is None:
             return records, total, bool(getattr(connector, "last_search_capped", False)), None
         if len(records) >= max_results:
             return records[:max_results], total, True, None
+        empty_pages = 0 if page.records else empty_pages + 1
+        if page.next_cursor in used_cursors or empty_pages >= MAX_EMPTY_PAGES:
+            return records, total, True, f"{connector.name} stopped paging after page {page_number}: no further usable records were returned"
         cursor = page.next_cursor
+        used_cursors.add(cursor)
 
 
 def _summarise(records: list[PaperRecord]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -257,6 +267,7 @@ def _execute(
     results, counts = _summarise(records)
     counts["reported_total"] = total
     counts["truncated"] = truncated
+    counts["max_results"] = max_results  # a re-run repeats this cap
     counts["cache_bypassed"] = True
     counts["skipped_records"] = int(getattr(connector, "skipped_records", 0) or 0)
     run_at = datetime.now(timezone.utc)
@@ -329,6 +340,19 @@ def run_search(
     )
 
 
+def _original_cap(db: Session, latest: SearchQuery) -> int:
+    """The result cap to repeat. Runs saved before it was recorded (X.299.2) take it from the search's first task."""
+    recorded = (latest.counts or {}).get("max_results")
+    if recorded is None:
+        recorded = db.scalar(
+            select(Task.payload["max_results"].as_integer()).where(
+                Task.project_id == latest.project_id, Task.type == SEARCH_RUN_KIND,
+                Task.payload["search_id"].as_string() == str(latest.search_id), Task.payload["version"].as_integer() == 1,
+            ).limit(1)
+        )
+    return recorded or DEFAULT_MAX_RESULTS
+
+
 def rerun_search(
     db: Session,
     *,
@@ -336,11 +360,9 @@ def rerun_search(
     actor: str,
     connector: Connector,
     search_id: uuid.UUID,
-    max_results: int = DEFAULT_MAX_RESULTS,
     version: int | None = None,
 ) -> SearchQuery:
     """Repeat a stored search, unchanged, as its next version (or as `version`, which a queued re-run fixed up front)."""
-    _check(connector, max_results)
     latest = db.scalar(
         select(SearchQuery)
         .where(SearchQuery.project_id == project.id, SearchQuery.search_id == search_id)
@@ -349,6 +371,8 @@ def rerun_search(
     )
     if latest is None:
         raise SearchError("Unknown search")
+    max_results = _original_cap(db, latest)
+    _check(connector, max_results)
     if latest.database != connector.name:
         raise SearchError(f"Search was run on '{latest.database}', not '{connector.name}'")
     refusal = rerun_refusal(latest)

@@ -24,6 +24,7 @@ def export_replication_package(
     """Every project table as JSON + CSV, PRISMA counts and a manifest of file hashes (see `app/replication_export.py`).
     Owner only (owner decision 2026-10-19, M2.3.2/M2.3.3): the package includes per-reviewer screening
     decisions and reasons, which a dual-screen reviewer must not see for records they haven't decided.
+    The AI's screening judgments are withheld even from the owner for records they haven't decided (X.224, X.298.3).
     The export is recorded in the audit trail after it is built."""
     actor = audit.user_actor(user)
     exported_at = utcnow()

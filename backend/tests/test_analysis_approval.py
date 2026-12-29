@@ -7,10 +7,11 @@ from sqlalchemy import select
 
 from app import analysis_runner
 from app.database import SessionLocal
+from app.exit_conditions import ec_13_2
 from app.models import AuditEvent, GateCode, Project, ProjectStage
 from app.routers import analysis_plan as router_module
 from gate_helpers import approve_earlier_gates
-from tests.api_helpers import create_project, sign_in
+from tests.api_helpers import create_project, insert_analysis_run, sign_in
 from tests.test_analysis_run_api import DIGEST, _local_python, _settings
 
 CSV = "x,y\n1,2\n2,4\n3,7\n"
@@ -136,6 +137,60 @@ def test_a_result_is_discarded_when_g8_changes_while_the_script_runs(monkeypatch
     assert client.get(f"{base}/analysis-plans/{plan_id}/runs").json() == []
     with SessionLocal() as db:
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "analysis.run_discarded")) is not None
+
+
+def test_a_manuscript_number_from_a_run_before_reapproval_is_flagged_and_blocks_export():
+    client, base = _analysis_project()
+    plan_id = _locked_plan(client, base, _dataset(client, base))
+    _approve_g8(client, base)
+    _set_stage(base, ProjectStage.plan_locked)
+    old = _run_plan(client, base, plan_id).json()["id"]
+    variant = client.post(f"{base}/analysis-plans/{plan_id}/runs/{old}/robustness",
+                          json={"kind": "alternative_spec", "drop_variable": "y"})
+    assert variant.status_code == 201, variant.text
+    old_variant = variant.json()["compare_run_id"]
+    section = client.post(f"{base}/documents", json={"title": "Results", "position": 0}).json()["id"]
+
+    def offered():
+        return {option["analysis_run_id"] for option in client.get(f"{base}/documents/numbers").json()}
+
+    def save(number, *run_ids):
+        body = [{"type": "stat", "attrs": {"analysis_run_id": run_id, "path": "descriptives.x.mean"}} for run_id in run_ids]
+        return client.post(f"{base}/documents/{section}/versions", json={
+            "base_number": number, "client_save_id": f"save-{number}",
+            "content_json": {"type": "doc", "content": [{"type": "paragraph", "content": body}]},
+        })
+
+    def findings():
+        return {(f["kind"], f["subject"]) for f in client.get(f"{base}/documents/{section}/link-check").json()["findings"]}
+
+    export = f"{base}/manuscript/export?format=md"
+    assert offered() == {old, old_variant}  # a robustness result may be reported too
+    assert save(0, old, old_variant).status_code == 201
+    assert findings() == set() and client.get(export).status_code == 200
+
+    _reenter(client, base)
+    _approve_g8(client, base)
+    fresh = _run_plan(client, base, plan_id).json()["id"]
+    assert offered() == {fresh}
+    superseded = {("superseded_number", f"{run_id}:descriptives.x.mean") for run_id in (old, old_variant)}
+    assert findings() == superseded
+    refused = client.get(export)
+    assert refused.status_code == 409
+    assert {(item["kind"], item["subject"]) for item in refused.json()["detail"]["citations"]} == superseded
+    with SessionLocal() as db:
+        condition = ec_13_2(db, db.get(Project, uuid.UUID(base.rsplit("/", 1)[1])))
+        assert condition.met is False and "2 number(s)" in condition.message
+
+    assert save(1, old, fresh).status_code == 201  # a section with an old number can still be edited
+    assert save(2, fresh).status_code == 201
+    assert findings() == set() and client.get(export).status_code == 200
+
+
+def test_numbers_of_every_run_count_where_the_research_type_has_no_g8():
+    client, base = _analysis_project("qualitative")
+    run = insert_analysis_run(base.rsplit("/", 1)[1], {"mean": 2.5}, under_g8=False)
+    assert client.get(f"{base}/documents/numbers").json() == [{"analysis_run_id": run, "path": "mean", "value": 2.5}]
 
 
 def test_a_robustness_variant_is_neither_a_formal_run_nor_part_of_the_g9_map():

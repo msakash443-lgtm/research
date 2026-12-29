@@ -3,7 +3,7 @@ import hashlib
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import event, select, Boolean, CheckConstraint, Date, ForeignKeyConstraint, and_, or_, DateTime, Enum, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, false, func, text
+from sqlalchemy import event, select, BigInteger, Boolean, CheckConstraint, Date, ForeignKeyConstraint, and_, or_, DateTime, Enum, Float, ForeignKey, Index, Integer, JSON, Sequence, String, Text, UniqueConstraint, false, func, text
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -1789,6 +1789,9 @@ class TaskStatus(str, enum.Enum):
     paused = "paused"
 
 
+TASK_EVENT_SEQ = Sequence("task_event_seq", data_type=BigInteger, metadata=Base.metadata)
+
+
 class Task(Timestamped, Base):
     """A unit of background work for the general task queue (replaces the single-purpose run queue).
 
@@ -1806,6 +1809,8 @@ class Task(Timestamped, Base):
         Index("ix_tasks_claim", "status", "created_at"),
         # Serves the worker's cleanup sweep; almost always empty.
         Index("ix_tasks_cleanup_due", "cleanup_due_at", postgresql_where=text("cleanup_due_at IS NOT NULL")),
+        # Serves the notification feed: a project's ended tasks after a cursor.
+        Index("uq_tasks_project_event_seq", "project_id", "event_seq", unique=True),
         CheckConstraint("max_attempts >= 1", name="ck_tasks_max_attempts_positive"),
         CheckConstraint("status != 'blocked' OR blocked_by_gate IS NOT NULL", name="ck_tasks_blocked_names_gate"),
     )
@@ -1822,6 +1827,8 @@ class Task(Timestamped, Base):
     run_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # retry backoff: not claimable before this
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set when the current attempt is claimed (X.7.1)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set when the task completes or fails for good (X.7.1)
+    # Where the ended task stands in its project's notification feed. Set with `finished_at`, by `app/task_events.py` (X.298.1).
+    event_seq: Mapped[int | None] = mapped_column(BigInteger)
     # Set only while a failed task's cleanup (its type's `on_failure`) still has to be tried again, from this time on (X.295.3).
     cleanup_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     blocked_by_gate: Mapped[GateCode | None] = mapped_column(Enum(GateCode, name="gate_code"))
@@ -1843,6 +1850,8 @@ class N8nNotificationToken(Timestamped, Base):
     name: Mapped[str] = mapped_column(String(100))
     token_hash: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[str] = mapped_column(String(100))
+    # The feed starts after this `Task.event_seq`, so a new token does not report older tasks.
+    events_after_seq: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class ArtifactStatus(str, enum.Enum):

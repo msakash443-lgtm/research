@@ -8,7 +8,8 @@ from sqlalchemy import select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Source, SourceExcerpt
+from app.models import Project, Source, SourceExcerpt, excerpt_hash
+from app.workspace_ai_task import project_excerpts
 
 
 @pytest.fixture
@@ -190,6 +191,46 @@ def test_merged_sources_are_left_out_of_the_prompt(world, fake_llm):
     assert r.status_code == 202
     user = json.loads(fake_llm.requests[0].content)["messages"][1]["content"]
     assert user.count("<<<SOURCE [S") == 1
+
+
+def test_a_merged_in_discovery_excerpt_reaches_no_model_as_evidence_until_a_person_verifies_it(world, fake_llm):
+    c, pid = world
+    kept = add(c, pid, title="Remote work and output", doi="10.1234/one", evidence_excerpt="Checked quote.")
+    assert c.post(f"/api/projects/{pid}/sources/{kept}/verify").status_code == 200
+    with SessionLocal() as db:
+        found = Source(project_id=uuid.UUID(pid), title="Remote work and output", doi="10.1234/one", source_type="web", origin="retrieved")
+        found.excerpts = [SourceExcerpt(content="Unchecked claim.", content_hash=excerpt_hash("Unchecked claim."), created_by="agent:arc-retrieval")]
+        db.add(found)
+        db.commit()
+        discovery = str(found.id)
+    merged = merge(c, pid, [kept, discovery], keep=kept)
+    assert merged.status_code == 200 and merged.json()["metadata_verified"]  # the case that matters: the source stays verified
+
+    def prompt():
+        assert c.post(f"/api/projects/{pid}/research-runs", json={"question": "What does the evidence say?"}).status_code == 202
+        return json.loads(fake_llm.requests[-1].content)["messages"][1]["content"]
+
+    before = prompt()
+    assert "Checked quote." in before and "Unchecked claim." not in before
+    assert c.post(f"/api/projects/{pid}/sources/{kept}/verify").status_code == 200  # a person confirms what is there now
+    assert "Unchecked claim." in prompt()
+
+
+def test_the_side_panel_does_not_call_a_merged_in_excerpt_verified(world):
+    c, pid = world
+    kept = add(c, pid, title="Remote work and output", doi="10.1234/one")
+    assert c.post(f"/api/projects/{pid}/sources/{kept}/verify").status_code == 200
+    other = add(c, pid, title="Remote work and output", doi="10.1234/one", evidence_excerpt="Unchecked claim.")
+    assert merge(c, pid, [kept, other], keep=kept).json()["metadata_verified"]
+
+    def label():
+        with SessionLocal() as db:
+            [excerpt] = project_excerpts(db, db.get(Project, uuid.UUID(pid)))
+            return excerpt.text, excerpt.verified
+
+    assert label() == ("Unchecked claim.", False)
+    assert c.post(f"/api/projects/{pid}/sources/{kept}/verify").status_code == 200
+    assert label() == ("Unchecked claim.", True)
 
 
 def test_without_a_verified_source_the_oldest_is_kept(world):

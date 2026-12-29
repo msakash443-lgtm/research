@@ -5,6 +5,14 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Fixed:** Running a saved search again, by hand or through an alert, now keeps the result cap it was first run with instead of going back to 500.
+- **Fixed:** A database search no longer stops at a page whose records are all unusable when the service has more pages.
+- **Fixed:** After the analysis plan (G8) is approved again, the Numbers list offers only results of current runs and their robustness checks. A number in the manuscript that still comes from an earlier run is reported by the section link check, and the manuscript can't be exported until it is replaced.
+- **Changed:** A source or its claims can be edited or verified while its metadata is being checked against scholarly services; they no longer wait for the check. If the metadata changes meanwhile, it is checked again.
+- **Fixed:** When the side panel looks for evidence, a passage nobody has verified is no longer described to the AI as verified because its source was merged into a verified one.
+- **Fixed:** n8n task notifications no longer miss a task that is saved while another poll is under way, and the example workflow, which stopped at its first step, now runs and sends emails with the task's status, type and finish time. The feed uses one `cursor`/`after` value instead of the finish time and task ID: import the example workflow again.
+- **Fixed:** Project owners can list and revoke n8n tokens while the project is archived. Two revocations at once are audited once.
+- **Security:** The replication package no longer shows the AI's screening suggestions for records you have not decided yourself. The manifest says how many were withheld; decide those records and export again to include them.
 - **Fixed:** Every top bar control, including Sign out, stays on screen at any window width. Controls move to another row when they do not fit, and on phones the theme picker no longer covers the app name.
 - **Fixed:** The workspace and the sign-in screen start directly under the top bar again, instead of one full screen further down.
 - **Fixed:** Screening keys no longer record decisions after you move to the Inbox, Privacy, another step or another project, or while a side drawer is open. Leaving the queue during a bulk decision stops it; the message says how many were recorded, and the rest stay in your queue.

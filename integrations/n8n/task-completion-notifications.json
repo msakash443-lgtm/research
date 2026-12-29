@@ -21,7 +21,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const state = $getWorkflowStaticData('global');\nconst url = new URL('http://host.docker.internal:8000/api/projects/REPLACE_WITH_PROJECT_ID/n8n/task-events');\nurl.searchParams.set('limit', '100');\nif (state.cursor_finished_at && state.cursor_task_id) {\n  url.searchParams.set('after_finished_at', state.cursor_finished_at);\n  url.searchParams.set('after_task_id', state.cursor_task_id);\n}\nreturn [{ json: { url: url.toString() } }];"
+        "jsCode": "const state = $getWorkflowStaticData('global');\nlet url = 'http://host.docker.internal:8000/api/projects/REPLACE_WITH_PROJECT_ID/n8n/task-events?limit=100';\nif (state.cursor) {\n  url += '&after=' + encodeURIComponent(state.cursor);\n}\nreturn [{ json: { url } }];"
       },
       "id": "9dcfa62e-0849-436a-a831-03f9700b1c6d",
       "name": "Build poll URL",
@@ -47,7 +47,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const page = $input.first().json;\nreturn (page.events || []).map(event => ({\n  json: {\n    ...event,\n    cursor_finished_at: page.cursor_finished_at,\n    cursor_task_id: page.cursor_task_id\n  }\n}));"
+        "jsCode": "const page = $input.first().json;\nreturn (page.events || []).map(event => ({\n  json: {\n    ...event,\n    cursor: page.cursor\n  }\n}));"
       },
       "id": "10be34c3-4cda-4d48-b77b-40350a8d47cf",
       "name": "Expand events",
@@ -59,9 +59,9 @@
       "parameters": {
         "fromEmail": "research-notifications@example.invalid",
         "toEmail": "REPLACE_WITH_RECIPIENT",
-        "subject": "Research task {{ $json.status }}: {{ $json.task_type }}",
+        "subject": "=Research task {{ $json.status }}: {{ $json.task_type }}",
         "emailFormat": "text",
-        "text": "Task {{ $json.task_id }} finished at {{ $json.finished_at }} with status {{ $json.status }}."
+        "text": "=Task {{ $json.task_id }} finished at {{ $json.finished_at }} with status {{ $json.status }}."
       },
       "id": "b307a9e4-41ef-48a0-9bb1-0a55d1cb5059",
       "name": "Send task email",
@@ -72,7 +72,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const events = $items('Expand events');\nif (events.length) {\n  const last = events[events.length - 1].json;\n  const state = $getWorkflowStaticData('global');\n  state.cursor_finished_at = last.cursor_finished_at;\n  state.cursor_task_id = last.cursor_task_id;\n}\nreturn $input.all();"
+        "jsCode": "const events = $items('Expand events');\nif (events.length) {\n  const last = events[events.length - 1].json;\n  const state = $getWorkflowStaticData('global');\n  state.cursor = last.cursor;\n}\nreturn $input.all();"
       },
       "id": "899fd5a1-b926-4105-8bdb-3db45b481584",
       "name": "Advance cursor after email succeeds",

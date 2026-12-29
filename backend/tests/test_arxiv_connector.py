@@ -74,9 +74,20 @@ def test_search_sends_the_query_and_pages_with_a_cursor():
     page = c.search(SearchRequest(query='all:"remote work"', limit=2))
     params = seen[0].url.params
     assert params["search_query"] == 'all:"remote work"' and params["start"] == "0" and params["max_results"] == "2"
-    assert page.total == 42 and page.next_cursor == "2" and len(page.records) == 2
+    assert page.total == 42 and page.next_cursor == "3" and len(page.records) == 2  # the third entry has no title
     c.search(SearchRequest(query="x", limit=2, cursor="2"))
     assert seen[1].url.params["start"] == "2"
+
+
+def test_paging_counts_entries_that_could_not_be_used():
+    untitled = '<entry><id>http://arxiv.org/abs/2101.0000{}v1</id></entry>'
+    feed = (
+        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
+        "<opensearch:totalResults>42</opensearch:totalResults>" + untitled.format(1) + untitled.format(2) + "</feed>"
+    )
+    c, _ = connector(feed)
+    page = c.search(SearchRequest(query="x"))
+    assert page.records == () and page.next_cursor == "2"
 
 
 def test_the_last_page_has_no_cursor():

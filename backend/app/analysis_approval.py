@@ -13,7 +13,9 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AnalysisPlan, AnalysisRun, Gate, GateCode, GateStatus, PreregisteredAnalysis, Project, ProjectStage
+from app.models import (
+    AnalysisPlan, AnalysisRun, Gate, GateCode, GateStatus, PreregisteredAnalysis, Project, ProjectStage, RobustnessCheck,
+)
 from app.stage_order import chain
 
 
@@ -69,3 +71,14 @@ def current_runs(db: Session, project: Project) -> list[AnalysisRun]:
             return []
         query = query.where(AnalysisRun.g8_approved_at == approved_at)
     return list(db.scalars(query.order_by(AnalysisRun.created_at)))
+
+
+def reportable_run_ids(db: Session, project: Project) -> set[uuid.UUID]:
+    """The runs a manuscript may take numbers from (X.332): the current ones and the robustness variants compared with them."""
+    current = {run.id for run in current_runs(db, project)}
+    variants = db.scalars(
+        select(RobustnessCheck.compare_run_id).where(
+            RobustnessCheck.base_run_id.in_(current), RobustnessCheck.compare_run_id.is_not(None)
+        )
+    )
+    return current | set(variants)

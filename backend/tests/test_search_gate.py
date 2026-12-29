@@ -168,6 +168,21 @@ def test_rerun_is_the_next_version_and_cannot_be_stacked(team):
     assert team["owner"].post(f"/api/projects/{team['pid']}/searches/{uuid.uuid4()}/rerun").status_code == 404
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["cap-on-the-run", "run-saved-before-caps-were-recorded"])
+def test_a_manual_rerun_repeats_a_custom_result_cap(team, recorded):
+    assert team["owner"].post(f"/api/projects/{team['pid']}/gates/G2/approve", json={"note": "ok"}).status_code == 200
+    search_id = queue(team, max_results=2).json()["search_id"]
+    run_all()
+    if not recorded:
+        with SessionLocal() as db:
+            row = db.scalar(select(SearchQuery).where(SearchQuery.search_id == uuid.UUID(search_id)))
+            row.counts = {key: value for key, value in row.counts.items() if key != "max_results"}
+            db.commit()
+    assert team["owner"].post(f"/api/projects/{team['pid']}/searches/{search_id}/rerun").status_code == 202
+    run_all()
+    assert [(r.version, r.counts["retrieved"], r.counts["truncated"]) for r in rows(team["pid"])] == [(1, 2, True), (2, 2, True)]
+
+
 def test_a_rerun_is_blocked_again_if_g2_was_voided(team):
     approve_g2(team)
     first = queue(team).json()

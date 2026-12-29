@@ -14,6 +14,7 @@ and generated, by whom, with which model and prompt version, and check the files
 Tables are found from the ORM metadata, so a new project table is exported without changing this file.
 Left out on purpose (listed in the manifest): per-user notes, the task queue, notification credentials,
 embedding vectors, user accounts and emails. Full-text PDFs are never included, only their stored paths.
+The AI's screening judgment on a record is left out until the person exporting has decided that record (X.224).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import io
 import json
 import uuid
 import zipfile
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -34,9 +36,11 @@ from sqlalchemy.orm import Session
 
 from app import known_items, prisma, recall_report
 from app.database import Base
-from app.models import Project, Source
+from app.models import AiSuggestion, Project, SeedCheckRun, Source
 from app.refmanager import source_records, to_bibtex
-from app.screening import STAGES, stage_agreement
+from app.screening import STAGES, decided_keys, stage_agreement
+from app.screening_suggestions import STAGE as PRESCREEN_STAGE
+from app.screening_suggestions import TARGET_KIND as SCREENING_TARGET
 
 FORMAT_VERSION = 1
 # Spreadsheet apps treat cells starting with these as formulas (same guard as the audit CSV export).
@@ -72,6 +76,18 @@ NOT_EXPORTED = {
 }
 
 
+BLINDING_RULE = (
+    "The AI's screening judgment on a record (its pre-screen decision and suggestion, a sampled auto-exclude, a seed "
+    "check that asked about it, and the audit events about them) is left out until the person exporting has their own "
+    "current decision on that record. Decide the record and export again to include it. Counts in `derived/prisma.json` "
+    "still include AI auto-excludes."
+)
+# Audit events that state or imply the AI's judgment on the source they name.
+_AI_JUDGMENT_ACTIONS = frozenset({
+    "screening.ai_suggested", "screening.ai_failed", "screening.autoexclude_sampled", "screening.autoexclude_reviewed",
+})
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
@@ -104,6 +120,43 @@ def _rows(db: Session, table: Table, where) -> tuple[list[str], list[dict[str, A
     result = db.execute(select(*columns).where(where).order_by(*_order(table)))
     names = [c.name for c in columns]
     return names, [{name: _plain(value) for name, value in zip(names, row)} for row in result]
+
+
+def _blinding(db: Session, project: Project, viewer: str) -> dict[str, Callable[[dict[str, Any]], bool]]:
+    """For each table that can hold an AI screening judgment, whether `viewer` may see an exported row of it: only
+    for a record they have decided themselves (X.224). `ai_suggestion_events` follow their suggestion."""
+    decided = {(str(source_id), stage) for source_id, stage in decided_keys(db, project, viewer)}
+    hidden_suggestions = {
+        str(suggestion_id)
+        for suggestion_id, target_id in db.execute(
+            select(AiSuggestion.id, AiSuggestion.target_id)
+            .where(AiSuggestion.project_id == project.id, AiSuggestion.target_kind == SCREENING_TARGET)
+        )
+        if (target_id, PRESCREEN_STAGE) not in decided
+    }
+    # The run's summary counts what the AI said, so one undecided record withholds the whole run.
+    hidden_seed_runs = {
+        str(run_id)
+        for run_id, entries in db.execute(select(SeedCheckRun.id, SeedCheckRun.entries).where(SeedCheckRun.project_id == project.id))
+        if any(("decision" in e or "reason" in e) and (e["source_id"], PRESCREEN_STAGE) not in decided for e in entries)
+    }
+
+    def event_visible(row: dict[str, Any]) -> bool:
+        payload = row["payload_json"] or {}
+        if row["action"] in _AI_JUDGMENT_ACTIONS:
+            return (payload.get("source_id"), payload.get("stage", PRESCREEN_STAGE)) in decided
+        if row["action"] == "screening.seed_check_run":
+            return payload.get("run_id") not in hidden_seed_runs
+        # A person's decision made from a suggestion repeats it, so that event is withheld as well.
+        return payload.get("suggestion_id") not in hidden_suggestions and payload.get("from_suggestion_id") not in hidden_suggestions
+
+    return {
+        "screening_decisions": lambda row: row["decided_by"] != "ai" or (row["source_id"], row["stage"]) in decided,
+        "ai_suggestions": lambda row: row["id"] not in hidden_suggestions,
+        "auto_exclude_audits": lambda row: (row["source_id"], row["stage"]) in decided,
+        "seed_check_runs": lambda row: row["id"] not in hidden_seed_runs,
+        "audit_events": event_visible,
+    }
 
 
 def _csv(names: list[str], rows: list[dict[str, Any]]) -> bytes:
@@ -160,7 +213,8 @@ regenerated for the export.
   `derived/recall_report.json` is the gold-set recall against the 95% target with the reason for each miss;
   `derived/references.bib` is BibTeX for the metadata-verified sources only (unverified ones are left out).
 * AI pre-screen suggestions are rows in `data/screening_decisions` with `decided_by = "ai"`; they are not
-  decisions.
+  decisions. They are included only for records the person who exported had decided themselves; `manifest.json` →
+  `screening_blinding` says how many were withheld.
 * A row with `decided_by = "arbiter"` is an owner's or supervisor's ruling on two reviewers who disagreed. It settles
   that record's outcome; the two reviewers' own rows stay, and `derived/agreement.json` still compares only them.
 
@@ -171,13 +225,22 @@ and abstracts from papers: check licences before sharing it outside the project 
 
 
 def build_package(db: Session, project: Project, *, exported_by: str, exported_at: datetime) -> tuple[bytes, dict[str, Any]]:
-    """The zip bytes and a summary (file count, row counts) for the audit event."""
+    """The zip bytes and a summary (file count, row counts) for the audit event. `exported_by` is the actor id of the
+    person exporting: AI screening judgments on records they have not decided are withheld."""
     files: dict[str, bytes] = {}
     counts: dict[str, int] = {}
     ids_by_table: dict[str, list[Any]] = {}
+    visible = _blinding(db, project, exported_by)
+    withheld_suggestions = 0
 
     def add_table(table: Table, where) -> None:
+        nonlocal withheld_suggestions
         names, rows = _rows(db, table, where)
+        if table.name in visible:
+            stored = len(rows)
+            rows = [row for row in rows if visible[table.name](row)]
+            if table.name == "screening_decisions":
+                withheld_suggestions = stored - len(rows)
         files[f"data/{table.name}.json"] = _json(rows)
         files[f"data/{table.name}.csv"] = _csv(names, rows)
         counts[table.name] = len(rows)
@@ -230,6 +293,8 @@ def build_package(db: Session, project: Project, *, exported_by: str, exported_a
         "schema_revision": schema_revision(),
         **versions,
         "row_counts": dict(sorted(counts.items())),
+        # Only this number: per-table counts would show whether an undecided record was a sampled auto-exclude.
+        "screening_blinding": {"rule": BLINDING_RULE, "ai_suggestions_withheld": withheld_suggestions},
         "files": {name: {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)} for name, body in sorted(files.items())},
         "excluded": {
             "tables": {**EXCLUDED_TABLES, **NOT_EXPORTED},

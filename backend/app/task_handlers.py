@@ -36,7 +36,7 @@ from app.oa_fetch import OaFetchError, OaSource, fetch_open_access
 from app.object_storage import ObjectStorageError, get_object_store
 from app.safe_fetch import FetchRefused, fetch_pdf
 from app.search_query import BooleanQuery, QueryError
-from app.source_verification import verify_source
+from app.source_verification import SourceGone, verify_source
 from app.search_runner import SearchError, SearchFailed, rerun_search, run_search
 from app.schemas import SourceCreate
 from app.screening import included_sources
@@ -140,8 +140,7 @@ def handle_search_run(task: ClaimedTask) -> None:
         try:
             connector = build_connector(database)
             if payload.get("rerun"):
-                row = rerun_search(db, project=project, actor=actor, connector=connector, search_id=search_id,
-                                   max_results=max_results, version=version)
+                row = rerun_search(db, project=project, actor=actor, connector=connector, search_id=search_id, version=version)
             else:
                 query = BooleanQuery.model_validate({"blocks": payload.get("blocks") or []})
                 row = run_search(db, project=project, actor=actor, connector=connector, query=query,
@@ -177,10 +176,13 @@ def handle_source_check(task: ClaimedTask) -> None:
         source = db.get(Source, source_id)
         if project is None or source is None or source.project_id != project_id or source.merged_into is not None:
             raise PermanentTaskError("The source for this check no longer exists in the project.")
-        verify_source(
-            db, project=project, source=source, connectors=[build_connector(n) for n in names],
-            requested_by=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
-        )
+        try:
+            verify_source(
+                db, project=project, source=source, connectors=[build_connector(n) for n in names],
+                requested_by=str(payload.get("requested_by") or audit.SYSTEM_WORKER),
+            )
+        except SourceGone as exc:
+            raise PermanentTaskError(str(exc)) from exc
         task.finish(db)
         db.commit()
     finally:

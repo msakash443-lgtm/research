@@ -707,13 +707,13 @@ def _manuscript_findings(db: Session, project: Project) -> tuple[list, list[str]
 
 def ec_13_2(db: Session, project: Project) -> Condition:
     findings, _ = _manuscript_findings(db, project)
-    bad = sum(1 for f in findings if f.kind in {"unknown_run", "unresolved_number"})
+    bad = sum(1 for f in findings if f.kind in manuscript_guard.NUMBER_KINDS)
     met = bad == 0
     return Condition(
         "EC-13.2",
         Level.required,
         met,
-        "every number in the draft links to an analysis run" if met else f"{bad} number(s) in the draft that do not link to an analysis run",
+        "every number in the draft links to a current analysis run" if met else f"{bad} number(s) in the draft that do not link to a current analysis run",
         None if met else "Write: link-check",
     )
 
