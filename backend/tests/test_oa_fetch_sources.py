@@ -160,7 +160,7 @@ def test_an_openalex_copy_is_stored_when_unpaywall_has_none(world, up):
     assert access["status"] == "stored" and access["via"] == "openalex" and access["licence"] == "cc-by"
     assert access["version"] == "acceptedVersion" and access["host_type"] == "repository"
     assert up.fetched == [OPENALEX_PDF]
-    assert source["fulltext_path"] == f"projects/{pid}/sources/{sid}/fulltext.pdf"
+    assert source["fulltext_path"].startswith(f"projects/{pid}/sources/{sid}/fulltext-")
     assert up.store.get(source["fulltext_path"]) == PDF
     assert access["sources"] == [
         {"source": "unpaywall", "outcome": "no_oa"},

@@ -12,6 +12,7 @@ from typing import Any, Callable
 HERE = Path(__file__).parent
 APP_DIR = HERE.parent / "app"
 BASELINES = HERE / "baselines.json"
+APPROVALS = HERE / "gold_approvals.json"
 
 _CALL = re.compile(r"load_prompt\(([^)]*)\)")
 _STAR_CONSTANT = re.compile(r"^\*([A-Z][A-Z0-9_]*)$")
@@ -40,8 +41,26 @@ def live_prompt_refs(app_dir: Path = APP_DIR) -> dict[str, str]:
     return refs
 
 
+def load_approvals(path: Path = APPROVALS) -> list[dict[str, str]]:
+    """Which gold data a person approved for measuring AI quality: the exact data, named by its dataset hash."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    required = {"kind", "dataset_sha256", "approved_by", "approved_on", "reference"}
+    if not isinstance(data, list) or not all(
+        isinstance(item, dict) and set(item) == required and item["kind"] in EVAL_KINDS - {"none"}
+        and all(isinstance(value, str) and value.strip() for value in item.values())
+        for item in data
+    ):
+        raise ValueError(f"{path}: expected a list of {{{', '.join(sorted(required))}}}, all filled in")
+    return data
+
+
+def approval_for(approvals: list[dict[str, str]], kind: str, dataset_sha256: str) -> dict[str, str] | None:
+    return next((a for a in approvals if (a["kind"], a["dataset_sha256"]) == (kind, dataset_sha256)), None)
+
+
 def problems(
     baselines: dict[str, Any], live: set[str], *, has_gold: bool, current_hash: str, report_dir: Path,
+    approvals: list[dict[str, str]],
     has_extraction_gold: bool = False, extraction_hash: Callable[[str], str | None] | None = None,
 ) -> list[str]:
     """Everything wrong with `baselines` for these live prompt refs. Empty means the rule holds.
@@ -49,7 +68,7 @@ def problems(
     `has_gold` says the screening gold set has papers; `has_extraction_gold` says it has verified extractions.
     `current_hash` is the screening dataset hash. An extraction report is hashed with its own schema, so
     `extraction_hash` maps the report's `schema` (`name@version`) to the current hash, or None if the app
-    has no such schema.
+    has no such schema. `approvals` is `load_approvals()`: a report made from gold data nobody approved does not count.
     """
     found: list[str] = []
     for ref in sorted(live - set(baselines)):
@@ -94,6 +113,10 @@ def problems(
                              "which the app does not have; re-run it")
         if expected_hash is not None and report.get("dataset_sha256") != expected_hash:
             found.append(f"{ref}: report {report_name} was made from a different gold set or criteria; re-run it")
+        if approval_for(approvals, kind, str(report.get("dataset_sha256"))) is None:
+            found.append(f"{ref}: nobody has approved the gold data of report {report_name} (gold_approvals.json)")
+        if not report.get("model_id"):
+            found.append(f"{ref}: report {report_name} does not say which model was evaluated")
         if report.get("result", {}).get("status") != status:
             found.append(f"{ref}: baseline says {status!r} but the report says {report.get('result', {}).get('status')!r}")
     return found

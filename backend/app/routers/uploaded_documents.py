@@ -2,14 +2,14 @@
 
 The body is the raw file (no multipart), like `sources.py::upload_fulltext`. The media type must be
 one `app/uploaded_documents.py` accepts, the bytes must start with that format's signature, the text
-must extract (422 with a `code`: `no_extractable_text`, `encrypted`, `too_long` or `unreadable`), and the size is
-capped by `object_storage_max_bytes`. Each file is stored once under a fresh id and never replaced.
+must extract (422 with a `code`: `no_extractable_text`, `encrypted`, `too_long`, `too_complex` or `unreadable`), and
+the size is capped by `object_storage_max_bytes`. Each file is stored once under a fresh id and never replaced.
 Withdrawing sets `withdrawn_at`; the row and the stored bytes remain.
 
 Someone must say whether the file contains participant data, at upload or later (`POST .../classification`). Until they
 do it is treated as if it does: AI steps may send it only to the local model (X.288).
 
-`GET .../content` re-extracts the stored bytes and returns them in the same shape as the source
+`GET .../content` returns the text of the stored bytes in the same shape as the source
 full-text route. A withdrawn document has no content (409).
 """
 
@@ -31,7 +31,7 @@ from app.database import get_db
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.fulltext import FullTextError
 from app.models import Project, UploadedDocument, User, utcnow
-from app.object_storage import get_object_store, uploaded_document_key
+from app.object_storage import ObjectNotFound, get_object_store, uploaded_document_key
 from app.routers.sources import FullTextPageRead, FullTextRead, FullTextSectionRead
 from app.uploaded_documents import (
     MAX_FILENAME_LENGTH,
@@ -180,13 +180,16 @@ def get_document(upload_id: uuid.UUID, project: Project = Depends(project_access
 @router.get("/uploaded-documents/{upload_id}/content", response_model=FullTextRead)
 def get_document_content(upload_id: uuid.UUID, project: Project = Depends(project_access(READ_ROLES)), db: Session = Depends(get_db)):
     """The text of a stored document, with page/section anchors (empty pages and sections for a DOCX
-    without headings). Re-extracted from the stored bytes on each call."""
+    without headings). The stored file is read on each call; its text is reused while the bytes are the same."""
     _require_enabled()
     row = _load(db, project.id, upload_id)
     if row.withdrawn_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This document is withdrawn")
     settings = get_settings()
-    data = get_object_store(settings).get(row.storage_key)
+    try:
+        data = get_object_store(settings).get(row.storage_key)
+    except ObjectNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The stored document is missing from storage") from exc
     try:
         text = extract_text(
             format_for(row.media_type), data,

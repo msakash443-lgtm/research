@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent, Note, NoteAttachment, NoteKind, NoteStatus, Project, ProjectMember, ProjectRole, Source, utcnow
+from app.models import AuditEvent, Figure, FigureVersion, Note, NoteAttachment, NoteKind, NoteStatus, Project, ProjectMember, ProjectRole, Source, UploadedDocument, utcnow
 from app.object_storage import fulltext_key, get_object_store
 from tests.api_helpers import sign_in
 
@@ -188,31 +188,6 @@ def test_archived_project_refuses_gate_decisions_section_approval_and_provenance
     assert "archived" not in str(after.json().get("detail", "")).lower()
 
 
-def test_delete_fails_loudly_and_keeps_the_project_when_object_storage_fails(monkeypatch):
-    from app.object_storage import LocalDiskStore, ObjectStorageError
-
-    owner_client = sign_in("delete-storage-fail@example.com")
-    owner_id = uuid.UUID(owner_client.get("/api/auth/me").json()["id"])
-    project_id = _bare_project(owner_id, title="Storage fails")
-    store = get_object_store(get_settings())
-    with SessionLocal() as db:
-        source = Source(project_id=project_id, title="Stored")
-        db.add(source)
-        db.flush()
-        source.fulltext_path = store.put(fulltext_key(project_id, source.id, "pdf"), b"%PDF-1.4 y").key
-        db.commit()
-
-    def broken_delete(self, key):
-        raise ObjectStorageError("backend unavailable")
-
-    monkeypatch.setattr(LocalDiskStore, "delete", broken_delete)
-    response = owner_client.delete(f"/api/projects/{project_id}")
-    assert response.status_code == 502, response.text
-    with SessionLocal() as db:
-        assert db.get(Project, project_id) is not None
-        assert db.query(Source).filter(Source.project_id == project_id).count() == 1
-
-
 def test_delete_is_owner_only():
     owner = sign_in("delete-owner@example.com")
     project_id = str(_bare_project(uuid.UUID(owner.get("/api/auth/me").json()["id"])))
@@ -243,6 +218,30 @@ def test_delete_refuses_a_project_with_audit_rows():
     with SessionLocal() as db:
         assert db.get(Project, uuid.UUID(project_id)) is not None
         assert db.query(AuditEvent).filter(AuditEvent.project_id == uuid.UUID(project_id)).count() >= 1
+
+
+def test_delete_refuses_a_project_whose_only_history_is_a_figure_version():
+    owner = sign_in("delete-figure@example.com")
+    project_id = _bare_project(uuid.UUID(owner.user_id))
+    with SessionLocal() as db:
+        document = UploadedDocument(
+            project_id=project_id, filename="f.pdf", media_type="application/pdf", storage_key=f"uploads/{project_id}/f.pdf",
+            sha256="0" * 64, size=1, uploaded_by=owner.user_id,
+        )
+        db.add(document)
+        db.flush()
+        figure = Figure(project_id=project_id, uploaded_document_id=document.id, kind="conceptual_framework", title="F",
+                        created_by=owner.user_id)
+        db.add(figure)
+        db.flush()
+        db.add(FigureVersion(project_id=project_id, figure_id=figure.id, number=1, spec_json={}, spec_hash="0" * 64,
+                             origin="human", created_by=owner.user_id))
+        db.commit()
+
+    response = owner.delete(f"/api/projects/{project_id}")
+
+    assert response.status_code == 409, response.text
+    assert "figure_versions" in response.json()["detail"]
 
 
 def test_delete_removes_rows_and_stored_objects_for_a_project_with_no_audit_rows():

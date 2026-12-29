@@ -6,11 +6,12 @@ Covers `app.interpretation_map` (DB-aware generation/review), the new router
 """
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
-from app import exit_conditions
+from app import exit_conditions, interpretation_map
 from app.database import SessionLocal
 from app.main import app
 from app.models import (
@@ -23,11 +24,12 @@ from app.models import (
     InterpretationFinding,
     Project,
     ProjectStage,
+    ScreeningDecision,
     Source,
     utcnow,
 )
 from gate_helpers import approve_earlier_gates
-from tests.api_helpers import create_project, sign_in_user
+from tests.api_helpers import create_project, include_at_full_text, sign_in_user
 
 
 def _prep(project_id: str, *, actor="test-setup", output_json=None, field_value=0.6, literature_value=0.3, run_before_g8=False):
@@ -60,7 +62,8 @@ def _prep(project_id: str, *, actor="test-setup", output_json=None, field_value=
         )
         db.add(extraction)
         db.commit()
-        dataset_id, plan_id = dataset.id, plan.id
+        dataset_id, plan_id, source_id = dataset.id, plan.id, str(source.id)
+    include_at_full_text(str(project_id), source_id)
     approve_earlier_gates(project_id, GateCode.G9)
     with SessionLocal() as db:
         g8 = db.scalar(select(Gate).where(Gate.project_id == pid, Gate.code == GateCode.G8))
@@ -131,6 +134,32 @@ def test_opposite_sign_literature_classifies_as_disagree(world):
     _prep(project_id, field_value=0.6, literature_value=-0.4)
     findings = client.post(f"/api/projects/{project_id}/interpretation/generate").json()
     assert findings[0]["classification"] == "disagree"
+
+
+@pytest.mark.parametrize("change", ["superseded", "not_included"])
+def test_evidence_that_is_no_longer_current_leaves_the_map_and_blocks_g9_until_regenerated(world, change):
+    client, project_id, _ = world
+    _prep(project_id)
+    base = f"/api/projects/{project_id}/interpretation"
+    finding = client.post(f"{base}/generate").json()[0]
+    assert finding["classification"] == "agree"
+    assert client.post(f"{base}/findings/{finding['id']}/review", json={"decision": "confirmed"}).status_code == 200
+    with SessionLocal() as db:
+        project = db.get(Project, uuid.UUID(project_id))
+        assert interpretation_map.g9_readiness(db, project).ready
+        old = db.scalar(select(Extraction).where(Extraction.project_id == project.id))
+        if change == "superseded":
+            db.add(Extraction(project_id=project.id, source_id=old.source_id, schema_version="demo@1",
+                              fields_json={"pearson_r": 0.9}, evidence_spans={}, extracted_by="human", extractor="tester",
+                              updated_at=old.updated_at + timedelta(hours=1)))
+        else:
+            db.add(ScreeningDecision(project_id=project.id, source_id=old.source_id, stage="full_text", seq=2,
+                                     decision="maybe", decided_by="human", decider="tester"))
+        db.commit()
+        readiness = interpretation_map.g9_readiness(db, project)
+        assert not readiness.ready and "no longer current verified evidence" in readiness.reason
+    regenerated = client.post(f"{base}/generate").json()[0]
+    assert regenerated["literature_extraction_ids"] == [] and regenerated["classification"] != "agree"
 
 
 # ---- review --------------------------------------------------------------------------------
@@ -246,7 +275,7 @@ def test_g9_and_its_draft_wait_when_an_extraction_the_map_used_is_no_longer_veri
         db.scalar(select(Extraction).where(Extraction.project_id == uuid.UUID(project_id))).verified_by_human = False
         db.commit()
     refused = client.post(f"/api/projects/{project_id}/interpretation/draft")
-    assert refused.status_code == 409 and "no longer verified" in str(refused.json()["detail"])
+    assert refused.status_code == 409 and "no longer current verified evidence" in str(refused.json()["detail"])
     assert client.post(f"/api/projects/{project_id}/gates/G9/reopen", json={"reason": "PDF withdrawn"}).status_code == 200
     assert client.post(f"/api/projects/{project_id}/gates/G9/approve").status_code == 409
 

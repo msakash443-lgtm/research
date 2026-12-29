@@ -202,7 +202,8 @@ def test_the_worker_loop_runs_tasks_and_no_longer_claims_runs_directly():
 
 def _quiet_worker(monkeypatch):
     # Stub the sweeps and the poll interval so the loop runs without a database.
-    for name in ("reap_expired_tasks", "release_gated_tasks", "sweep_due_query_alerts", "sweep_run_snapshot_retention"):
+    for name in ("reap_expired_tasks", "release_gated_tasks", "sweep_due_query_alerts", "sweep_run_snapshot_retention",
+                 "sweep_stored_file_deletions"):
         monkeypatch.setattr(worker, name, lambda: 0)
     monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(research_worker_poll_seconds=0))
 

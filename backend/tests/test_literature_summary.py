@@ -94,6 +94,18 @@ def test_summary_drops_undone_inclusion_and_gaps_that_lost_required_support():
     assert {f["source_id"] for t in data["themes"] for f in t["findings"]} == {first}
 
 
+def test_a_newer_unverified_extraction_takes_the_superseded_finding_out_of_the_summary():
+    client, project, _ = _world()
+    source = make_included(client, project, "Re-extracted")
+    with SessionLocal() as db:
+        db.add(Extraction(project_id=uuid.UUID(project), source_id=uuid.UUID(source), schema_version="default@2",
+                          fields_json={}, evidence_spans={}, extracted_by="human", extractor="tester"))
+        db.commit()
+    data = summary(client, project).json()
+    assert data["themes"] == []
+    assert {e["source_id"]: e["reason"] for e in data["excluded"]}[source] == "extraction_not_verified"
+
+
 def test_summary_keeps_section_locators_and_validates_future_research_provenance():
     from sqlalchemy import select
     from app.models import Gap

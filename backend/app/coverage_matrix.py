@@ -9,8 +9,9 @@ studied. Pure counting, no AI. The dimensions come from the default extraction s
 
 Rules, stated plainly:
 
-* one extraction per paper: the one a person verified if there is one, else the most recently updated;
-* papers merged into another or excluded by a person at screening are left out;
+* one extraction per paper: the current one, chosen as gate G4 does (`extraction_verification.current_rows`), so a
+  newer unverified extraction replaces an older verified one (X.299.1);
+* only papers with a final full-text inclusion count; merged papers and undone inclusions are left out;
 * values are grouped ignoring case and repeated spaces; a group is shown with its most common spelling;
 * a paper missing a value for an axis in use is counted under `not_reported`, never put in a cell;
 * an empty cell means no extracted paper *in this project* has that combination. It is a prompt to look,
@@ -24,11 +25,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Extraction, Project
-from app.thematic_clusters import clusterable_sources  # same "active, not excluded by a person" rule
+from app.extraction_verification import current_rows
+from app.models import Project
 
 DIMENSIONS: dict[str, tuple[str, str]] = {
     "method": ("method", "design"),
@@ -61,27 +61,15 @@ def dimension_value(fields: dict[str, Any], dimension: str) -> str | None:
     return " ".join(value.split())[:MAX_VALUE_CHARS]
 
 
-def _rank(row: Extraction) -> tuple:
-    """Verified by a person first, then the most recently updated (id breaks ties)."""
-    return (row.verified_by_human, row.updated_at or row.created_at, str(row.id))
-
-
 def papers_for_project(db: Session, project: Project, *, verified_only: bool = False) -> list[Paper]:
-    """One `Paper` per active source that has an extraction (see the module rules)."""
-    sources = {s.id: s for s in clusterable_sources(db, project)}
-    chosen: dict[uuid.UUID, Extraction] = {}
-    for row in db.scalars(select(Extraction).where(Extraction.project_id == project.id)):
-        if row.source_id not in sources or (verified_only and not row.verified_by_human):
-            continue
-        current = chosen.get(row.source_id)
-        if current is None or _rank(row) > _rank(current):
-            chosen[row.source_id] = row
+    """One `Paper` per included source that has an extraction (see the module rules)."""
     papers = [
         Paper(
-            source_id=sid, title=sources[sid].title, extraction_id=row.id, verified=row.verified_by_human,
+            source_id=source.id, title=source.title, extraction_id=row.id, verified=row.verified_by_human,
             values={d: dimension_value(row.fields_json, d) for d in DIMENSIONS},
         )
-        for sid, row in chosen.items()
+        for source, row in current_rows(db, project)
+        if row is not None and (row.verified_by_human or not verified_only)
     ]
     return sorted(papers, key=lambda p: (p.title.casefold(), str(p.source_id)))
 

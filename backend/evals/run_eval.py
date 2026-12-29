@@ -3,6 +3,8 @@
     python -m evals.run_eval screening            # from backend/, with LLM_* configured
     python -m evals.run_eval screening --gold path/to/gold_set.json --criteria path/to/criteria.json
     python -m evals.run_eval extraction --schema default
+    python -m evals.run_eval screening --route local      # the model local-only projects use
+    python -m evals.run_eval screening --dataset-hash     # what a person approves; calls no model
 
 This calls the configured model for every gold paper, so it is run by a person (it costs tokens and
 needs credentials); CI never runs it. CI checks instead that `baselines.json` points at a report made
@@ -23,18 +25,44 @@ from typing import Any, Callable
 
 from app.agent.llm import LLMConfigurationError, LLMResponseError, OpenAICompatibleLLM
 from app.ai_extraction import AI_EXTRACTION_PROMPT, MAX_PROMPT_TEXT_CHARS, AiExtractionError, extract_with_llm
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.evaluation import INCOMPLETE, PASSED, AiScreen, dataset_hash, extraction_eval, screening_eval
 from app.extraction_schema import ExtractionSchema, SchemaError, load_schema, schema_version
 from app.models import ScreeningCriterion, Source
 from app.prescreen import PrescreenError, load_prescreen_prompt, prescreen_source
 from app.prompt_registry import load_prompt
 from app.untrusted_text import clean_untrusted
+from evals.baselines import approval_for, load_approvals
 
 HERE = Path(__file__).parent
 GOLD_DIR = HERE.parent / "tests" / "gold"
 DEFAULT_CRITERIA = HERE / "screening_criteria.json"
 REPORTS = HERE / "reports"
+
+
+ROUTES = ("standard", "local", "extraction-local", "extraction-fallback")
+
+
+def deployed_models(settings: Settings, kind: str) -> dict[str, str]:
+    """`route -> model name` for every configured model this step can reach (`app/ai_controls.py`)."""
+    models = {"standard": settings.llm_model, "local": settings.local_llm_model}
+    if kind == "extraction" and settings.local_llm_api_base_url and settings.extraction_local_llm_model:
+        models["extraction-local"] = settings.extraction_local_llm_model
+        models["extraction-fallback"] = settings.extraction_local_llm_fallback_model
+    return {route: model for route, model in models.items() if model}
+
+
+def llm_for_route(settings: Settings, kind: str, route: str) -> OpenAICompatibleLLM:
+    """The adapter for one deployed model. It never falls back to another one, so a report measures a single model."""
+    if route == "standard":
+        return OpenAICompatibleLLM(settings, allow_local_quota_fallback=False)
+    model = deployed_models(settings, kind).get(route)
+    if model is None:
+        raise LLMConfigurationError(f"no model is configured for {kind} on the {route} route")
+    return OpenAICompatibleLLM(
+        settings, api_key=settings.local_llm_api_key, api_base_url=settings.local_llm_api_base_url, model=model,
+        timeout_seconds=settings.local_llm_timeout_seconds, require_api_key=False, allow_local_quota_fallback=False,
+    )
 
 
 def load_gold(path: Path | None = None) -> dict:
@@ -203,22 +231,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gold", type=Path, default=None)
     parser.add_argument("--criteria", type=Path, default=DEFAULT_CRITERIA)
     parser.add_argument("--schema", default="default", help="extraction schema to run (extraction only)")
+    parser.add_argument("--route", choices=ROUTES, default="standard", help="which configured model to evaluate")
+    parser.add_argument("--dataset-hash", action="store_true",
+                        help="print the hash a person approves in gold_approvals.json, and call no model")
     args = parser.parse_args(argv)
 
     gold = load_gold(args.gold)
-    settings = get_settings()
     if args.kind == "extraction":
         if not extraction_gold(gold):
             print("The gold set has no verified extractions (plan X.15 / Q10); there is nothing to evaluate.",
                   file=sys.stderr)
             return 2
-        report = run_extraction(gold, load_schema(args.schema), OpenAICompatibleLLM(settings))
+        schema = load_schema(args.schema)
+        dataset_sha256 = extraction_dataset_hash(gold, schema)
     else:
         if not gold["papers"]:
             print("The gold set is empty (plan X.15 / Q10); there is nothing to evaluate.", file=sys.stderr)
             return 2
-        report = run_screening(gold, load_criteria(args.criteria), OpenAICompatibleLLM(settings),
-                               min_confidence=settings.prescreen_min_confidence)
+        criteria = load_criteria(args.criteria)
+        dataset_sha256 = screening_dataset_hash(gold, criteria)
+    if args.dataset_hash:
+        print(dataset_sha256)
+        return 0
+    approval = approval_for(load_approvals(), args.kind, dataset_sha256)
+    if approval is None:
+        print(f"Warning: nobody has approved this gold data (dataset {dataset_sha256}); the report can't be used as "
+              "evidence until it is in gold_approvals.json.", file=sys.stderr)
+    settings = get_settings()
+    llm = llm_for_route(settings, args.kind, args.route)
+    if args.kind == "extraction":
+        report = run_extraction(gold, schema, llm)
+    else:
+        report = run_screening(gold, criteria, llm, min_confidence=settings.prescreen_min_confidence)
+    report["route"] = args.route
+    report["gold_approval"] = approval
     path = report_path(report)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

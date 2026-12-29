@@ -1,7 +1,8 @@
 """Check whether a cited quotation occurs in its stored PDF or excerpt."""
 
 from app.config import get_settings
-from app.fulltext import FullText, FullTextError, Page, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullText, FullTextError, Page
 from app.models import Source, SourceExcerpt
 from app.object_storage import ObjectStorageError, get_object_store
 
@@ -14,7 +15,7 @@ def quote_matches_source(source: Source, excerpt: SourceExcerpt, quote: str) -> 
         try:
             settings = get_settings()
             pdf = get_object_store(settings).get(source.fulltext_path)
-            fulltext = extract_pdf_text(pdf, max_pages=settings.fulltext_max_pages)
+            fulltext = read_pdf(pdf, max_pages=settings.fulltext_max_pages)
         except (ObjectStorageError, FullTextError):
             return False
     else:

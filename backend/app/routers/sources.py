@@ -25,11 +25,13 @@ from app.lookups import live_source_or_404
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
 from app.connectors.factory import enabled_lookup_names, unpaywall_unavailable_reason
 from app.extraction_verification import lapse_reviews
-from app.fulltext import FullTextError, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullTextError
 from app.models import SOURCE_ORIGIN_RETRIEVED, OwnPaperLookup, Project, Source, SourceExcerpt, Task, TaskStatus, User, excerpt_hash, utcnow
 from app.pagination import MAX_PAGE_SIZE, paginate
 from app.source_gate_guard import require_open_corpus
-from app.object_storage import ObjectConflict, ObjectNotFound, ObjectStorageError, fulltext_key, get_object_store
+from app.object_storage import ObjectNotFound, get_object_store
+from app.stored_files import FullTextAlreadyStored, delete_queued, queue_deletion, store_fulltext
 from app.task_handlers import FULLTEXT_FETCH, OWN_PAPER_LOOKUP, SOURCE_CHECK
 from app.task_queue import enqueue_task
 from app.refmanager import parse_bibtex, parse_ris, source_records, to_bibtex, to_ris
@@ -382,26 +384,27 @@ async def upload_fulltext(
     if not data.startswith(PDF_SIGNATURE):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The uploaded file is not a PDF")
     try:
-        await run_in_threadpool(extract_pdf_text, data, max_pages=settings.fulltext_max_pages)
+        await run_in_threadpool(read_pdf, data, max_pages=settings.fulltext_max_pages)
     except FullTextError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"The uploaded PDF could not be read: {exc}") from exc
-    store = get_object_store(settings)
-    key = fulltext_key(project.id, source.id, "pdf")
+
+    def save() -> None:
+        stored = store_fulltext(db, get_object_store(settings), project.id, source, data)
+        actor = audit.user_actor(user)
+        source.fulltext_access = {
+            "via": "manual_upload", "status": "stored", "uploaded_by": actor,
+            "checked_at": utcnow().isoformat(), "sha256": stored.sha256, "size": stored.size,
+        }
+        audit.record(
+            db, actor=actor, action="source.fulltext_uploaded", project_id=project.id,
+            payload={"source_id": str(source_id), "sha256": stored.sha256, "size": stored.size},
+        )
+        db.commit()
+
     try:
-        stored = store.put(key, data)
-    except ObjectConflict as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A different file is already stored for this source; it was not replaced") from exc
-    actor = audit.user_actor(user)
-    source.fulltext_path = stored.key
-    source.fulltext_access = {
-        "via": "manual_upload", "status": "stored", "uploaded_by": actor,
-        "checked_at": utcnow().isoformat(), "sha256": stored.sha256, "size": stored.size,
-    }
-    audit.record(
-        db, actor=actor, action="source.fulltext_uploaded", project_id=project.id,
-        payload={"source_id": str(source_id), "sha256": stored.sha256, "size": stored.size},
-    )
-    db.commit()
+        await run_in_threadpool(save)  # waits for row locks and storage, so never on the event loop
+    except FullTextAlreadyStored as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return source_response(_load_source(db, source.id))
 
 @router.post("/{source_id}/fulltext/withdraw", response_model=SourceRead)
@@ -413,6 +416,9 @@ def withdraw_fulltext(
 ):
     """Delete stored full text and record the licence withdrawal without deleting the source.
 
+    The withdrawal is saved first and takes effect at once; the file is deleted right after. If storage is down the
+    worker deletes it later (`app/stored_files.py`).
+
     Allowed whatever the gates say. Extraction reviews of the withdrawn PDF stop being current; an approved G4 is not
     undone here, but the project cannot advance until a person reopens it and the evidence is reviewed again.
     """
@@ -422,12 +428,8 @@ def withdraw_fulltext(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     if not source.fulltext_path:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This source has no stored full text")
-    key = source.fulltext_path
     previous_access = dict(source.fulltext_access or {})
-    try:
-        get_object_store(get_settings()).delete(key)
-    except ObjectStorageError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Stored full text could not be deleted") from exc
+    deletion_id = queue_deletion(db, source.fulltext_path, "fulltext_withdrawn")
     actor = audit.user_actor(user)
     source.fulltext_path = None
     source.fulltext_access = {
@@ -442,9 +444,11 @@ def withdraw_fulltext(
         actor=actor,
         action="source.fulltext_withdrawn",
         project_id=project.id,
-        payload={"source_id": str(source_id), "sha256": previous_access.get("sha256"), "lapsed_extraction_ids": lapsed},
+        payload={"source_id": str(source_id), "sha256": previous_access.get("sha256"), "lapsed_extraction_ids": lapsed,
+                 "file_deletion_id": str(deletion_id)},
     )
     db.commit()
+    delete_queued(db, [deletion_id])
     return source_response(_load_source(db, source.id))
 
 
@@ -479,8 +483,8 @@ def get_fulltext(
     """The stored full text, with page/section anchors, for full-text screening and later extraction (M3.4).
 
     404 if no PDF has been fetched or uploaded for this source yet (`fulltext_access` on the source
-    says why: `no_oa`/`no_pdf`/`link_only`, or nothing attempted). Re-extracted on each call; the text
-    itself is not cached.
+    says why: `no_oa`/`no_pdf`/`link_only`, or nothing attempted). The stored file is read on each call;
+    its text is reused while the bytes are the same (`document_parser`).
     """
     source = db.scalar(select(Source).where(Source.id == source_id, Source.project_id == project.id, Source.merged_into.is_(None)))
     if source is None:
@@ -494,7 +498,7 @@ def get_fulltext(
     except ObjectNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The stored full text is missing from storage") from exc
     try:
-        parsed = extract_pdf_text(data, max_pages=settings.fulltext_max_pages)
+        parsed = read_pdf(data, max_pages=settings.fulltext_max_pages)
     except FullTextError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"The stored full text could not be read: {exc}") from exc
     return FullTextRead(

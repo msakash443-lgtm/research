@@ -2,7 +2,7 @@
 
 The application uses PostgreSQL as its only runtime database:
 
-- Docker Compose runs `pgvector/pgvector:pg16` and injects a `postgresql+psycopg://...@db:5432/...` URL into both web and worker.
+- Docker Compose runs `pgvector/pgvector:pg16`. Its `migrate` service applies the migrations as `POSTGRES_USER`; web and worker sign in as the restricted `POSTGRES_RUNTIME_USER`.
 - Host-installed runs must set `DATABASE_URL` to a PostgreSQL URL.
 - Alembic reads `DATABASE_URL` from settings (`backend/migrations/env.py`).
 - The test suite also runs on PostgreSQL; use the canonical [testing guide](TESTING.md). SQLite is not supported anywhere.
@@ -27,6 +27,8 @@ The application uses PostgreSQL as its only runtime database:
    ```
 
 5. Start the API and worker with the same `.env` so both processes use PostgreSQL.
+
+These steps use one role for migrations and the app, which is fine for local development. To try the production separation, follow "Database roles" in [the deployment runbook](DEPLOYMENT.md).
 
 ## Verification
 

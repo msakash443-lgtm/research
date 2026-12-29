@@ -11,6 +11,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.database import Base, engine
+from app.document_parser import ParserUnavailable
 from app.source_gate_guard import CorpusLocked
 from app.migration_status import database_migration_status
 from app.stage_order import StageNotInChain
@@ -73,6 +74,10 @@ app = FastAPI(
 @app.exception_handler(CorpusLocked)
 def corpus_locked_handler(request, exc: CorpusLocked):
     return JSONResponse(status_code=409, content={"detail": str(exc)})
+@app.exception_handler(ParserUnavailable)
+def parser_unavailable_handler(request, exc: ParserUnavailable):
+    logger.error("Document parser unavailable: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 @app.exception_handler(StageNotInChain)
 def stage_not_in_chain_handler(request, exc: StageNotInChain):
     return JSONResponse(status_code=409, content={"detail": str(exc)})

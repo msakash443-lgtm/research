@@ -39,6 +39,12 @@ decided: kept forever); they must be closed before real users, and certainly bef
   from the matrix. Removing a member takes effect on their next request.
 - **Audit log**: append-only via ORM events and database triggers (`backend/app/audit_guard.py`),
   exportable per project (`GET /api/projects/{id}/audit/export`, JSON/CSV).
+  *Status 2026-12-29 (X.301.1):* the web and worker can sign in as a role that owns nothing and may only read and
+  add rows in append-only tables, so they cannot remove the triggers (`backend/app/database_roles.py`). Production
+  must be set up this way (`docs/DEPLOYMENT.md`, "Database roles"); the schema owner can still change the triggers.
+- **Database errors** (X.301.1): bound values, refused rows and unconvertible values are left out of error text
+  (`backend/app/database.py`), so they reach neither the logs nor saved task errors. The database server's own log is
+  configured separately.
 - **Secrets in code paths**: API keys are `SecretStr`; none of the 24 logging calls in `backend/app` logs
   settings or prompt text (they log ids, counts and exception messages; `logger.exception` also logs a
   traceback). LLM and ARC errors shown to users are fixed strings (`backend/app/agent/llm.py:149-160`,
@@ -191,6 +197,14 @@ hardening.
   content, not third-party text. `POST .../sources/{id}/fulltext/withdraw` (`routers/sources.py:386`)
   deletes the stored PDF and keeps the previous access record under `previous`, which covers a
   withdrawn licence.
+  *Status 2026-12-29 (X.300.1):* the withdrawal is saved before the file is deleted. If storage is down,
+  the file stays there, unreachable through the app, until the worker deletes it; `python -m app.storage_check`
+  lists such files.
+  *Status 2026-12-29 (X.300.2):* PDF and DOCX files are parsed in a separate process with time, memory and output
+  limits (`document_parser.py`), without the application's settings in its environment. It runs as the same user and
+  can reach the network, so it bounds resource use but is not a sandbox. Extracted text is reused from process memory
+  (at most 64 MB, never written to disk). A withdrawn or erased file is no longer served, but its text can stay in
+  that memory until it is displaced or the process restarts.
 
 ### 8. Third-party licences and terms of the vendored ARC service (X.141, 2026-10-22)
 
@@ -267,26 +281,26 @@ below was incomplete):
 `app/suggestion_guard.py`, `app/project_schema_guard.py`) make `audit_events`,
 `note_revisions`, `document_versions`, `authorship_events`, `similarity_checks`,
 `provenance_reports`, `own_paper_lookups`, `section_approvals`, `interpretation_findings`,
-`ai_suggestion_events` and `project_extraction_schemas` reject `UPDATE`/`DELETE` at the database
-level. `source_excerpts` is immutable on `content`/`content_hash` only (`app/excerpt_guard.py`)
+`interpretation_reviews`, `figure_versions`, `figure_checks`, `ai_suggestion_events` and
+`project_extraction_schemas` reject `UPDATE`/`DELETE` at the database level. `source_excerpts` is immutable on `content`/`content_hash` only (`app/excerpt_guard.py`)
 and can still be deleted; it is not in this list.
 
 **Deletion decision (Q23, 2026-10-19, owner via chat: no DPO review, owner signs off alone):**
 refuse the whole hard delete up front, cleanly, naming every append-only table that still holds a
 row for the project, rather than build a second, inconsistent tombstone or pseudonymisation path
-for projects. `app/project_lifecycle.py::delete_project` checks all eleven append-only tables
+for projects. `app/project_lifecycle.py::delete_project` checks all fourteen append-only tables
 above (the ones reachable from a project) before touching anything; if any has a row, it raises
 `DeletionBlocked` and nothing is deleted. Because `POST /api/projects` always records a
 `project.created` audit event, **every project made through the normal API already has an
 `audit_events` row and can never be hard-deleted** -- archiving is the only way to retire a
 project with real activity. A project with genuinely no recorded activity (only reachable by
-constructing the row directly, which is what the tests do) can be: the 53 direct-child tables are
-removed in FK dependency order (`Base.metadata.sorted_tables`, reversed), the six indirect-child
-tables (`claim_evidence`, `note_attachments`, `note_revisions`, `document_versions`,
-`ai_suggestion_events`, `source_excerpts`; `project_lifecycle.py:157-169`) are removed by joining
-through their parent first, every stored object is removed via
-`ObjectStore.delete()`, and finally the project row itself. `audit_events` and `llm_usage` are
-never part of the cascade (both are designed to survive the project they named). This is the
+constructing the row directly, which is what the tests do) can be: the direct-child tables are
+removed in FK dependency order (`Base.metadata.sorted_tables`, reversed), the three indirect-child
+tables that can hold rows (`claim_evidence`, `note_attachments`, `source_excerpts`;
+`project_lifecycle.py::_delete_indirect_children`) are removed by joining through their parent first
+(the append-only tables are already known to be empty and get no `DELETE`, X.301.1), every stored
+object is queued for deletion (`stored_file_deletions`, deleted after the commit, X.300.1), and
+finally the project row itself. `audit_events` and `llm_usage` are never part of the cascade (both are designed to survive the project they named). This is the
 "refuse deletion of a project that has audit rows, and say so clearly" option named in X.4.7.3's
 acceptance criteria, applied to every append-only table a project can reach, not only
 `audit_events`.

@@ -8,8 +8,9 @@ from xml.etree import ElementTree
 from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
+from app.extraction_verification import g4_problem
 from app.main import app
-from app.models import Extraction, Source, Task, TaskStatus
+from app.models import Extraction, Project, Source, Task, TaskStatus
 from tests.test_fulltext import make_pdf
 
 
@@ -41,20 +42,40 @@ def _row(project, source, value, *, verified=False, hours=0, version="default@2"
     return str(row_id)
 
 
-def test_matrix_prefers_the_verified_record_over_newer_unverified_ones_across_schema_versions():
+def test_matrix_shows_the_extraction_g4_waits_for_and_keeps_a_superseded_verified_one_as_history():
     client, project, source = _world()
-    selected = _row(project, source, "Verified", verified=True)
-    _row(project, source, "Newer", hours=1)
-    _row(project, source, "Old schema", hours=2, version="default@1")
-    result = client.get(f"/api/projects/{project}/evidence-matrix")
-    assert result.status_code == 200
-    data = result.json()
-    assert data["schema_version"] == "default@2"
-    assert len(data["papers"]) == 1
-    assert data["papers"][0]["extraction_id"] == selected
-    cell = data["papers"][0]["cells"]["research_question"]
-    assert (cell["value"], cell["status"], cell["quote"], cell["page"]) == ("Verified", "checked", "We ask why", 1)
-    assert cell["source_text_url"].endswith(f"/{selected}/fields/research_question/source-text")
+    superseded = _row(project, source, "Verified", verified=True)
+    paper = client.get(f"/api/projects/{project}/evidence-matrix").json()["papers"][0]
+    assert paper["verified_by_human"] is True and paper["earlier_extractions"] == []
+    assert paper["cells"]["research_question"]["status"] == "checked"
+
+    newer = _row(project, source, "Newer", hours=1)
+    data = client.get(f"/api/projects/{project}/evidence-matrix").json()
+    assert data["schema_version"] == "default@2" and len(data["papers"]) == 1
+    paper = data["papers"][0]
+    assert (paper["extraction_id"], paper["included"], paper["verified_by_human"]) == (newer, True, False)
+    cell = paper["cells"]["research_question"]
+    assert (cell["value"], cell["status"], cell["quote"], cell["page"]) == ("Newer", "matched", "We ask why", 1)
+    assert cell["source_text_url"].endswith(f"/{newer}/fields/research_question/source-text")
+    assert [(old["extraction_id"], old["was_verified"]) for old in paper["earlier_extractions"]] == [(superseded, True)]
+    assert client.get(f"/api/projects/{project}/extractions/{superseded}").json()["fields_json"] == {"research_question": "Verified"}
+    queue = client.get(f"/api/projects/{project}/extractions/verification-queue").json()
+    assert [item["extraction_id"] for item in queue] == [newer]
+    with SessionLocal() as db:
+        assert g4_problem(db, db.get(Project, uuid.UUID(project))) == f"G4 waits for human verification of source {source}"
+
+
+def test_a_verified_extraction_of_a_paper_no_longer_included_is_history_in_the_matrix_and_exports():
+    client, project, source = _world()
+    row_id = _row(project, source, "Verified", verified=True)
+    assert client.post(f"/api/projects/{project}/screening/decisions/undo",
+                       json={"source_id": source, "stage": "full_text"}).status_code == 201
+    paper = client.get(f"/api/projects/{project}/evidence-matrix").json()["papers"][0]
+    assert (paper["extraction_id"], paper["included"], paper["verified_by_human"]) == (row_id, False, False)
+    assert (paper["cells"]["research_question"]["value"], paper["cells"]["research_question"]["status"]) == ("Verified", "history")
+    text = client.get(f"/api/projects/{project}/evidence-matrix/export.csv").content.decode("utf-8-sig")
+    exported = next(csv.DictReader(io.StringIO(text)))
+    assert (exported["verified_by_human"], exported["research_question_status"]) == ("false", "history")
 
 
 def test_unextracted_sources_remain_visible_with_distinct_cell_status():
@@ -166,14 +187,6 @@ def test_an_extraction_made_under_an_older_schema_version_stays_in_the_matrix_an
     assert paper["extraction_id"] == old
     assert paper["extraction_schema_version"] == "default@1"
     assert paper["cells"]["research_question"]["value"] == "Old schema answer"
-
-
-def test_a_current_version_extraction_wins_over_an_older_version_one_when_neither_is_verified():
-    client, project, source = _world()
-    _row(project, source, "Old", hours=5, version="default@1")
-    current = _row(project, source, "Current", hours=0)
-    paper = client.get(f"/api/projects/{project}/evidence-matrix").json()["papers"][0]
-    assert paper["extraction_id"] == current
 
 
 def test_a_verified_older_schema_finding_is_counted_unstructured_by_the_contradictions_endpoint():

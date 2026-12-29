@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -46,19 +48,29 @@ def lapse_reviews(db: Session, project: Project, source: Source, *, actor: str) 
     return ids
 
 
-def current_rows(db: Session, project: Project, *, schema_name: str | None = None) -> list[tuple[object, Extraction | None]]:
-    """Newest extraction per included paper, optionally limited to one schema for targeted review."""
-    sources = included_sources(db, project)
-    chosen = {}
+def rows_by_source(db: Session, project: Project, *, schema_name: str | None = None) -> dict[uuid.UUID, list[Extraction]]:
+    """Every extraction per paper, the current one first. A newer extraction supersedes an older one even when a person
+    verified only the older one: G4 waits for the newer one, so nothing may present the older as current (X.299.1)."""
     query = select(Extraction).where(Extraction.project_id == project.id)
     if schema_name is not None:
         query = query.where(Extraction.schema_version.startswith(schema_name + "@", autoescape=True))
+    grouped: dict[uuid.UUID, list[Extraction]] = {}
     for row in db.scalars(query):
-        current = chosen.get(row.source_id)
-        rank = lambda item: (item.updated_at or item.created_at, str(item.id))
-        if current is None or rank(row) > rank(current):
-            chosen[row.source_id] = row
-    return [(source, chosen.get(source.id)) for source in sources]
+        grouped.setdefault(row.source_id, []).append(row)
+    for rows in grouped.values():
+        rows.sort(key=lambda item: (item.updated_at or item.created_at, str(item.id)), reverse=True)
+    return grouped
+
+
+def current_rows(db: Session, project: Project, *, schema_name: str | None = None) -> list[tuple[Source, Extraction | None]]:
+    """Newest extraction per included paper, optionally limited to one schema for targeted review."""
+    grouped = rows_by_source(db, project, schema_name=schema_name)
+    return [(source, grouped[source.id][0] if source.id in grouped else None) for source in included_sources(db, project)]
+
+
+def current_verified(db: Session, project: Project) -> list[Extraction]:
+    """The evidence G4 accepts: each included paper's current extraction, when a person verified that one."""
+    return [row for _source, row in current_rows(db, project) if row is not None and row.verified_by_human]
 
 
 def schema_for_row(db: Session, project: Project, row: Extraction):

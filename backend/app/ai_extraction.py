@@ -17,10 +17,11 @@ from app.ai_item_locks import is_locked
 from app.answer_guard import check_answer
 from app.extraction_schema import ExtractionSchema, SchemaError, ValueSpec, check_extraction, schema_version
 from app.extraction_spans import check_evidence_spans
-from app.fulltext import FullTextError, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullTextError
 from app.models import Extraction, Gate, GateCode, GateStatus, Project, Source
 from app.screening import included_sources
-from app.object_storage import ObjectStore, fulltext_key
+from app.object_storage import ObjectStore, fulltext_prefix
 from app.prompt_registry import Prompt, load_prompt
 from app.untrusted_text import clean_untrusted
 
@@ -267,7 +268,7 @@ def run_ai_extraction(
     _require_full_text_inclusion(db, project, source)
     if source.merged_into is not None or not source.fulltext_path:
         raise AiExtractionError("This source has no stored full-text PDF available for extraction.")
-    if source.fulltext_path != fulltext_key(project.id, source.id, "pdf"):
+    if not source.fulltext_path.startswith(fulltext_prefix(project.id, source.id)):
         raise AiExtractionError("The stored full-text reference does not identify this source's PDF.")
     if db.scalar(select(Gate.status).where(Gate.project_id == project.id, Gate.code == GateCode.G4)) == GateStatus.approved:
         raise AiExtractionError("Gate G4 is approved; reopen the extraction stage before creating another extraction.")
@@ -278,7 +279,7 @@ def run_ai_extraction(
         version = schema_version(schema)
         extraction_id = uuid.uuid5(DOUBLE_EXTRACTION_NAMESPACE, str(task_id))
         pdf_bytes = store.get(source.fulltext_path)
-        fulltext = extract_pdf_text(pdf_bytes, max_pages=max_pages)
+        fulltext = read_pdf(pdf_bytes, max_pages=max_pages)
         text, flags = _page_text(fulltext, MAX_PROMPT_TEXT_CHARS)
         fields, evidence, confidence, model_id, prompt_flags = _extraction_pass(
             llm, schema=schema, title=source.title, text=text, fulltext=fulltext,

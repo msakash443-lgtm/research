@@ -1,7 +1,8 @@
 """DOCX text extraction with heading-based section anchors (plan M8.2).
 
 `extract_docx_text(data)` returns a `fulltext.FullText`, so the uploaded-document content route and any
-later quote check handle DOCX and PDF the same way. Pure: no database, no storage.
+later quote check handle DOCX and PDF the same way. Pure: no database, no storage. The application calls
+`document_parser.read_docx`, which runs this in a process with limits (X.300.2).
 
 What is extracted: the body paragraphs, in order, one per line. Table cells, headers, footers, footnotes
 and text boxes are not extracted, so quotes from them will not verify. A DOCX has no pages, so
@@ -67,6 +68,8 @@ def extract_docx_text(data: bytes, *, max_paragraphs: int) -> FullText:
     try:
         document = Document(io.BytesIO(data))
         paragraphs = document.paragraphs
+    except MemoryError:  # the process's limit, not a broken file
+        raise
     except Exception as exc:  # python-docx raises several types on malformed input; all mean "can't read it"
         raise DocxUnreadable(f"not a readable DOCX: {exc}") from exc
     if len(paragraphs) > max_paragraphs:

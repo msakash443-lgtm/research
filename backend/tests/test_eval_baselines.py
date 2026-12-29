@@ -10,6 +10,7 @@ from app.agent.llm import LLMConfigurationError, LLMResponseError
 from app.extraction_schema import ExtractionSchema, FieldSpec, load_schema, schema_version
 from app.prescreen import PrescreenError, Suggestion
 from evals import baselines as bl
+from evals import release_check, run_eval
 from evals.run_eval import (
     extraction_dataset_hash, extraction_gold, extraction_hash_for, load_criteria, load_gold, run_extraction,
     run_screening, screening_dataset_hash,
@@ -26,7 +27,7 @@ def test_every_prompt_the_app_uses_has_a_valid_baseline():
         json.loads(bl.BASELINES.read_text(encoding="utf-8")), live,
         has_gold=bool(gold["papers"]), has_extraction_gold=bool(extraction_gold(gold)),
         current_hash=screening_dataset_hash(gold, criteria), extraction_hash=extraction_hash_for(gold),
-        report_dir=bl.HERE / "reports",
+        report_dir=bl.HERE / "reports", approvals=bl.load_approvals(),
     )
     assert found == []
 
@@ -61,16 +62,22 @@ LIVE = {"screening_prescreen@1", "evidence_synthesis@5"}
 NONE_ENTRY = {"eval": "none", "reason": "no gold type"}
 
 
+def _approval(kind, dataset_sha256):
+    return {"kind": kind, "dataset_sha256": dataset_sha256, "approved_by": "Test Scholar", "approved_on": "2026-12-29",
+            "reference": "test"}
+
+
 def _report(tmp_path, name="r.json", **over):
-    body = {"kind": "screening", "prompt": "screening_prescreen@1", "dataset_sha256": "h1", "result": {"status": "passed"}}
+    body = {"kind": "screening", "prompt": "screening_prescreen@1", "model_id": "fake-model", "dataset_sha256": "h1",
+            "result": {"status": "passed"}}
     body.update(over)
     (tmp_path / name).write_text(json.dumps(body), encoding="utf-8")
     return name
 
 
-def _check(tmp_path, screening_entry, *, has_gold=True, current_hash="h1", extra=None):
+def _check(tmp_path, screening_entry, *, has_gold=True, current_hash="h1", extra=None, approvals=(_approval("screening", "h1"),)):
     baselines = {"screening_prescreen@1": screening_entry, "evidence_synthesis@5": NONE_ENTRY, **(extra or {})}
-    return bl.problems(baselines, LIVE, has_gold=has_gold, current_hash=current_hash, report_dir=tmp_path)
+    return bl.problems(baselines, LIVE, has_gold=has_gold, current_hash=current_hash, report_dir=tmp_path, approvals=approvals)
 
 
 def test_a_fresh_passing_report_satisfies_the_rule(tmp_path):
@@ -78,7 +85,8 @@ def test_a_fresh_passing_report_satisfies_the_rule(tmp_path):
 
 
 def test_a_new_prompt_version_without_an_entry_fails(tmp_path):
-    found = bl.problems({"screening_prescreen@1": NONE_ENTRY}, LIVE, has_gold=False, current_hash="h", report_dir=tmp_path)
+    found = bl.problems({"screening_prescreen@1": NONE_ENTRY}, LIVE, has_gold=False, current_hash="h", report_dir=tmp_path,
+                        approvals=[])
     assert found == ["evidence_synthesis@5: no baseline entry; run the evaluation (or add an eval 'none' entry with a reason)"]
 
 
@@ -274,9 +282,9 @@ def test_an_extraction_baseline_needs_a_report_once_there_are_extraction_gold_pa
     live = {"evidence_extraction@1"}
     entry = {"eval": "extraction", "status": "unevaluated", "reason": "no gold extractions yet"}
     assert bl.problems({"evidence_extraction@1": entry}, live, has_gold=True, has_extraction_gold=False,
-                       current_hash="h", report_dir=tmp_path) == []
+                       current_hash="h", report_dir=tmp_path, approvals=[]) == []
     assert bl.problems({"evidence_extraction@1": entry}, live, has_gold=False, has_extraction_gold=True,
-                       current_hash="h", report_dir=tmp_path) == [
+                       current_hash="h", report_dir=tmp_path, approvals=[]) == [
         "evidence_extraction@1: the gold set has data now; run the evaluation (status is 'unevaluated')"
     ]
 
@@ -287,17 +295,18 @@ def test_an_extraction_baseline_points_at_an_extraction_report(tmp_path):
         encoding="utf-8")
     entry = {"eval": "extraction", "status": "passed", "report": "r.json"}
     found = bl.problems({"evidence_extraction@1": entry}, {"evidence_extraction@1"}, has_gold=False,
-                        has_extraction_gold=True, current_hash="h", report_dir=tmp_path)
+                        has_extraction_gold=True, current_hash="h", report_dir=tmp_path, approvals=[])
     assert any("is for screening evidence_extraction@1" in p for p in found)
 
 
-def _extraction_check(tmp_path, gold, report_name="x.json"):
+def _extraction_check(tmp_path, gold, report_name="x.json", approved_hash=None):
     entry = {"eval": "extraction", "status": "passed", "report": report_name}
     return bl.problems(
         {"evidence_extraction@1": entry}, {"evidence_extraction@1"}, has_gold=True, has_extraction_gold=True,
         current_hash=screening_dataset_hash(gold, CRITERIA),
         extraction_hash=lambda schema: extraction_dataset_hash(gold, EXTRACTION_SCHEMA) if schema == "brief@1" else None,
         report_dir=tmp_path,
+        approvals=[_approval("extraction", approved_hash or extraction_dataset_hash(gold, EXTRACTION_SCHEMA))],
     )
 
 
@@ -317,10 +326,138 @@ def test_a_fresh_extraction_report_satisfies_the_rule_and_a_changed_gold_set_inv
 def test_an_extraction_report_for_a_schema_the_app_does_not_have_does_not_count(tmp_path):
     (tmp_path / "x.json").write_text(json.dumps(
         {"kind": "extraction", "prompt": "evidence_extraction@1", "schema": "gone@3", "dataset_sha256": "h",
-         "result": {"status": "passed"}}), encoding="utf-8")
-    assert _extraction_check(tmp_path, EXTRACTION_GOLD) == [
+         "model_id": "fake-model", "result": {"status": "passed"}}), encoding="utf-8")
+    assert _extraction_check(tmp_path, EXTRACTION_GOLD, approved_hash="h") == [
         "evidence_extraction@1: report x.json names extraction schema 'gone@3', which the app does not have; re-run it"
     ]
+
+
+# ---- approved gold data and the deployed model (X.301.3) ------------------------------------------------
+
+
+def test_a_report_counts_only_with_approved_gold_data_and_a_named_model(tmp_path):
+    entry = {"eval": "screening", "status": "passed", "report": _report(tmp_path)}
+    for approvals in ([], [_approval("extraction", "h1")], [_approval("screening", "older data")]):
+        assert _check(tmp_path, entry, approvals=approvals) == [
+            "screening_prescreen@1: nobody has approved the gold data of report r.json (gold_approvals.json)"
+        ]
+    _report(tmp_path, model_id=None)
+    assert _check(tmp_path, entry) == ["screening_prescreen@1: report r.json does not say which model was evaluated"]
+
+
+@pytest.mark.parametrize("change", [{"approved_by": " "}, {"kind": "none"}, {"extra": "x"}])
+def test_an_incomplete_gold_approval_is_refused(tmp_path, change):
+    path = tmp_path / "approvals.json"
+    path.write_text(json.dumps([{**_approval("screening", "h1"), **change}]), encoding="utf-8")
+    with pytest.raises(ValueError, match="all filled in"):
+        bl.load_approvals(path)
+
+
+@pytest.fixture
+def deployment(monkeypatch):
+    """Settings of a deployment with a standard, a local and two dedicated extraction models."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    for name, value in {
+        "llm_model": "cloud-1", "llm_api_base_url": "http://llm.test/v1", "llm_quota_fallback_to_local": True,
+        "local_llm_api_base_url": "http://localhost:1/v1", "local_llm_model": "local-1",
+        "extraction_local_llm_model": "extract-1", "extraction_local_llm_fallback_model": "extract-2",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return settings
+
+
+def test_the_evaluation_uses_exactly_the_model_of_the_chosen_route(deployment):
+    assert run_eval.deployed_models(deployment, "screening") == {"standard": "cloud-1", "local": "local-1"}
+    extraction = run_eval.deployed_models(deployment, "extraction")
+    assert extraction == {"standard": "cloud-1", "local": "local-1", "extraction-local": "extract-1",
+                          "extraction-fallback": "extract-2"}
+    for route, model in extraction.items():
+        llm = run_eval.llm_for_route(deployment, "extraction", route)
+        assert llm.model == model
+        assert llm._allow_local_quota_fallback is False  # a second model must not answer part of the papers
+        assert llm._api_base_url == ("http://llm.test/v1" if route == "standard" else "http://localhost:1/v1")
+    with pytest.raises(LLMConfigurationError):
+        run_eval.llm_for_route(deployment, "screening", "extraction-local")
+
+
+SCREENING_BASELINE = {"screening_prescreen@2": {"eval": "screening", "status": "passed", "report": "cloud.json"},
+                      "evidence_synthesis@5": NONE_ENTRY}
+
+
+def _release(settings, reports, *, approvals=None, gold=GOLD, baselines=SCREENING_BASELINE):
+    current = screening_dataset_hash(GOLD, CRITERIA)
+    rows = release_check.check(
+        settings, baselines=baselines, gold=gold, criteria=CRITERIA,
+        approvals=[_approval("screening", current)] if approvals is None else approvals, reports=reports,
+    )
+    return {row["model"]: (row["status"], row["report"]) for row in rows}
+
+
+def _measured(settings, model="cloud-1", status="passed", **over):
+    return {"file": "cloud.json", "kind": "screening", "prompt": "screening_prescreen@2", "model_id": model,
+            "min_confidence": settings.prescreen_min_confidence, "dataset_sha256": screening_dataset_hash(GOLD, CRITERIA),
+            "created_at": "2026-12-29T00:00:00+00:00", "result": {"status": status}, **over}
+
+
+def test_the_release_check_covers_each_deployed_model_separately(deployment):
+    assert _release(deployment, [_measured(deployment)]) == {
+        "cloud-1": ("passed", "cloud.json"), "local-1": ("not measured", None)
+    }
+    deployment.llm_model = "cloud-2"  # the deployment moved to a model nobody evaluated
+    assert _release(deployment, [_measured(deployment)])["cloud-2"] == ("not measured", None)
+
+
+@pytest.mark.parametrize("over", [{"prompt": "screening_prescreen@1"}, {"dataset_sha256": "older"}, {"min_confidence": 0.01}])
+def test_a_report_made_under_other_conditions_is_no_release_evidence(deployment, over):
+    assert _release(deployment, [_measured(deployment, **over)])["cloud-1"] == ("not measured", None)
+
+
+def test_missing_or_unapproved_gold_data_is_never_reported_as_passed(deployment):
+    reports = [_measured(deployment)]
+    assert _release(deployment, reports, approvals=[])["cloud-1"] == ("not measured", "cloud.json")
+    assert _release(deployment, reports, gold={**GOLD, "papers": []})["cloud-1"] == ("not measured", None)
+
+
+def test_the_newest_report_counts_even_when_an_older_one_passed(deployment, tmp_path):
+    for name, status, day in (("a.json", "passed", "28"), ("b.json", "failed", "29")):
+        (tmp_path / name).write_text(
+            json.dumps(_measured(deployment, status=status, created_at=f"2026-12-{day}T00:00:00+00:00")), encoding="utf-8"
+        )
+    assert _release(deployment, release_check.load_reports(tmp_path))["cloud-1"] == ("failed", "b.json")
+
+
+def test_the_release_check_exit_status_is_not_success_without_evidence(deployment, capsys):
+    assert release_check.main([]) == 1  # the real gold set is still empty
+    assert "NOT MEASURED screening_prescreen@2 standard model=cloud-1" in capsys.readouterr().out
+    deployment.llm_model = deployment.local_llm_model = deployment.extraction_local_llm_model = None
+    assert release_check.main([]) == 2
+
+
+def test_the_runner_prints_the_hash_to_approve_and_records_route_and_approval(deployment, tmp_path, monkeypatch, capsys):
+    gold, criteria = tmp_path / "gold.json", tmp_path / "criteria.json"
+    gold.write_text(json.dumps(GOLD), encoding="utf-8")
+    criteria.write_text(json.dumps(CRITERIA), encoding="utf-8")
+    args = ["screening", "--gold", str(gold), "--criteria", str(criteria)]
+    current = screening_dataset_hash(GOLD, CRITERIA)
+    assert run_eval.main([*args, "--dataset-hash"]) == 0 and capsys.readouterr().out.strip() == current
+
+    def run(gold, criteria, llm, *, min_confidence):
+        return _measured(deployment, model=llm.model, result={"status": "passed", "problems": []})
+
+    monkeypatch.setattr(run_eval, "HERE", tmp_path / "evals")
+    monkeypatch.setattr(run_eval, "REPORTS", tmp_path / "evals" / "reports")
+    monkeypatch.setattr(run_eval, "run_screening", run)
+    assert run_eval.main([*args, "--route", "local"]) == 0
+    assert current in capsys.readouterr().err  # not approved yet
+    approval = _approval("screening", current)
+    monkeypatch.setattr(run_eval, "load_approvals", lambda: [approval])
+    [written] = (tmp_path / "evals" / "reports").glob("*.json")
+    first = json.loads(written.read_text(encoding="utf-8"))
+    assert (first["model_id"], first["route"], first["gold_approval"]) == ("local-1", "local", None)
+    assert run_eval.main([*args, "--route", "local"]) == 0 and capsys.readouterr().err == ""
+    assert json.loads(written.read_text(encoding="utf-8"))["gold_approval"] == approval
 
 
 def test_criteria_file_shape_is_checked(tmp_path):

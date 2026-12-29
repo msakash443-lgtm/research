@@ -27,7 +27,8 @@ from app.artifacts import gate_for_stage, unreplaced_stale
 from app.config import get_settings
 from app.extraction_schema import SchemaError
 from app.extraction_spans import check_evidence_spans
-from app.fulltext import FullTextError, extract_pdf_text
+from app.document_parser import read_pdf
+from app.fulltext import FullTextError
 from app.gates import ensure_gates, gate_is_approved, pending_earlier_gates
 from app.models import (
     SOURCE_ORIGIN_RETRIEVED,
@@ -407,7 +408,7 @@ def ec_5_2(db: Session, project: Project) -> Condition:
             continue
         try:
             pdf = store.get(source.fulltext_path)
-            fulltext = extract_pdf_text(pdf, max_pages=settings.fulltext_max_pages)
+            fulltext = read_pdf(pdf, max_pages=settings.fulltext_max_pages)
         except (ObjectStorageError, FullTextError):
             mismatches += 1
             continue

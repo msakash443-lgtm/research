@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app.database import SessionLocal
 from app.main import app
 from app.models import Extraction, ScreeningDecision, Source
+from tests.api_helpers import create_included_source
 
 T0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
 
@@ -21,9 +22,9 @@ def world():
 
 
 def paper(world, title, design=None, population=None, country=None, *, verified=False, at=0, source_id=None):
-    """A source (unless given) with one extraction stored directly; returns the source id."""
+    """An included source (unless given) with one extraction stored directly; returns the source id."""
     if source_id is None:
-        source_id = world["owner"].post(f"/api/projects/{world['pid']}/sources", json={"title": title}).json()["id"]
+        source_id = create_included_source(world["owner"], world["pid"], title)
     fields = {"method": {"design": design, "analysis": None}, "sample": {"n": None, "population": population, "country": country}}
     with SessionLocal() as db:
         when = T0 + timedelta(hours=at)
@@ -76,7 +77,7 @@ def test_missing_values_are_counted_as_not_reported_and_never_placed(world):
     paper(world, "B", None, "Nurses")
     paper(world, "C", "Survey", "   ")
     with SessionLocal() as db:  # a non-text value is not a value
-        sid = world["owner"].post(f"/api/projects/{world['pid']}/sources", json={"title": "D"}).json()["id"]
+        sid = create_included_source(world["owner"], world["pid"], "D")
         db.add(Extraction(project_id=uuid.UUID(world["pid"]), source_id=uuid.UUID(sid), schema_version="default@1",
                           fields_json={"method": {"design": 42}, "sample": "Nurses"}, evidence_spans={}, extracted_by="human", extractor="t"))
         db.commit()
@@ -85,15 +86,13 @@ def test_missing_values_are_counted_as_not_reported_and_never_placed(world):
     assert data["not_reported"] == {"method": 2, "population": 2}
 
 
-def test_a_verified_extraction_wins_over_a_newer_unverified_one(world):
+def test_a_newer_unverified_extraction_replaces_a_verified_one_and_verified_only_does_not_bring_it_back(world):
     sid = paper(world, "A", "Survey", "Nurses", verified=True, at=1)
     paper(world, "A", "Interviews", "Nurses", at=5, source_id=sid)
-    other = paper(world, "B", "Survey", "Teachers", at=1)
-    paper(world, "B", "Experiment", "Teachers", at=9, source_id=other)  # newest wins when none is verified
     data = matrix(world)
-    assert cell(data, "Survey", "Nurses")["count"] == 1 and cell(data, "Survey", "Nurses")["verified"] == 1
-    assert cell(data, "Interviews", "Nurses") is None
-    assert cell(data, "Experiment", "Teachers")["count"] == 1 and cell(data, "Survey", "Teachers") is None
+    assert cell(data, "Interviews", "Nurses")["count"] == 1 and cell(data, "Interviews", "Nurses")["verified"] == 0
+    assert cell(data, "Survey", "Nurses") is None
+    assert matrix(world, verified_only="true")["n_papers"] == 0
 
 
 def test_verified_only_leaves_out_unverified_papers(world):
@@ -113,13 +112,16 @@ def test_a_layer_gives_one_matrix_per_country_with_shared_axes(world):
     assert all(e["cell_id"].endswith("|country=india") for e in india["empty_cells"])
 
 
-def test_merged_and_person_excluded_papers_are_left_out(world):
+def test_merged_excluded_and_undecided_papers_are_left_out(world):
     kept = paper(world, "Kept", "Survey", "Nurses")
     excluded = paper(world, "Excluded", "Interviews", "Teachers")
     merged = paper(world, "Merged", "Experiment", "Students")
+    undecided = paper(world, "Maybe", "Ethnography", "Students")
     with SessionLocal() as db:
-        db.add(ScreeningDecision(project_id=uuid.UUID(world["pid"]), source_id=uuid.UUID(excluded), stage="full_text", seq=1,
+        db.add(ScreeningDecision(project_id=uuid.UUID(world["pid"]), source_id=uuid.UUID(excluded), stage="full_text", seq=2,
                                  decision="exclude", reason_code="E1", decided_by="human", decider="tester"))
+        db.add(ScreeningDecision(project_id=uuid.UUID(world["pid"]), source_id=uuid.UUID(undecided), stage="full_text", seq=2,
+                                 decision="maybe", decided_by="human", decider="tester"))
         db.get(Source, uuid.UUID(merged)).merged_into = uuid.UUID(kept)
         db.commit()
     data = matrix(world)
