@@ -182,6 +182,8 @@ MATRIX = [
     ("GET", "/api/projects/{p}/figures/{fig}/versions/{v}/check", ALL, 200),  # M8.6: deterministic findings; reads the seeded upload's text
     ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/correct", WRITE, 202),  # M8.7: queues the AI correction; AI on in the matrix project
     ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}", ALL, 200),  # M8.7: the seeded figure suggestion, diffed from the seeded version
+    ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}/preview.svg", ALL, 200),  # M8.10; Graphviz stubbed in _patch_matrix_runtime
+    ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}/check", ALL, 200),  # M8.10: deterministic findings for the proposal
     ("POST", "/api/projects/{p}/sources/{s}/fulltext/withdraw", WRITE, 200),
     ("GET", "/api/projects/{p}/sources/{s}/fulltext", ALL, 200),  # fixture stores full text on source {s} directly
     ("GET", "/api/projects/{p}/searches", ALL, 200),
@@ -207,6 +209,7 @@ MATRIX = [
     ("POST", "/api/projects/{p}/claims/{h}/evidence/{e}/confirm-support", VERIFY, 409),
     ("GET", "/api/projects/{p}/members", ALL, 200),
     ("POST", "/api/projects/{p}/members", MANAGE, 202),
+    ("GET", "/api/projects/{p}/members/invitations", MANAGE, 200),
     ("DELETE", "/api/projects/{p}/members/{u}", MANAGE, 204),
     ("GET", "/api/projects/{p}/audit", ALL, 200),
     ("GET", "/api/projects/{p}/audit/export", ALL, 200),
@@ -337,8 +340,8 @@ MATRIX = [
     ("GET", "/api/projects/{p}/brief", ALL, 200),
     ("PUT", "/api/projects/{p}/brief", WRITE, 200),
     ("GET", "/api/projects/{p}/idea-brief", ALL, 200),
-    ("GET", "/api/projects/{p}/idea-brief/semantic-novelty", WRITE, 200),
-    ("GET", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 200),  # no query in the matrix: empty scan, no search
+    ("POST", "/api/projects/{p}/idea-brief/semantic-novelty", WRITE, 200),
+    ("POST", "/api/projects/{p}/idea-brief/landscape-scan/preview", WRITE, 200),  # no query in the matrix: empty scan, no search
     ("POST", "/api/projects/{p}/idea-brief/landscape-scan", WRITE, 201),  # the search is stubbed in `world`, so no network call
     ("PUT", "/api/projects/{p}/idea-brief", WRITE, 200),
     ("GET", "/api/projects/{p}/brief/query", ALL, 200),

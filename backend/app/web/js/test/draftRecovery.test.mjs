@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { saveDraft, loadDraft, clearDraft } from "../editor/draft.js";
+import { saveDraft, loadDraft, clearDraft, hasOwnerlessDraft, readOwnerlessDraft } from "../editor/draft.js";
 import { enqueueCapture, flushOutbox } from "../offlineOutbox.js";
 
 const content = (text) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
@@ -130,7 +130,10 @@ for (const version of [1, 2, 3]) {
     const fresh = checkpoint("alice", "old-doc", "new-save", "written after the upgrade");
     assert.equal(await saveDraft(fresh), true);
     assert.deepEqual(await loadDraft("alice", "old-doc"), fresh);
-    // The old text is still on the device for a deliberate recovery.
+    // The old text is still on the device for a deliberate recovery, which leaves it there (X.319).
+    assert.equal(await hasOwnerlessDraft("old-doc"), true);
+    assert.equal(await hasOwnerlessDraft("another-doc"), false);
+    assert.deepEqual(await readOwnerlessDraft("old-doc"), ownerless);
     assert.deepEqual(await storedDrafts("research-workspace"), [ownerless]);
     if (version > 1) assert.deepEqual(await storedDrafts("research-workspace-captures"), [ownerless]);
   });

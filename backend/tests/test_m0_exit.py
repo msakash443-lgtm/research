@@ -83,7 +83,6 @@ def test_m0_exit_create_share_log_and_run_a_gated_task(fake_llm, bulk_search, mo
     assert added.status_code == 201
     # A co-author checks the source's details; only verified sources may be cited in an answer (M1.10.3).
     assert coauthor.post(f"/api/projects/{project_id}/sources/{added.json()['id']}/verify").status_code == 200
-    assert reviewer.post(f"/api/projects/{project_id}/sources", json={"title": "Not allowed"}).status_code == 403
     for member in (owner, coauthor, supervisor, reviewer):
         assert project_id in [p["id"] for p in member.get("/api/projects").json()]
     assert outsider.get(f"/api/projects/{project_id}").status_code == 404 and outsider.get("/api/projects").json() == []

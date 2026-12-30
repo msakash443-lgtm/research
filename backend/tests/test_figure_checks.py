@@ -1,6 +1,9 @@
 """Deterministic figure checks (plan M8.6): one test per finding code, plus the flowchart structure rules (M8.5)."""
 
+import pytest
+
 from app import figure_checks, figure_spec
+from app.discipline import KNOWN_FIGURE_RULES, figure_rules
 from app.fulltext import FullText
 
 PAPER = "Trust predicts collaboration among partners. Sample was 900 firms."
@@ -87,14 +90,16 @@ def test_a_flowchart_with_two_start_nodes_names_each_start_as_an_error():
     assert found[("multiple_starts", "s2")].severity == figure_checks.ERROR
 
 
-def test_a_flowchart_with_no_start_node_is_an_error_without_an_element():
-    spec = _flow([_node("p", "process"), _node("end", "end")], [_edge("p", "end", kind="sequence")])
-    assert ("no_start", None) in _findings(spec, figure_spec.METHODOLOGY_FLOWCHART)
-
-
-def test_a_flowchart_with_no_end_node_is_an_error_without_an_element():
-    spec = _flow([_node("s", "start"), _node("p", "process")], [_edge("s", "p", kind="sequence")])
-    assert ("no_end", None) in _findings(spec, figure_spec.METHODOLOGY_FLOWCHART)
+@pytest.mark.parametrize(
+    "nodes,edge,code",
+    [
+        pytest.param([("p", "process"), ("end", "end")], ("p", "end"), "no_start", id="no-start-node"),
+        pytest.param([("s", "start"), ("p", "process")], ("s", "p"), "no_end", id="no-end-node"),
+    ],
+)
+def test_a_flowchart_missing_its_start_or_end_node_is_an_error_without_an_element(nodes, edge, code):
+    spec = _flow([_node(*node) for node in nodes], [_edge(*edge, kind="sequence")])
+    assert (code, None) in _findings(spec, figure_spec.METHODOLOGY_FLOWCHART)
 
 
 def test_a_flowchart_node_that_cannot_be_reached_from_the_start_is_an_error_on_that_node():
@@ -124,3 +129,58 @@ def test_a_long_label_on_a_flowchart_step_is_a_warning_and_not_a_structural_erro
     assert figure_checks.structural_errors(
         figure_checks.check_figure(spec, _paper(), figure_spec.METHODOLOGY_FLOWCHART)
     ) == []
+
+
+# Discipline rules (plan M8.16)
+
+def _discipline_findings(discipline, spec, kind=figure_spec.CONCEPTUAL_FRAMEWORK):
+    found = figure_checks.check_figure(spec, _paper(), kind, figure_rules(discipline))
+    assert all(f.severity == figure_checks.WARNING for f in found)
+    return [(f.code, f.element_id) for f in found]
+
+
+def _mediated(*labels):
+    direct, mediation = labels
+    return {"nodes": [_node("trust", "independent"), _node("norms", "mediator"), _node("collab", "dependent")],
+            "edges": [_edge("trust", "norms", label=direct), _edge("norms", "collab", kind="mediation", label=mediation)]}
+
+
+def test_the_same_figure_gets_different_findings_under_two_disciplines():
+    spec = _mediated("H1", "H2")
+
+    assert _discipline_findings("psychology", spec) == [("indirect_effect_unlabelled", "norms->collab")]
+    assert _discipline_findings("management", spec) == []
+    unnumbered = _mediated("", "Indirect effect")
+    assert _discipline_findings("psychology", unnumbered) == []
+    assert _discipline_findings("management", unnumbered) == [
+        ("hypothesis_not_numbered", "trust->norms"), ("hypothesis_not_numbered", "norms->collab"),
+    ]
+
+
+@pytest.mark.parametrize("discipline", [None, "economics"], ids=["no-discipline", "no-figures-table"])
+def test_a_discipline_without_figure_rules_runs_no_extra_checks(discipline):
+    assert _discipline_findings(discipline, _mediated("", "")) == []
+
+
+@pytest.mark.parametrize(
+    "labels, expected",
+    [(("H1a", "H1b: helps"), []), (("H2", "H1"), []), (("H1", "H1"), []), (("H1", "H3"), [("hypothesis_numbers_skip", None)]),
+     (("H2", "H2"), [("hypothesis_numbers_skip", None)]), (("H01", "H1"), [("hypothesis_not_numbered", "trust->norms")]),
+     (("H1", "Hope"), [("hypothesis_not_numbered", "norms->collab")])],
+    ids=["letters", "any-order", "shared", "gap", "starts-at-two", "leading-zero", "not-a-number"],
+)
+def test_management_hypotheses_run_from_h1_without_gaps(labels, expected):
+    assert _discipline_findings("management", _mediated(*labels)) == expected
+
+
+def test_an_edge_from_a_control_variable_is_not_a_hypothesis_and_flowcharts_have_none():
+    spec = {"nodes": [_node("trust", "independent"), _node("size", "control"), _node("collab", "dependent")],
+            "edges": [_edge("trust", "collab", label="H1"), _edge("size", "collab")]}
+    flow = _flow([_node("s", "start"), _node("end", "end")], [_edge("s", "end", kind="sequence")])
+
+    assert _discipline_findings("management", spec) == []
+    assert _discipline_findings("management", flow, figure_spec.METHODOLOGY_FLOWCHART) == []
+
+
+def test_every_rule_a_profile_may_name_is_implemented():
+    assert set(figure_checks.DISCIPLINE_RULES) == KNOWN_FIGURE_RULES

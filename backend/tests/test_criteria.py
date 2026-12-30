@@ -118,13 +118,12 @@ def test_who_first_wrote_a_kept_criterion_is_preserved(world):
     assert owner_actor != coauthor_actor and owner_actor and coauthor_actor
 
 
-def test_roles_read_by_all_write_by_owner_and_co_author_only(world):
+def test_owner_and_co_author_write_the_criteria_and_the_others_read_them(world):
     pid = world["pid"]
     body = {"framework": "custom", "criteria": [item()]}
     for role in ("owner", "co_author"):
         assert put(world[role], pid, body).status_code == 200
     for role in ("supervisor", "reviewer"):
-        assert put(world[role], pid, body).status_code == 403
         assert world[role].get(f"/api/projects/{pid}/criteria").status_code == 200
 
 

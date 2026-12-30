@@ -240,7 +240,7 @@ def test_literature_steps_keep_the_standard_model_and_the_owner_opt_out_still_ap
 
 def test_embeddings_and_web_retrieval_are_refused_for_a_project_holding_participant_data(monkeypatch, fake_embeddings):  # noqa: F811
     client, pid = _excerpt_project()
-    assert client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").status_code == 409
+    assert client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").status_code == 409
     with SessionLocal() as db:
         project = db.get(Project, uuid.UUID(pid))
         with pytest.raises(AIOffError, match="participant data"):

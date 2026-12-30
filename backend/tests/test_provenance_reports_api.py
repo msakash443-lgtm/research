@@ -170,13 +170,15 @@ def test_excluded_sections_are_omitted_from_json_and_markdown():
     assert "ai" not in as_json["report"]
 
 
-def test_sections_must_be_non_empty_when_given(writer):
-    response = _report(writer.client, writer.project_id, scope="section", document_id=writer.intro, sections=[])
-    assert response.status_code == 422
-
-
-def test_unknown_section_name_is_rejected(writer):
-    response = _report(writer.client, writer.project_id, scope="section", document_id=writer.intro, sections=["not_a_section"])
+@pytest.mark.parametrize(
+    "sections",
+    [
+        pytest.param([], id="an-empty-list"),
+        pytest.param(["not_a_section"], id="an-unknown-section-name"),
+    ],
+)
+def test_an_invalid_list_of_report_sections_is_rejected(writer, sections):
+    response = _report(writer.client, writer.project_id, scope="section", document_id=writer.intro, sections=sections)
     assert response.status_code == 422
 
 

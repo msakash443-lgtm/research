@@ -25,7 +25,9 @@ function approvalFor(ctx, suggestion) {
 
 // `extraActions(suggestion)` may return extra buttons for a card (the writing screen adds Insert for accepted wording).
 // `extraContent(suggestion)` may return extra nodes shown under the card text (the writing screen adds a word diff).
-export async function suggestionPanel(ctx, { targetKind, targetId, onChange, extraActions, extraContent } = {}) {
+// For a suggestion that is data, not wording (a figure): `describe(suggestion)` returns the nodes shown instead of its
+// raw content, and `editBox(suggestion, accept)` the nodes for "Edit then accept"; `accept(text)` sends the result.
+export async function suggestionPanel(ctx, { targetKind, targetId, onChange, extraActions, extraContent, describe, editBox: customEditBox } = {}) {
   const panel = el("div", { className: "panel suggestion-panel" });
   let showDiscarded = false;
   let busy = false;
@@ -68,11 +70,15 @@ export async function suggestionPanel(ctx, { targetKind, targetId, onChange, ext
 
   function card(suggestion) {
     const node = el("article", { className: `suggestion-card suggestion-${suggestion.state}` });
-    if (suggestion.target_field) node.append(el("p", { className: "muted small", text: `Field: ${suggestion.target_field}` }));
-    const text = suggestion.state === "accepted" ? suggestion.accepted_text : suggestion.content;
-    node.append(el("p", { className: "suggestion-text", text }));
-    if (suggestion.state === "accepted" && suggestion.accepted_text !== suggestion.content) {
-      node.append(el("p", { className: "muted small", text: `The AI proposed: ${suggestion.content}` }));
+    if (suggestion.target_field && !describe) node.append(el("p", { className: "muted small", text: `Field: ${suggestion.target_field}` }));
+    if (describe) {
+      node.append(...describe(suggestion));
+    } else {
+      const text = suggestion.state === "accepted" ? suggestion.accepted_text : suggestion.content;
+      node.append(el("p", { className: "suggestion-text", text }));
+      if (suggestion.state === "accepted" && suggestion.accepted_text !== suggestion.content) {
+        node.append(el("p", { className: "muted small", text: `The AI proposed: ${suggestion.content}` }));
+      }
     }
     if (extraContent) node.append(...extraContent(suggestion));
     if (suggestion.confidence !== null) {
@@ -145,7 +151,9 @@ export async function suggestionPanel(ctx, { targetKind, targetId, onChange, ext
       };
       const actionsList = [
         button("Accept", () => post(`/${id}/accept`), false),
-        button("Edit then accept", editor("edit", editBox)),
+        button("Edit then accept", editor("edit", customEditBox
+          ? () => customEditBox(suggestion, (text) => post(`/${id}/edit-accept`, { text }))
+          : editBox)),
         button("Discard", () => post(`/${id}/discard`)),
       ];
       if (canAskAgain(suggestion)) actionsList.push(button("Ask again", editor("ask", askBox)));

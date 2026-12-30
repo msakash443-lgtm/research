@@ -1,0 +1,14 @@
+# Elsevier's common guideline; a journal's own guide for authors may differ. From "Artwork sizing" (read 2026-12-30):
+# widths 90 and 190 mm, 7 pt for normal text, 1000 dpi for line art. Arial and RGB are preferred on the "Artwork types"
+# page beside it.
+name = "elsevier"
+label = "Elsevier journals"
+font_family = "Arial"
+min_font_pt = 7
+dpi = 1000
+color_mode = "rgb"
+source_url = "https://www.elsevier.com/about/policies-and-standards/author/artwork-and-media-instructions/artwork-sizing"
+
+[width_mm]
+single = 90
+double = 190

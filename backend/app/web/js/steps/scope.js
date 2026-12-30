@@ -255,7 +255,7 @@ function landscapeScanPanel(ctx) {
     scanButton.disabled = true;
     output.replaceChildren(el("p", { className: "muted", text: "Running scan…" }));
     try {
-      const scan = await request(landscapeScanPath(ctx.project.id, query.value));
+      const scan = await request(landscapeScanPath(ctx.project.id, query.value), { method: "POST" });
       output.replaceChildren(landscapeResults(scan));
     } catch (error) {
       output.replaceChildren(el("p", { className: "strategy-error", text: error.message, attrs: { role: "alert" } }));
@@ -491,7 +491,7 @@ async function render(root, ctx) {
   const { objectives, context: items } = splitScopeContext(ctx.summary.context || [], ctx.summary.objectives || []);
   const sections = [
     await ideaBriefPanel(ctx),
-    landscapeScanPanel(ctx),
+    ...(ctx.canWrite ? [landscapeScanPanel(ctx)] : []), // the scan calls outside services, so the server refuses readers
     objectivesPanel(objectives, ctx),
   ];
 

@@ -3,16 +3,17 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, exists, func, select
+from sqlalchemy.orm import Session, aliased
 
 from app import audit
 from app.database import get_db
 from app.dependencies import MANAGE_ROLES, READ_ROLES, current_user, project_access
 from app.models import Project, ProjectInvite, ProjectMember, ProjectRole, User, utcnow
-from app.schemas import MemberInvite, MemberRead
+from app.schemas import MemberInvite, MemberRead, MyInvitationRead, PendingInvitationRead
 
 router = APIRouter(prefix="/projects/{project_id}/members", tags=["members"])
+my_invitations = APIRouter(prefix="/invitations", tags=["members"])
 
 
 def _member_read(member: ProjectMember, user: User) -> MemberRead:
@@ -43,16 +44,74 @@ def invite_member(
     actor: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Create a pending invitation without revealing whether the address has an account."""
+    """Create a pending invitation without revealing whether the address has an account. Inviting an address again
+    corrects its unanswered invitation, so a person never holds two roles to choose from."""
     email = str(payload.email).lower()
-    invite = ProjectInvite(project_id=project.id, email=email, role=payload.role, invited_by=actor.id)
-    db.add(invite)
+    db.refresh(project, with_for_update=True)
+    member = db.scalar(select(ProjectMember.id).join(User, User.id == ProjectMember.user_id).where(
+        ProjectMember.project_id == project.id, func.lower(User.email) == email,
+    ))
+    if member is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already a project member")
+    invite = db.scalar(select(ProjectInvite).where(
+        ProjectInvite.project_id == project.id, ProjectInvite.email == email, ProjectInvite.accepted_at.is_(None),
+    ).order_by(ProjectInvite.created_at.desc()).limit(1).with_for_update())
+    if invite is None:
+        invite = ProjectInvite(project_id=project.id, email=email)
+        db.add(invite)
+    invite.role = payload.role
+    invite.invited_by = actor.id
     audit.record(
         db, actor=audit.user_actor(actor), action="member.invitation_created", project_id=project.id,
         payload={"role": payload.role.value},
     )
     db.commit()
     return {"invitation_id": invite.id, "status": "pending"}
+
+
+def _is_member(is_the_person):
+    """Whether the invitation's project already has the user that `is_the_person` matches: nothing is left to accept."""
+    return exists().where(
+        ProjectMember.project_id == ProjectInvite.project_id, ProjectMember.user_id == User.id, is_the_person,
+    )
+
+
+@router.get("/invitations", response_model=list[PendingInvitationRead])
+def list_pending_invitations(
+    project: Project = Depends(project_access(MANAGE_ROLES, allow_archived=True)), db: Session = Depends(get_db)
+):
+    invites = db.scalars(
+        select(ProjectInvite)
+        .where(
+            ProjectInvite.project_id == project.id, ProjectInvite.accepted_at.is_(None),
+            ~_is_member(func.lower(User.email) == ProjectInvite.email),
+        )
+        .order_by(ProjectInvite.created_at.asc())
+    ).all()
+    return [PendingInvitationRead(id=i.id, email=i.email, role=i.role, created_at=i.created_at) for i in invites]
+
+
+@my_invitations.get("", response_model=list[MyInvitationRead])
+def list_my_invitations(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The invitations the signed-in person can accept now: addressed to their email, for a project they are not in."""
+    inviter = aliased(User)
+    rows = db.execute(
+        select(ProjectInvite, Project.title, inviter)
+        .join(Project, Project.id == ProjectInvite.project_id)
+        .join(inviter, inviter.id == ProjectInvite.invited_by)
+        .where(
+            ProjectInvite.email == user.email.lower(), ProjectInvite.accepted_at.is_(None),
+            Project.archived_at.is_(None), ~_is_member(User.id == user.id),
+        )
+        .order_by(ProjectInvite.created_at.asc())
+    ).all()
+    return [
+        MyInvitationRead(
+            id=invite.id, project_id=invite.project_id, project_title=title, role=invite.role,
+            invited_by=None if by.erased_at else by.display_name or by.email, created_at=invite.created_at,
+        )
+        for invite, title, by in rows
+    ]
 
 
 @router.post("/invitations/{invitation_id}/accept", response_model=MemberRead, status_code=status.HTTP_201_CREATED)
@@ -109,6 +168,11 @@ def remove_member(
         if owners <= 1:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A project must keep at least one owner")
     removed_role = member.role.value
+    # An unanswered invitation left over from before they joined must not let them back in.
+    db.execute(delete(ProjectInvite).where(
+        ProjectInvite.project_id == project.id, ProjectInvite.accepted_at.is_(None),
+        ProjectInvite.email == select(func.lower(User.email)).where(User.id == user_id).scalar_subquery(),
+    ))
     db.delete(member)
     db.flush()
     audit.record(

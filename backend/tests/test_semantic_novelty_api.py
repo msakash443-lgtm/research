@@ -45,7 +45,7 @@ def test_comparators_are_ranked_by_meaning_and_the_model_is_recorded(client, fak
     _idea(client, pid, "Teams stall without trust")
     create_source(client, pid, "Trust in teams", year=2020)
     create_source(client, pid, "Memory of cats", year=2020)
-    body = client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
     assert body["model_id"] == "test-embed"
     idea = body["ideas"][0]
     assert idea["comparators"][0]["title"] == "Trust in teams"
@@ -56,7 +56,7 @@ def test_comparators_are_ranked_by_meaning_and_the_model_is_recorded(client, fak
 def test_no_sources_means_no_score_and_no_embedding_call(client, fake):
     pid = create_project(client, "Semantic")
     _idea(client, pid, "Teams stall")
-    body = client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
     assert body["ideas"][0]["distinctiveness"] is None
     assert fake.calls == 0
 
@@ -64,7 +64,7 @@ def test_no_sources_means_no_score_and_no_embedding_call(client, fake):
 def test_no_ideas_means_no_embedding_call(client, fake):
     pid = create_project(client, "Semantic")
     create_source(client, pid, "Trust in teams", year=2020)
-    assert client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()["ideas"] == []
+    assert client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()["ideas"] == []
     assert fake.calls == 0
 
 
@@ -73,7 +73,7 @@ def test_ai_off_is_refused_before_any_embedding(client, fake):
     _idea(client, pid, "Teams stall")
     create_source(client, pid, "Trust in teams", year=2020)
     assert client.put(f"/api/projects/{pid}/ai-settings", json={"ai_involvement": "off"}).status_code == 200
-    assert client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").status_code == 409
+    assert client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").status_code == 409
     assert fake.calls == 0
 
 
@@ -89,7 +89,7 @@ def test_no_embedding_model_configured_fails_loudly(client):
         pid = create_project(client, "Semantic")
         _idea(client, pid, "Teams stall")
         create_source(client, pid, "Trust in teams", year=2020)
-        r = client.get(f"/api/projects/{pid}/idea-brief/semantic-novelty")
+        r = client.post(f"/api/projects/{pid}/idea-brief/semantic-novelty")
         assert r.status_code == 503
         assert "EMBEDDING_MODEL" in r.json()["detail"]
     finally:

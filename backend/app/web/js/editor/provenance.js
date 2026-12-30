@@ -65,6 +65,28 @@ export function markPasted(slice, actor, sid = newSid()) {
   return new PM.model.Slice(mapFragment(slice.content), slice.openStart, slice.openEnd);
 }
 
+// Text recovered from a draft with no recorded author (X.319), as `actor` may save it. Spans the saved version already
+// holds, and spans marked as written by `actor`, are unchanged. Any other span becomes an unconfirmed paste by `actor`,
+// never "typed": nobody knows who wrote it. Wording from an AI suggestion keeps saying so.
+export function claimUnknownText(contentJson, savedSpanIds, actor, newSidFn = newSid) {
+  const renamed = new Map();
+  const claim = (node) => {
+    if (node.type !== "text") return node.content ? { ...node, content: node.content.map(claim) } : node;
+    const marks = node.marks || [];
+    const attrs = marks.find((mark) => mark.type === "prov")?.attrs;
+    if (attrs && (savedSpanIds.has(attrs.sid) || attrs.by === actor)) return node;
+    const key = attrs?.sid ?? null;
+    if (!renamed.has(key)) renamed.set(key, newSidFn());
+    const fromAi = attrs && ["ai_edited", "ai_suggested"].includes(attrs.origin);
+    const claimed = {
+      sid: renamed.get(key), origin: fromAi ? attrs.origin : "pasted", by: actor, sug: fromAi ? attrs.sug : null,
+      note: null, paste: fromAi ? null : "unconfirmed", src: null,
+    };
+    return { ...node, marks: [...marks.filter((mark) => mark.type !== "prov"), { type: "prov", attrs: claimed }] };
+  };
+  return claim(contentJson);
+}
+
 // Where the transactions in this batch inserted text, in the coordinates of the new document. Read from the steps,
 // not from a diff: a diff cannot tell which of two identical spaces was typed, so it would misattribute the edge.
 export function insertedRanges(transactions, doc) {

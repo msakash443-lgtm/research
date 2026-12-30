@@ -1,9 +1,10 @@
 const DB_NAME = "research-workspace-captures";
 const VERSION = 4;
+const LEGACY_DB_NAME = "research-workspace";
 export const OUTBOX_STORE = "outbox";
 export const OUTBOX_ORDER_INDEX = "owner_created_at";
-// Drafts written before this store have no owner. They stay where they were ("drafts" here, or in the older
-// "research-workspace" database) and are never read, because nothing says whose text they hold.
+// Drafts written before this store have no owner, nor do captures queued in the older database. They stay where they
+// were and are never used by themselves, because nothing says whose text they hold. `readOwnerless` reaches them.
 export const DRAFT_STORE = "account_drafts";
 
 function openWorkspace() {
@@ -21,6 +22,37 @@ function openWorkspace() {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+// Opens a database only if this browser already has it: a missing one is not created.
+function openExisting(name) {
+  return new Promise((resolve) => {
+    const request = indexedDB.open(name);
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+  });
+}
+
+// Runs a read on each `store` that holds records from before accounts were recorded, and returns the results.
+export async function readOwnerless(store, action) {
+  const results = [];
+  for (const name of [DB_NAME, LEGACY_DB_NAME]) {
+    if (name === DB_NAME && store === OUTBOX_STORE) continue; // every record in this one has an owner
+    const db = await openExisting(name);
+    if (!db) continue;
+    try {
+      if (!db.objectStoreNames.contains(store)) continue;
+      results.push(await new Promise((resolve, reject) => {
+        const request = action(db.transaction(store, "readonly").objectStore(store));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      }));
+    } finally {
+      db.close();
+    }
+  }
+  return results;
 }
 
 export async function workspaceTransaction(stores, mode, action) {

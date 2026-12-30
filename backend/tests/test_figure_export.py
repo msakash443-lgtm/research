@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app import figure_store
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AuditEvent, Figure, UploadedDocument
+from app.models import AuditEvent, Figure, Project, UploadedDocument
 from tests.api_helpers import create_project, sign_in
 from tests.test_fulltext import make_pdf
 
@@ -117,3 +117,17 @@ def test_a_clean_version_export_answers_503_when_the_renderer_cannot_start(monke
     assert response.status_code == 503, response.text
     assert response.json()["detail"]["code"] == "figure_renderer_unavailable"
     assert _exported_events(pid) == []
+
+
+def test_the_check_applies_the_rules_of_the_projects_discipline():
+    client, pid, upload_id = _export_project("figures-discipline@example.com")
+    figure_id = _export_figure(pid, upload_id, SPEC)
+    codes = {}
+    for discipline in ("psychology", "management"):
+        with SessionLocal() as db:
+            db.get(Project, uuid.UUID(pid)).discipline = discipline
+            db.commit()
+        found = client.get(f"/api/projects/{pid}/figures/{figure_id}/versions/1/check").json()["deterministic"]
+        codes[discipline] = [finding["code"] for finding in found]
+
+    assert codes == {"psychology": [], "management": ["hypothesis_not_numbered"]}

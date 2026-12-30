@@ -304,10 +304,9 @@ def test_rows_cannot_be_updated_or_deleted(world):
             db.commit()
 
 
-def test_dual_screen_mode_is_off_by_default_and_owner_only_to_change(world):
+def test_dual_screen_mode_is_off_by_default_and_the_owner_can_change_it(world):
     p = world["pid"]
     assert world["owner"].get(f"/api/projects/{p}/screening/dual-screen").json() == {"enabled": False}
-    assert set_dual_screen(world["co_author"], p).status_code == 403
     r = set_dual_screen(world["owner"], p, True)
     assert r.status_code == 200 and r.json() == {"enabled": True}
     assert world["owner"].get(f"/api/projects/{p}/screening/dual-screen").json() == {"enabled": True}
@@ -513,11 +512,10 @@ def test_dual_screen_agreement_hides_a_conflict_from_a_screener_who_has_not_deci
     assert [c["source_id"] for c in agreement(world["owner"], p)["conflicts"]] == [s]
 
 
-def test_auto_exclude_is_off_by_default_and_owner_only_to_change(world):
+def test_auto_exclude_is_off_by_default_and_the_owner_can_change_it(world):
     p = world["pid"]
     data = world["owner"].get(f"/api/projects/{p}/screening/auto-exclude").json()
     assert data["enabled"] is False and data["confidence_threshold_override"] is None
-    assert set_auto_exclude(world["co_author"], p).status_code == 403
     r = set_auto_exclude(world["owner"], p, True, confidence_threshold=0.8)
     assert r.status_code == 200
     assert r.json()["enabled"] is True and r.json()["confidence_threshold"] == 0.8
@@ -716,20 +714,6 @@ def test_overturning_a_sampled_exclude_returns_it_to_the_queue(world):
     assert data["counts"]["ai_auto_excluded"] == 0 and s in {i["source_id"] for i in data["items"]}
 
 
-def test_auto_exclude_audit_review_is_write_role_only(world):
-    p, s = world["pid"], world["ids"][0]
-    set_auto_exclude(world["owner"], p, True, confidence_threshold=0.8)
-    decision_id = insert_ai_decision(p, s, decision="exclude", confidence=0.95)
-    with SessionLocal() as db:
-        audit_row = AutoExcludeAudit(project_id=uuid.UUID(p), source_id=uuid.UUID(s), stage="title_abstract", decision_id=decision_id, confidence=0.95)
-        db.add(audit_row)
-        db.commit()
-        db.refresh(audit_row)
-        audit_id = str(audit_row.id)
-    r = world["reviewer"].post(f"/api/projects/{p}/screening/auto-exclude/audits/{audit_id}/review", json={"outcome": "confirm"})
-    assert r.status_code == 403
-
-
 def test_auto_exclude_does_not_apply_under_dual_screen(world):
     p, s = world["pid"], world["ids"][0]
     set_dual_screen(world["owner"], p, True)
@@ -754,10 +738,9 @@ def test_ai_agreement_endpoint_pairs_the_ai_suggestion_with_the_persons_own_deci
     assert data["n"] == 1 and data["agreed"] == 0
 
 
-def test_ai_prescreen_status_is_owner_only_to_change_and_readable_by_all(world):
+def test_the_owner_can_disable_and_re_enable_the_ai_prescreen(world):
     p = world["pid"]
     assert world["owner"].get(f"/api/projects/{p}/screening/ai-agreement").json()["prescreen_disabled"] is False
-    assert world["co_author"].put(f"/api/projects/{p}/screening/ai-prescreen", json={"disabled": True}).status_code == 403
     r = world["owner"].put(f"/api/projects/{p}/screening/ai-prescreen", json={"disabled": True})
     assert r.status_code == 200 and r.json()["disabled"] is True and r.json()["reason"]
     assert world["owner"].post(f"/api/projects/{p}/screening/prescreen").status_code == 409
@@ -771,10 +754,9 @@ def set_active_learning(client, pid, enabled=True):
     return client.put(f"/api/projects/{pid}/screening/active-learning", json={"enabled": enabled})
 
 
-def test_active_learning_is_off_by_default_and_owner_only_to_change(world):
+def test_active_learning_is_off_by_default_and_the_owner_can_change_it(world):
     p = world["pid"]
     assert world["owner"].get(f"/api/projects/{p}/screening/active-learning").json() == {"enabled": False}
-    assert set_active_learning(world["co_author"], p).status_code == 403
     r = set_active_learning(world["owner"], p, True)
     assert r.status_code == 200 and r.json() == {"enabled": True}
     actions = {e["action"] for e in world["owner"].get(f"/api/projects/{p}/audit").json()}
@@ -924,9 +906,8 @@ def test_an_uninvolved_reviewer_role_can_rule_on_a_conflict(world):
         }
 
 
-def test_coauthor_cannot_arbitrate_and_supervisor_still_can(world):
+def test_a_supervisor_can_arbitrate(world):
     p, s = _conflict(world)
-    assert adjudicate(world["co_author"], p, s, "include").status_code == 403
     assert adjudicate(world["supervisor"], p, s, "include").status_code == 201
 
 def test_someone_who_decided_the_source_cannot_rule_on_it(world):

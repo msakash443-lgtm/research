@@ -37,8 +37,8 @@ def scrub_figure_check_payload(payload: dict) -> dict:
     return dict(payload)
 
 
-def _fail(db, project: Project, actor: str, code: str) -> None:
-    _record_failure(db, project, actor, ACTION, code)
+def _fail(db, project: Project, figure_id: uuid.UUID, actor: str, code: str) -> None:
+    _record_failure(db, project, actor, ACTION, code, target_kind="figure", target_id=str(figure_id))
     raise PermanentTaskError(f"figure accuracy check stopped: {code}")
 
 
@@ -65,11 +65,11 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
             raise PermanentTaskError("The figure version for this check no longer exists.")
         document = db.get(UploadedDocument, figure.uploaded_document_id)
         if document is None or document.withdrawn_at is not None:
-            _fail(db, project, actor, "document_withdrawn")
+            _fail(db, project, figure_id, actor, "document_withdrawn")
         try:
             full = figure_store.document_full_text(settings, document)
         except FullTextError as exc:
-            _fail(db, project, actor, error_code(exc))
+            _fail(db, project, figure_id, actor, error_code(exc))
 
         system_prompt = load_prompt(*FIGURE_ACCURACY_PROMPT)
         try:
@@ -83,13 +83,13 @@ def run_figure_accuracy_check(payload: dict, task: ClaimedTask) -> None:
             )
             verdict = figure_accuracy.check_reply(reply, items, system=system_prompt.system, nonce=fenced.nonce)
         except AIOffError:
-            _fail(db, project, actor, "ai_off")
+            _fail(db, project, figure_id, actor, "ai_off")
         except LLMConfigurationError:
-            _fail(db, project, actor, "llm_not_configured")
+            _fail(db, project, figure_id, actor, "llm_not_configured")
         except LLMResponseError:
-            _fail(db, project, actor, "llm_response_invalid")
+            _fail(db, project, figure_id, actor, "llm_response_invalid")
         except AccuracyError as exc:
-            _fail(db, project, actor, exc.code)
+            _fail(db, project, figure_id, actor, exc.code)
 
         requester.before_save(db)
         task.ensure_owned(db)

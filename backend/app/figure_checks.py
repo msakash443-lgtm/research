@@ -11,7 +11,9 @@ otherwise; the `multiple_starts` finding already covers that case.
 
 from __future__ import annotations
 
+import re
 from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 
 from app import figure_spec
@@ -38,13 +40,16 @@ class Finding:
         return asdict(self)
 
 
-def check_figure(spec: dict, full: FullText, kind: str) -> list[Finding]:
-    """Every deterministic finding for `spec` read as `kind`. Raises `figure_spec.SpecError` for a malformed spec."""
+def check_figure(spec: dict, full: FullText, kind: str, rules: Iterable[str] = ()) -> list[Finding]:
+    """Every deterministic finding for `spec` read as `kind`. `rules` names the discipline's extra conventions
+    (`discipline.figure_rules`, plan M8.16). Raises `figure_spec.SpecError` for a malformed spec."""
     clean = figure_spec.normalize(spec, kind)
     ids = {node["id"] for node in clean["nodes"]}
     findings = _quotes(clean, full) + _dangling(clean, ids) + _orphans(clean, ids) + _labels(clean)
     if kind == figure_spec.CONCEPTUAL_FRAMEWORK:
         findings += _mediation(clean)
+        for rule in rules:
+            findings += DISCIPLINE_RULES[rule](clean)
     else:
         findings += _flowchart(clean, ids)
     return findings
@@ -55,13 +60,13 @@ def structural_errors(findings: list[Finding]) -> list[Finding]:
     return [f for f in findings if f.severity == ERROR and f.code in STRUCTURAL_CODES]
 
 
-def _edge_id(edge: dict) -> str:
+def edge_id(edge: dict) -> str:
     return f"{edge['from']}->{edge['to']}"
 
 
 def _quotes(spec: dict, full: FullText) -> list[Finding]:
     out: list[Finding] = []
-    elements = [(node["id"], node) for node in spec["nodes"]] + [(_edge_id(edge), edge) for edge in spec["edges"]]
+    elements = [(node["id"], node) for node in spec["nodes"]] + [(edge_id(edge), edge) for edge in spec["edges"]]
     for element_id, item in elements:
         for evidence in item["evidence"]:
             if not full.find_quote(evidence["quote"]):
@@ -71,7 +76,7 @@ def _quotes(spec: dict, full: FullText) -> list[Finding]:
 
 def _dangling(spec: dict, ids: set[str]) -> list[Finding]:
     return [
-        Finding("dangling_edge", _edge_id(edge), ERROR, "the edge refers to a node that is not in the figure")
+        Finding("dangling_edge", edge_id(edge), ERROR, "the edge refers to a node that is not in the figure")
         for edge in spec["edges"]
         if edge["from"] not in ids or edge["to"] not in ids
     ]
@@ -93,7 +98,7 @@ def _labels(spec: dict) -> list[Finding]:
         if len(node["label"]) > READABLE_NODE_LABEL
     ]
     out += [
-        Finding("label_too_long", _edge_id(edge), WARNING, f"edge label is over {READABLE_EDGE_LABEL} characters")
+        Finding("label_too_long", edge_id(edge), WARNING, f"edge label is over {READABLE_EDGE_LABEL} characters")
         for edge in spec["edges"]
         if len(edge["label"]) > READABLE_EDGE_LABEL
     ]
@@ -105,10 +110,50 @@ def _mediation(spec: dict) -> list[Finding]:
     if has_mediator:
         return []
     return [
-        Finding("mediation_without_via", _edge_id(edge), ERROR, "a mediation edge needs a mediator node in the figure")
+        Finding("mediation_without_via", edge_id(edge), ERROR, "a mediation edge needs a mediator node in the figure")
         for edge in spec["edges"]
         if edge["kind"] == "mediation"
     ]
+
+
+# Discipline conventions (M8.16), named in a profile's `[figures]` table. They are how a field labels its figures, not
+# errors of fact, so they warn. They apply to conceptual frameworks.
+_INDIRECT = re.compile(r"\bindirect\b", re.IGNORECASE)
+_HYPOTHESIS = re.compile(r"^H([1-9][0-9]*)[a-z]?\b")
+
+
+def _indirect_effect_label(spec: dict) -> list[Finding]:
+    return [
+        Finding("indirect_effect_unlabelled", edge_id(edge), WARNING, 'label this mediation edge as an indirect effect, e.g. "indirect effect"')
+        for edge in spec["edges"]
+        if edge["kind"] == "mediation" and not _INDIRECT.search(edge["label"])
+    ]
+
+
+def _numbered_hypotheses(spec: dict) -> list[Finding]:
+    """Every edge is a hypothesis, labelled H1, H2, ... (or H1a, H1b), except those from a control variable. Two edges may
+    share a number: one hypothesis can cover a path of several edges."""
+    controls = {node["id"] for node in spec["nodes"] if node["role"] == "control"}
+    out: list[Finding] = []
+    numbers: set[int] = set()
+    for edge in spec["edges"]:
+        if edge["from"] in controls:
+            continue
+        match = _HYPOTHESIS.match(edge["label"])
+        if match:
+            numbers.add(int(match.group(1)))
+        else:
+            out.append(Finding("hypothesis_not_numbered", edge_id(edge), WARNING, "start this edge's label with its hypothesis number, e.g. H1"))
+    if numbers and max(numbers) != len(numbers):
+        missing = next(number for number in range(1, max(numbers)) if number not in numbers)
+        out.append(Finding("hypothesis_numbers_skip", None, WARNING, f"hypotheses are numbered from H1 without gaps, but H{missing} is missing"))
+    return out
+
+
+DISCIPLINE_RULES: dict[str, Callable[[dict], list[Finding]]] = {
+    "indirect_effect_label": _indirect_effect_label,
+    "numbered_hypotheses": _numbered_hypotheses,
+}
 
 
 def _flowchart(spec: dict, ids: set[str]) -> list[Finding]:

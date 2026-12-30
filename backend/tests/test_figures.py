@@ -4,8 +4,9 @@ import json
 import uuid
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app import figure_spec, figure_store, suggestion_store, suggestions
+from app import figure_spec, figure_store, main, suggestion_store, suggestions
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Figure, UploadedDocument
@@ -59,6 +60,15 @@ def test_the_figure_routes_answer_404_while_research_figures_is_off(monkeypatch)
     response = client.get(f"/api/projects/{project_id}/figures")
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
+def test_the_page_offers_the_figures_screen_only_while_research_figures_is_on(monkeypatch, enabled):
+    monkeypatch.setattr(main.settings, "research_figures_enabled", enabled)
+
+    page = TestClient(main.app).get("/").text
+
+    assert f'data-research-figures="{"on" if enabled else "off"}"' in page
 
 
 def test_a_human_edit_appends_version_two_marked_human_edited():

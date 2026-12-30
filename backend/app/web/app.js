@@ -8,6 +8,7 @@ import { renderInbox, refreshInboxAfterSync } from "./js/inbox.js";
 import { parseInboxRoute } from "./js/inboxLogic.js";
 import { readMemoryCollapsed, writeMemoryCollapsed } from "./js/memoryPanelLogic.js";
 import { enqueueCapture, flushOutbox, pendingCount, registerOfflineSync, sendCapture } from "./js/offlineOutbox.js";
+import { renderInvitations } from "./js/invitations.js";
 import { renderPrivacy } from "./js/privacy.js";
 import { parsePrivacyRoute } from "./js/privacyLogic.js";
 import { answerStageQuestion, stageAssistantState } from "./js/stageAssistantLogic.js";
@@ -26,11 +27,12 @@ import verification from "./js/steps/verification.js";
 import gaps from "./js/steps/gaps.js";
 import ask from "./js/steps/ask.js";
 import write from "./js/steps/write.js";
+import figures from "./js/steps/figures.js";
 import approvals from "./js/steps/approvals.js";
 import team from "./js/steps/team.js";
 import activity from "./js/steps/activity.js";
 
-const STEP_MODULES = { overview, guide, scope, criteria, search, results, sources, screen, evidence, verification, gaps, ask, write, approvals, team, activity };
+const STEP_MODULES = { overview, guide, scope, criteria, search, results, sources, screen, evidence, verification, gaps, ask, write, figures, approvals, team, activity };
 
 const state = {
   user: null,
@@ -393,6 +395,11 @@ function setDrawer(name) {
   }
 }
 
+// The server marks the page when research figures are switched on (M8.10); the screen is hidden while they are off.
+function stepOffered(stepId) {
+  return stepId !== "figures" || document.documentElement.dataset.researchFigures === "on";
+}
+
 function stepLink(step) {
   const { status, count } = stepStatus(step.id, state.summary);
   const classes = ["step-link", `step-status-${status}`];
@@ -450,7 +457,7 @@ function renderShell() {
   $("#stage-progress").value = idx >= 0 ? idx : 0;
 
   const chain = state.summary.stage?.chain;
-  const navSteps = STEPS.filter((step) => step.id !== "gaps" || screenInChain(step.id, chain));
+  const navSteps = STEPS.filter((step) => stepOffered(step.id) && (step.id !== "gaps" || screenInChain(step.id, chain)));
   const rail = $("#step-rail");
   rail.replaceChildren(...navSteps.filter((step) => !step.group).map(stepLink));
   GROUPS.forEach((group) => {
@@ -612,7 +619,7 @@ async function pollTick() {
 
 async function setStep(stepId) {
   closeStep();
-  state.currentStep = STEP_IDS.has(stepId) ? stepId : "overview";
+  state.currentStep = STEP_IDS.has(stepId) && stepOffered(stepId) ? stepId : "overview";
   renderShell();
   setDrawer(null);
   await renderStep(state.currentStep);
@@ -1123,6 +1130,18 @@ $("#reopen-form").addEventListener("submit", (event) => {
   });
 });
 
+// Invitations addressed to this account (X.339). Joining opens the project.
+function showInvitations() {
+  const userId = state.user.id;
+  return renderInvitations($("#invitations"), {
+    isCurrent: () => state.user?.id === userId,
+    onJoined: async (projectId) => {
+      state.projects = await request("/api/projects");
+      window.location.hash = `#/p/${projectId}/overview`;
+    },
+  });
+}
+
 async function authenticate() {
   try {
     state.user = await request("/api/auth/me");
@@ -1136,6 +1155,7 @@ async function authenticate() {
     $("#nav-toggle").hidden = false;
     $("#account-name").textContent = state.user.display_name || state.user.email;
     $("#account-name").title = $("#account-name").textContent;
+    void showInvitations();
     await loadProjects();
     await syncOfflineCaptures();
     return;
@@ -1183,6 +1203,8 @@ async function confirmNoPendingCaptures(action) {
 // Back to the sign-in screen. The message, if any, is shown after the account change (sign out, erasure) (X.85).
 async function endSession(message) {
   state.user = null;
+  $("#invitations").replaceChildren();
+  $("#invitations").hidden = true;
   closeCaptureDialog();
   showEmpty();
   setDrawer(null);

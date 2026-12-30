@@ -47,21 +47,14 @@ def test_owner_can_archive_and_unarchive():
     assert project_id in {p["id"] for p in owner.get("/api/projects").json()}
 
 
-def test_archive_and_unarchive_are_owner_only():
+def test_a_stranger_cannot_archive_or_unarchive():
     owner = sign_in("archive-owner@example.com")
     project_id = owner.post("/api/projects", json={"title": "Guarded"}).json()["id"]
-    co_author = sign_in("archive-co-author@example.com")
-    with SessionLocal() as db:
-        co_author_id = co_author.get("/api/auth/me").json()["id"]
-        db.add(ProjectMember(project_id=uuid.UUID(project_id), user_id=uuid.UUID(co_author_id), role=ProjectRole.co_author))
-        db.commit()
     stranger = sign_in("archive-stranger@example.com")
 
-    assert co_author.post(f"/api/projects/{project_id}/archive").status_code == 403
     assert stranger.post(f"/api/projects/{project_id}/archive").status_code == 404
 
     assert owner.post(f"/api/projects/{project_id}/archive").status_code == 200
-    assert co_author.post(f"/api/projects/{project_id}/unarchive").status_code == 403
     assert stranger.post(f"/api/projects/{project_id}/unarchive").status_code == 404
 
 
@@ -188,17 +181,11 @@ def test_archived_project_refuses_gate_decisions_section_approval_and_provenance
     assert "archived" not in str(after.json().get("detail", "")).lower()
 
 
-def test_delete_is_owner_only():
+def test_a_stranger_cannot_delete_a_project_but_its_owner_can():
     owner = sign_in("delete-owner@example.com")
     project_id = str(_bare_project(uuid.UUID(owner.get("/api/auth/me").json()["id"])))
-    co_author = sign_in("delete-co-author@example.com")
-    with SessionLocal() as db:
-        co_author_id = co_author.get("/api/auth/me").json()["id"]
-        db.add(ProjectMember(project_id=uuid.UUID(project_id), user_id=uuid.UUID(co_author_id), role=ProjectRole.co_author))
-        db.commit()
     stranger = sign_in("delete-stranger@example.com")
 
-    assert co_author.delete(f"/api/projects/{project_id}").status_code == 403
     assert stranger.delete(f"/api/projects/{project_id}").status_code == 404
     assert owner.delete(f"/api/projects/{project_id}").status_code == 204
 

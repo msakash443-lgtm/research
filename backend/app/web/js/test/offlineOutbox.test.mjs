@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { enqueueCapture, enqueueNoteEdit, flushOutbox, listOutbox, noteEditItem, pendingCount, rebaseEdit, resolveConflict } from "../offlineOutbox.js";
+import { enqueueCapture, enqueueNoteEdit, flushOutbox, listOutbox, noteEditItem, ownerlessCount, pendingCount, rebaseEdit, resolveConflict } from "../offlineOutbox.js";
+import { ownerlessNotice } from "../inboxLogic.js";
 
 test("conflict resolver keeps the local capture when the researcher chooses mine", () => {
   const mine = { client_id: "c1", body: "local" };
@@ -65,6 +66,49 @@ test("choosing the saved version drops the queued edit", async (t) => {
   const conflict = Object.assign(new Error("changed"), { status: 409, detail: { current: { revision: 2, body: "theirs" } } });
   await flushOutbox("alice", () => "theirs", async () => { throw conflict; });
   assert.equal(await pendingCount("alice"), 0);
+});
+
+test("leaving one conflict undecided holds back only later edits to the same note", async (t) => {
+  installFakeIndexedDb(t);
+  await enqueueNoteEdit("alice", { id: "n1", revision: 1 }, "disputed");
+  await enqueueNoteEdit("alice", { id: "n1", revision: 2 }, "a later edit to the disputed note");
+  await enqueueNoteEdit("alice", { id: "n2", revision: 1 }, "another note");
+  await enqueueCapture("alice", { client_id: "c1", body: "a new capture" });
+  const conflict = Object.assign(new Error("changed"), { status: 409, detail: { current: { revision: 9, body: "theirs" } } });
+  const sent = [];
+  const result = await flushOutbox("alice", () => null, async (_owner, path, payload) => {
+    if (path === "/api/notes/n1") throw conflict;
+    sent.push(payload.body);
+  });
+
+  assert.deepEqual(sent, ["another note", "a new capture"]);
+  assert.deepEqual(result, { sent: 2, blocked: 1, failed: 0 });
+  assert.deepEqual((await listOutbox("alice")).map((item) => item.payload.body), ["disputed", "a later edit to the disputed note"]);
+});
+
+test("captures queued before accounts were recorded are counted, never sent, and counting creates no database", async (t) => {
+  installFakeIndexedDb(t);
+  assert.equal(await ownerlessCount(), 0);
+  assert.deepEqual(await indexedDB.databases(), []);
+  assert.equal(ownerlessNotice(0), null);
+
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.open("research-workspace", 2);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore("outbox", { keyPath: "id", autoIncrement: true });
+      store.put({ path: "/api/notes", method: "POST", client_id: "old-1", payload: { body: "private wording" } });
+      store.put({ path: "/api/notes", method: "POST", client_id: "old-2", payload: { body: "more private wording" } });
+    };
+    request.onsuccess = () => { request.result.close(); resolve(); };
+    request.onerror = () => reject(request.error);
+  });
+  await enqueueCapture("alice", { client_id: "c1", body: "alice's" });
+
+  const sent = [];
+  await flushOutbox("alice", undefined, async (_owner, _path, payload) => sent.push(payload.body));
+  assert.deepEqual(sent, ["alice's"]);
+  assert.equal(await ownerlessCount(), 2);
+  assert.match(ownerlessNotice(2), /^2 offline captures on this device will not sync/);
 });
 
 test("account switches cannot see, replace or replay another account's captures", async (t) => {

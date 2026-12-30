@@ -82,6 +82,7 @@ const QUEUE = {
   items: ["s1", "s2", "s3"].map((id) => ({ source_id: id, title: `Record ${id}`, authors: [] })),
   counts: {}, pending: 3, locked: false,
 };
+const INVITATIONS = [{ id: "i", project_id: "c", project_title: "Project C", role: "reviewer", invited_by: "Ada" }];
 const LISTS = /\/(gates|context|seeds|sources|research-runs|artifacts|objectives|decisions|notes|claims|audit)$/;
 
 let sent = [];
@@ -98,6 +99,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
 function answer(path) {
   if (path === "/api/auth/me") return { id: "u", email: "u@example.org" };
   if (path === "/api/projects") return PROJECTS;
+  if (path === "/api/invitations") return INVITATIONS;
   const project = PROJECTS.find((item) => path === `/api/projects/${item.id}`);
   if (project) return project;
   if (path.endsWith("/members")) return [{ user_id: "u", role: "owner" }];
@@ -143,6 +145,21 @@ test("the project asked for last is shown, whichever response arrives last", asy
   assert.ok(all($("#step-rail")).filter((node) => node.href).every((node) => node.href.startsWith("#/p/b/")));
   press("m");
   assert.deepEqual(decisions(), ["POST /api/projects/b/screening/decisions"]);
+});
+
+test("an invitation waits above every view, and joining opens its project", async () => {
+  await open("#/inbox");
+  const notice = $("#invitations");
+  assert.equal(notice.hidden, false);
+  assert.match(text(notice), /Ada invited you to “Project C” as Reviewer/);
+
+  PROJECTS.push({ id: "c", title: "Project C" });
+  INVITATIONS.length = 0;
+  await byText(notice, "Join project").click();
+  assert.deepEqual(sent.filter((line) => line.includes("invitations")), ["POST /api/projects/c/members/invitations/i/accept"]);
+  assert.equal(window.location.hash, "#/p/c/overview");
+  assert.equal(notice.hidden, true);
+  PROJECTS.pop();
 });
 
 test("a project whose summary arrives after opening the Inbox or Privacy stays closed", async () => {
@@ -212,6 +229,18 @@ test("changing the screening stage twice quickly shows the stage chosen last", a
   await settle();
   await release();
   assert.equal(stages().children.find((option) => option.selected).attrs.value, "title_abstract");
+});
+
+test("the Figures screen is offered only when the server says research figures are on", async () => {
+  const offered = () => all($("#step-rail")).some((node) => node.href === "#/p/a/figures");
+  await open("#/p/a/figures");
+  assert.equal(offered(), false);
+  assert.equal($("#step-title").textContent, "Overview");
+  document.documentElement.dataset.researchFigures = "on";
+  await open("#/p/a/figures");
+  assert.equal(offered(), true);
+  assert.equal($("#step-title").textContent, "Figures");
+  delete document.documentElement.dataset.researchFigures;
 });
 
 test("screening keys do nothing behind an open drawer", async () => {

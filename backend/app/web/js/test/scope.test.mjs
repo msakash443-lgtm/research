@@ -113,7 +113,7 @@ test("Scope lists objectives from the objectives records, apart from structured 
   assert.ok(descendants(objectivePanel).some((node) => node.textContent === "Add objective"));
 });
 
-test("Read-only Scope retains landscape lookup while hiding brief and context writers", async () => {
+test("Read-only Scope shows the brief but no writers and no landscape scan, which the server refuses to readers", async () => {
   globalThis.fetch = fetchFor({
     ...EMPTY_BRIEF, exists: true, problem: "A stated problem", why_it_matters: "A reason",
     feasibility: [{ item: "method_fit", status: "concern", note: "Need a collaborator." }],
@@ -121,7 +121,7 @@ test("Read-only Scope retains landscape lookup while hiding brief and context wr
   const root = new Node("main");
   await scopeStep.render(root, ctxFor("full_journey", { canWrite: false }));
   const texts = descendants(root).map((node) => node.textContent || "");
-  assert.ok(texts.includes("Run landscape scan"));
+  assert.ok(!texts.includes("Run landscape scan"));
   assert.ok(!texts.includes("Save idea brief"));
   assert.ok(!texts.includes("Add objective"));
   assert.ok(!texts.includes("Add context"));

@@ -78,6 +78,14 @@ class Statements:
     credit: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
+def cited_source(row: Any) -> CitedSource:
+    """A `Source` row as the exports need it."""
+    return CitedSource(
+        id=str(row.id), title=row.title, authors=tuple(row.authors or ()), year=row.year, venue=row.venue, doi=row.doi,
+        verified=bool(row.metadata_verified), verification_method=row.verification_method,
+    )
+
+
 def cited_source_ids(content: dict[str, Any]) -> list[str]:
     """Source ids cited in a document, in order of first use."""
     seen: dict[str, None] = {}
@@ -120,11 +128,19 @@ def references(sections: list[Section], sources: dict[str, CitedSource], style: 
     for section in sections:
         for source_id in cited_source_ids(section.content):
             ids.setdefault(source_id, None)
-    cited = [sources[i] for i in ids if i in sources and sources[i].verified]
-    cslstyle = csl_styles.style_for(style)
+    return _in_list_order([sources[i] for i in ids if i in sources and sources[i].verified], csl_styles.style_for(style))
+
+
+def _in_list_order(cited: list[CitedSource], cslstyle: csl_styles.CslStyle) -> list[CitedSource]:
     if cslstyle.numbered:
         return cited
     return sorted(cited, key=lambda s: (cslstyle.label(s, 0).lower(), s.title.lower()))
+
+
+def reference_list(cited: list[CitedSource], style: str | None) -> list[str]:
+    """Formatted references for sources given in order of first citation."""
+    cslstyle = csl_styles.style_for(style)
+    return _reference_lines(cslstyle, _in_list_order(cited, cslstyle))
 
 
 def _citation_labels(cslstyle: csl_styles.CslStyle, sections: list[Section], sources: dict[str, CitedSource]) -> dict[str, str]:

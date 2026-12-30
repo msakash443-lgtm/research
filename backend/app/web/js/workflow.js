@@ -66,6 +66,8 @@ export const STEPS = [
   { id: "gaps", title: "Gaps & questions", group: "Synthesize" },
   { id: "ask", title: "Ask", group: "Synthesize" },
   { id: "write", title: "Write", group: "Synthesize" },
+  // Offered only while RESEARCH_FIGURES_ENABLED is on (app.js), so no guide entry may point at it (guidance.py UI_STEPS).
+  { id: "figures", title: "Figures", group: "Synthesize" },
   { id: "approvals", title: "Approvals", group: "Project" },
   { id: "team", title: "Team", group: "Project" },
   { id: "activity", title: "Activity", group: "Project" },
@@ -128,6 +130,11 @@ export const GUIDES = {
     what: "Write a manuscript section. Every sentence records who wrote it: typed by you, pasted, or from an AI suggestion.",
     why: "Authorship is kept for the writing record and the provenance report. Nothing is deleted: every save adds a version you can restore.",
     approval: null,
+  },
+  figures: {
+    what: "Draw a conceptual framework or methodology flowchart from your own manuscript or proposal.",
+    why: "Every element stays tied to a quote from your document, and the record shows which AI proposed it and who accepted it.",
+    approval: "An AI proposal becomes a figure only when a person accepts it.",
   },
   gaps: {
     what: "Curate evidence-backed literature gaps, draft research questions, and review advisory FINER criteria.",

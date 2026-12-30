@@ -1,14 +1,15 @@
 import * as PM from "../../vendor/prosemirror/prosemirror.bundle.js";
-import { el, emptyCard, formatDate, label, toast } from "../dom.js";
+import { confirmAction, el, emptyCard, formatDate, label, toast } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { errorCard } from "./common.js";
 import { schema } from "../editor/schema.js";
-import { AI_INSERT_META, PROVENANCE_META, newSid, provenancePlugin, resolvePaste, spansOf, summarize } from "../editor/provenance.js";
+import { AI_INSERT_META, PROVENANCE_META, claimUnknownText, newSid, provenancePlugin, resolvePaste, spansOf, summarize } from "../editor/provenance.js";
 import { aiLevel, draftInsertAllowed } from "../aiLevels.js";
 import { suggestionPanel } from "../suggestion.js";
 import { withSeparators, wordDiff } from "../wordDiffLogic.js";
-import { clearDraft, loadDraft, saveDraft } from "../editor/draft.js";
-import { planConflictResolution, textOf } from "../editor/conflictLogic.js";
+import { clearDraft, hasOwnerlessDraft, loadDraft, readOwnerlessDraft, saveDraft } from "../editor/draft.js";
+import { spanIds, textOf } from "../editor/conflictLogic.js";
+import { createSaveSession, draftIsOlder } from "../editor/saveSession.js";
 import { flagsFor, institutionalCheck, summaryLine } from "../similarityLogic.js";
 import { sourceFlagsPlugin, unlinkedRanges } from "../editor/sourceFlags.js";
 import { RECOVERY_DECIDED, recoveryKey, recoveryLock } from "../editor/recoveryLock.js";
@@ -22,10 +23,7 @@ import { originStorage, readOriginColors, writeOriginColors } from "../originCol
 // it was built on (`base_number`), and the server adds the next version or refuses (409 when someone else saved first,
 // 422 when a rule fails). The editor mirrors the server's provenance rules (editor/provenance.js) so typical saves pass.
 // Network saves run after 2 s idle, every 20 s while typing, or on exit. Local checkpoints run independently.
-const IDLE_MS = 2000;
-const MAX_UNSAVED_MS = 20000;
 const TICK_MS = 1000;
-const RETRY_MS = 10000;
 const ORIGIN_LABELS = {
   typed: "Typed by you", pasted: "Pasted", imported: "Imported", dictated: "Dictated",
   from_note: "From a note", ai_edited: "AI-edited", ai_suggested: "AI suggestion",
@@ -125,7 +123,6 @@ async function openSection(root, ctx, section, isCurrent) {
   const me = String(ctx.user?.id || "");
   // Another tab can sign in as someone else while this editor is open; the server refuses changes sent for `me` then.
   const editorHeaders = { "Content-Type": "application/json", "X-Capture-Owner": me };
-  const otherAccount = (error) => error.detail?.code === "capture_account_mismatch";
   const documentPath = api(`/documents/${section.id}`);
 
   let latest = null;
@@ -141,7 +138,6 @@ async function openSection(root, ctx, section, isCurrent) {
   if (!isCurrent()) return;
   const draft = ctx.canWrite ? await loadDraft(me, section.id) : null;
   if (!isCurrent()) return;
-  const base = latest ? latest.number : 0;
   let doc;
   try {
     doc = PM.model.Node.fromJSON(schema, latest ? latest.content_json : EMPTY_SECTION);
@@ -185,11 +181,7 @@ async function openSection(root, ctx, section, isCurrent) {
   root.append(layout);
 
   const s = {
-    base, dirty: false, firstDirtyAt: 0, lastChangeAt: 0, inFlight: false, paused: false,
-    checkpoint: null, refusedId: null, retryAfter: 0, tab: "record", historyFor: null, sessionId: newSid(), view: null, stop: null,
-    resultsEl: null, pollTimer: null, similarityTimer: null,
-    // The last saved version's id and plain text: a similarity flag's offsets point into this text (X.31.14).
-    latestId: latest?.id ?? null, latestText: latest?.content_text ?? "",
+    tab: "record", historyFor: null, view: null, stop: null, resultsEl: null, pollTimer: null, similarityTimer: null,
     originColors: readOriginColors(originStorage(window), ctx.project.id),
   };
   editorEl.classList.toggle("origin-colors-off", !s.originColors);
@@ -199,169 +191,69 @@ async function openSection(root, ctx, section, isCurrent) {
     status.classList.toggle("write-status-error", isError);
   };
 
-  const markDirty = () => {
-    const now = Date.now();
-    s.dirty = true;
-    s.checkpoint = null;
-    s.lastChangeAt = now;
-    if (!s.firstDirtyAt) s.firstDirtyAt = now;
-    if (!s.paused) setStatus("Unsaved changes");
+  const replaceText = (newDoc) => {
+    s.view.dispatch(s.view.state.tr.replaceWith(0, s.view.state.doc.content.size, newDoc.content).setMeta(PROVENANCE_META, "load"));
   };
 
-  const keepDraft = () => {
-    if (!s.dirty || !s.view) return null;
-    if (!s.checkpoint) {
-      const local = {
-        owner_id: me, document_id: section.id, base_number: s.base, client_save_id: newSid(),
-        content_json: s.view.state.doc.toJSON(), saved_at: new Date().toISOString(),
-      };
-      s.checkpoint = { local, kept: saveDraft(local) };
-    }
-    return s.checkpoint;
-  };
-
-  const save = async ({ keepalive = false } = {}) => {
-    if (!s.dirty || s.inFlight || s.paused || !s.view) return;
-    const submitted = keepDraft();
-    const { client_save_id, saved_at, content_json } = submitted.local;
-    if (client_save_id === s.refusedId) return;
-    const requestBase = s.base;
-    s.inFlight = true;
-    setStatus("Saving…");
-    const kept = await submitted.kept;
-    if (!kept && s.view) toast("This browser could not keep a local copy of your text. The server save still goes ahead.");
-    try {
-      const result = await request(`${documentPath}/versions`, {
-        method: "POST",
-        headers: editorHeaders,
-        keepalive,
-        body: JSON.stringify({
-          base_number: requestBase, client_save_id, client_session_id: s.sessionId,
-          client_saved_at: saved_at, content_json,
-        }),
-      });
-      s.base = result.version.number;
-      s.latestId = result.version.id;
-      s.latestText = result.version.content_text;
-      s.retryAfter = 0;
-      if (s.checkpoint === submitted) {
-        s.dirty = false;
-        s.firstDirtyAt = 0;
-      }
-      // Protect a newer edit even if it has not reached the local checkpoint timer yet.
-      keepDraft();
-      await clearDraft(me, section.id, client_save_id);
-      if (!s.view) return;
-      setStatus(s.dirty ? "Unsaved changes" : `Saved · version ${s.base}`);
-      if (result.detected?.length) {
-        toast(`${result.detected.length} pasted passage(s) match this project's sources. Check them in Record.`);
-      }
-      renderPanel();
-    } catch (error) {
-      if (!s.view) return;
-      const current = keepDraft();
-      if (error.status === 409 && !otherAccount(error)) {
-        s.paused = true;
-        const theirsVersion = error.detail?.current;
-        if (theirsVersion) {
-          showConflict(current.local.content_json, theirsVersion);
-        } else {
-          setStatus("Saved elsewhere: this section has a newer version. Reload the section to continue; your text stays in this browser.", true);
-        }
-      } else if (error.status === 422) {
-        s.refusedId = client_save_id;
-        if (current === submitted) setStatus(`Not saved: ${error.message}. Fix it and keep writing, or see Record.`, true);
-      } else {
-        s.retryAfter = Date.now() + RETRY_MS;
-        const onDevice = await current.kept;
-        if (s.view) setStatus(!onDevice
-          ? "Not saved: neither the server nor this browser kept your text. Keep this section open."
-          : otherAccount(error)
-            ? "Not saved: this browser is now signed in to a different account. Your text is kept on this device for the account that wrote it, and will be sent when that account signs in again."
-            : "Not saved: the server is unavailable. Your text is kept on this device and will be sent again.", true);
-      }
-    } finally {
-      s.inFlight = false;
-    }
-  };
-
-  const replaceText = (newDoc, { dirty }) => {
-    const tr = s.view.state.tr.replaceWith(0, s.view.state.doc.content.size, newDoc.content).setMeta(PROVENANCE_META, "load");
-    s.view.dispatch(tr);
-    if (dirty) markDirty();
-  };
-
-  // Version-conflict compare view (X.31.16): the server's 409 `version_conflict` carries the current saved version
-  // (`theirsVersion`). `mineJson` is the content this browser tried and failed to save. Shows both in full, plain
-  // text, and lets the researcher choose instead of silently losing either side.
-  const showConflict = (mineJson, theirsVersion) => {
-    const mineText = textOf(mineJson);
-    const theirsText = textOf(theirsVersion.content_json);
-    const keepMine = el("button", { type: "button", text: "Keep mine" });
-    const keepTheirs = el("button", { type: "button", className: "quiet-button", text: "Keep theirs" });
-    const keepBoth = el("button", { type: "button", className: "quiet-button", text: "Keep both" });
+  // Version-conflict compare view (X.31.16, X.324): another version was saved, or an earlier one restored
+  // (`restoredFrom`), while this browser holds text it has not saved. Shows both in full, plain text, and lets the
+  // researcher choose instead of silently losing either side.
+  const showConflict = (mineJson, theirsVersion, restoredFrom = null) => {
+    const choice = (text, value, className = "quiet-button") => {
+      const node = el("button", { type: "button", className, text });
+      node.addEventListener("click", () => saver.resolveConflict(theirsVersion, value));
+      return node;
+    };
+    const what = restoredFrom
+      ? `You typed while version ${restoredFrom} was being restored as version ${theirsVersion.number}.`
+      : `This section has a newer version (version ${theirsVersion.number}), saved elsewhere while you were writing.`;
     conflictBanner.replaceChildren(
-      el("p", { text: `This section has a newer version (version ${theirsVersion.number}), saved elsewhere while you were writing. Compare the two and choose what to keep.` }),
+      el("p", { text: `${what} Compare the two and choose what to keep.` }),
       el("div", { className: "write-conflict-compare", children: [
-        el("div", { className: "write-conflict-col", children: [el("h4", { text: "Your unsaved text" }), el("pre", { text: mineText || "(empty)" })] }),
-        el("div", { className: "write-conflict-col", children: [el("h4", { text: `Saved on the server · version ${theirsVersion.number}` }), el("pre", { text: theirsText || "(empty)" })] }),
+        el("div", { className: "write-conflict-col", children: [el("h4", { text: "Your unsaved text" }), el("pre", { text: textOf(mineJson) || "(empty)" })] }),
+        el("div", { className: "write-conflict-col", children: [el("h4", { text: `Saved on the server · version ${theirsVersion.number}` }), el("pre", { text: textOf(theirsVersion.content_json) || "(empty)" })] }),
       ] }),
-      el("div", { className: "write-conflict-actions", children: [keepMine, keepTheirs, keepBoth] }),
+      el("div", { className: "write-conflict-actions", children: [choice("Keep mine", "mine", ""), choice("Keep theirs", "theirs"), choice("Keep both", "both")] }),
     );
     conflictBanner.hidden = false;
-    setStatus("Saved elsewhere: this section has a newer version. Compare below and choose what to keep; your text stays in this browser until you decide.", true);
-    keepMine.addEventListener("click", () => resolveVersionConflict(theirsVersion, "mine"));
-    keepTheirs.addEventListener("click", () => resolveVersionConflict(theirsVersion, "theirs"));
-    keepBoth.addEventListener("click", () => resolveVersionConflict(theirsVersion, "both"));
+    setStatus(`${restoredFrom ? "Not saved: you typed during a restore." : "Saved elsewhere: this section has a newer version."} Compare below and choose what to keep; your text stays in this browser until you decide.`, true);
   };
 
-  // Applies the researcher's keep-mine/keep-theirs/keep-both choice (`editor/conflictLogic.js`, reusing
-  // `offlineOutbox.js`'s generic `resolveConflict` from X.31.5 — the first real caller it gets). "theirs" shows the
-  // server's text and stops; "mine"/"both" put the resulting text in the editor and immediately retry the save
-  // against the server's new base_number.
-  const resolveVersionConflict = async (theirsVersion, choice) => {
-    const mine = keepDraft();
-    if (!mine) return;
-    const plan = planConflictResolution(mine.local.content_json, theirsVersion.content_json, choice);
-    s.base = theirsVersion.number;
-    conflictBanner.hidden = true;
-    conflictBanner.replaceChildren();
-    if (plan.action === "drop") {
-      const theirsDoc = safeDoc(plan.content_json);
-      if (theirsDoc) replaceText(theirsDoc, { dirty: false });
-      s.latestId = theirsVersion.id;
-      s.latestText = theirsVersion.content_text;
-      s.paused = false;
-      s.dirty = false;
-      s.firstDirtyAt = 0;
-      await clearDraft(me, section.id, mine.local.client_save_id);
-      setStatus(`Kept the saved version · version ${s.base}`);
-      renderPanel();
-      return;
-    }
-    if (choice === "both") {
-      const mergedDoc = safeDoc(plan.content_json);
-      if (mergedDoc) replaceText(mergedDoc, { dirty: true });
-    } else {
-      markDirty();
-    }
-    s.paused = false;
-    await save();
-  };
+  // When to save and what may be sent is decided in editor/saveSession.js; this screen shows the result.
+  const saver = createSaveSession({
+    ownerId: me,
+    documentId: section.id,
+    latest,
+    newId: newSid,
+    drafts: { save: saveDraft, clear: clearDraft },
+    send: (path, body, options = {}) => request(`${documentPath}${path}`, { method: "POST", headers: editorHeaders, body: JSON.stringify(body), ...options }),
+    editor: {
+      isOpen: () => Boolean(s.view),
+      read: () => s.view.state.doc.toJSON(),
+      show: (json) => {
+        const shown = safeDoc(json);
+        if (shown) replaceText(shown);
+      },
+    },
+    ui: {
+      status: setStatus,
+      notify: toast,
+      changed: () => renderPanel(),
+      conflict: showConflict,
+      conflictClosed: () => {
+        conflictBanner.hidden = true;
+        conflictBanner.replaceChildren();
+      },
+    },
+  });
 
   const tick = () => {
     if (!editorEl.isConnected) return s.stop();
-    if (!s.dirty) return;
-    keepDraft();
-    if (s.inFlight || s.paused) return;
-    const now = Date.now();
-    if (now < s.retryAfter) return;
-    if (now - s.lastChangeAt >= IDLE_MS || now - s.firstDirtyAt >= MAX_UNSAVED_MS) save();
+    saver.tick();
   };
   const onHidden = (event) => {
     if (event.type !== "pagehide" && document.visibilityState !== "hidden") return;
-    keepDraft();
-    save({ keepalive: true });
+    saver.leave();
   };
   const timer = window.setInterval(tick, TICK_MS);
   document.addEventListener("visibilitychange", onHidden);
@@ -373,8 +265,7 @@ async function openSection(root, ctx, section, isCurrent) {
     window.clearTimeout(s.similarityTimer);
     document.removeEventListener("visibilitychange", onHidden);
     window.removeEventListener("pagehide", onHidden);
-    keepDraft();
-    save({ keepalive: true });
+    saver.leave();
     s.view?.destroy();
     s.view = null;
   };
@@ -420,10 +311,10 @@ async function openSection(root, ctx, section, isCurrent) {
       s.view.updateState(next);
       const meta = tr.getMeta(PROVENANCE_META);
       // `next` is `previous` when the recovery lock refused the transaction.
-      if (next !== previous && tr.docChanged && meta !== "load") markDirty();
+      if (next !== previous && tr.docChanged && meta !== "load") saver.markDirty();
       if (meta === "resolve") {
         renderPanel();
-        save();
+        saver.save();
       }
       if (tr.selectionSet && (s.tab === "assistant" || s.tab === "sources")) renderPanel();
     },
@@ -434,7 +325,7 @@ async function openSection(root, ctx, section, isCurrent) {
     if (draftSaved) {
       void clearDraft(me, section.id, draft.client_save_id);
     } else if (draftDoc) {
-      const older = draft.base_number !== base;
+      const older = draftIsOlder(draft, latest);
       const useIt = el("button", { type: "button", text: older ? "Use my unsaved text anyway" : "Use my unsaved text" });
       const discard = el("button", { type: "button", className: "quiet-button", text: "Discard it" });
       const when = formatDate(draft.saved_at);
@@ -455,7 +346,8 @@ async function openSection(root, ctx, section, isCurrent) {
       };
       useIt.addEventListener("click", () => {
         decided();
-        replaceText(draftDoc, { dirty: true });
+        replaceText(draftDoc);
+        saver.markDirty();
       });
       discard.addEventListener("click", async () => {
         await clearDraft(me, section.id, draft.client_save_id);
@@ -734,8 +626,8 @@ async function openSection(root, ctx, section, isCurrent) {
     }
     const providers = await request(api("/similarity-providers")).catch(() => null);
     const last = checks[0] || null;
-    const shown = flagsFor(last, s.latestId, s.latestText);
-    const reason = !ctx.canWrite ? "Read only for your role." : !s.latestId ? "Save the section first." : "";
+    const shown = flagsFor(last, saver.latestId, saver.latestText);
+    const reason = !ctx.canWrite ? "Read only for your role." : !saver.latestId ? "Save the section first." : "";
     const check = el("button", { type: "button", text: last ? "Check again" : "Check similarity", attrs: reason ? { disabled: "disabled", title: reason } : {} });
     check.addEventListener("click", runCheck);
 
@@ -880,6 +772,8 @@ async function openSection(root, ctx, section, isCurrent) {
     draftButton.addEventListener("click", requestDraft);
     const frontMatterEl = el("div", { className: "write-front-matter-results" });
     s.frontMatterEl = frontMatterEl;
+    const resultsEl = el("div", { className: "write-assistant-results" });
+    s.resultsEl = resultsEl;
     const frontMatterButtons = ["abstract", "keywords", "highlights", "cover_letter"].map((kind) => {
       const label = kind.replace("_", " ");
       const disabled = !ctx.canWrite || involvement === "off";
@@ -1111,13 +1005,13 @@ async function openSection(root, ctx, section, isCurrent) {
       return;
     }
     const rows = [...versions].reverse().map((version) => {
-      const current = version.number === s.base;
+      const current = version.number === saver.base;
       const who = version.saved_by === me ? "you" : "another member";
       const note = version.restored_from_number ? ` · restored from version ${version.restored_from_number}` : "";
       const row = el("li", { children: [el("span", { className: "small", text: `Version ${version.number} · ${who} · ${formatDate(version.created_at)}${note}${current ? " · current" : ""}` })] });
       if (!current && ctx.canWrite) {
         const restore = el("button", { type: "button", className: "quiet-button small", text: "Restore" });
-        restore.addEventListener("click", () => restoreVersion(version.number));
+        restore.addEventListener("click", () => saver.restore(version.number));
         row.append(restore);
       }
       return row;
@@ -1126,35 +1020,65 @@ async function openSection(root, ctx, section, isCurrent) {
       el("h3", { text: "Versions" }),
       el("p", { className: "muted small", text: "Restoring copies an earlier version in as a new version. Nothing is deleted." }),
       rows.length ? el("ol", { className: "write-versions", children: rows }) : el("p", { className: "muted small", text: "No saved versions yet." }),
+      ...(ctx.canWrite ? [ownerlessRecovery()] : []),
     );
   }
 
-  async function restoreVersion(number) {
-    if (s.dirty) await save();
-    if (s.dirty || s.inFlight || !s.view) {
-      toast("Save your changes before restoring, then try again.");
-      return;
-    }
-    s.inFlight = true;
-    try {
-      const result = await request(`${documentPath}/versions/${number}/restore`, {
-        method: "POST", headers: editorHeaders, body: JSON.stringify({ base_number: s.base }),
-      });
-      s.base = result.version.number;
-      s.latestId = result.version.id;
-      s.latestText = result.version.content_text;
-      if (!s.view) return;
-      if (!s.dirty) replaceText(PM.model.Node.fromJSON(schema, result.version.content_json), { dirty: false });
-      setStatus(s.dirty ? "Unsaved changes" : `Restored version ${number} as version ${s.base}.`);
-      renderPanel();
-    } catch (error) {
-      if (s.view) toast(error.status === 409 && !otherAccount(error) ? "This section changed while you were restoring. Reload it and try again." : error.message);
-    } finally {
-      s.inFlight = false;
-    }
+  // Text this browser kept before it recorded who wrote it (X.319). Nothing here looks for it, says it exists or shows
+  // it until the person asks, and the text appears only after they have read that its author is unknown.
+  function ownerlessRecovery() {
+    const result = el("div", { attrs: { "aria-live": "polite" } });
+    const say = (text) => result.replaceChildren(el("p", { className: "small", text }));
+    const look = el("button", { type: "button", className: "quiet-button small", text: "Look for older unsaved text" });
+    look.addEventListener("click", async () => {
+      try {
+        if (!(await hasOwnerlessDraft(section.id))) return say("This browser holds no older unsaved text for this section.");
+        const agreed = await confirmAction(
+          "Show text whose author is unknown?",
+          "This browser kept unsaved text for this section before it recorded who wrote it. Someone else who used this browser may have written it. Continue only if you may read it.",
+          "Show the text"
+        );
+        if (!agreed) return say("Not shown. The text stays on this device.");
+        const draft = await readOwnerlessDraft(section.id);
+        const readable = draft && safeDoc(draft.content_json);
+        if (!readable) return say("The older text can't be read by this version of the editor. It stays on this device.");
+        const when = formatDate(draft.saved_at);
+        const use = el("button", { type: "button", className: "small", text: "Replace the section with this text" });
+        use.addEventListener("click", () => useOwnerless(draft.content_json));
+        const close = el("button", { type: "button", className: "quiet-button small", text: "Close" });
+        close.addEventListener("click", () => result.replaceChildren());
+        result.replaceChildren(
+          el("p", { className: "small", text: `Older unsaved text, author unknown${when ? ` (${when})` : ""}:` }),
+          el("pre", { className: "write-ownerless", text: textOf(draft.content_json) || "(empty)" }),
+          el("p", { className: "muted small", text: "If you use it, everything not marked as yours is recorded as pasted, until you say what it is. The current version stays in Versions, and this copy stays on this device." }),
+          use,
+          close,
+        );
+      } catch {
+        say("This browser's storage can't be read.");
+      }
+    });
+    return el("div", { children: [
+      el("h4", { text: "Older unsaved text" }),
+      el("p", { className: "muted small", text: "Text left unsaved before an update has no recorded author, so it is never offered by itself." }),
+      look,
+      result,
+    ] });
   }
 
-  setStatus(s.base ? `Saved · version ${s.base}` : "Nothing saved yet");
+  async function useOwnerless(contentJson) {
+    if (!s.view || awaitingRecovery()) return;
+    if (saver.dirty) await saver.save();
+    if (!s.view) return;
+    if (saver.dirty) return toast("Save your changes before using the older text, then try again.");
+    const recovered = safeDoc(claimUnknownText(contentJson, spanIds(s.view.state.doc.toJSON()), me));
+    if (!recovered) return toast("The older text can't be used in this version of the editor.");
+    replaceText(recovered);
+    saver.markDirty();
+    setTab("record");
+  }
+
+  setStatus(saver.base ? `Saved · version ${saver.base}` : "Nothing saved yet");
   renderPanel();
   return s;
 }

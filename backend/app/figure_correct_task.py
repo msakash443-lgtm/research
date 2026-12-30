@@ -16,6 +16,7 @@ from app.ai_controls import AIOffError, llm_for_project
 from app.ai_inputs import AiInputs
 from app.config import get_settings
 from app.database import SessionLocal
+from app.discipline import figure_rules
 from app.figure_correction import CorrectionError
 from app.figure_generation import FigureGenerationError
 from app.fulltext import FullTextError
@@ -40,8 +41,8 @@ def scrub_figure_correct_payload(payload: dict) -> dict:
     return dict(payload)
 
 
-def _fail(db, project: Project, actor: str, code: str) -> None:
-    _record_failure(db, project, actor, ACTION, code)
+def _fail(db, project: Project, figure_id: uuid.UUID, actor: str, code: str) -> None:
+    _record_failure(db, project, actor, ACTION, code, target_kind=figure_suggestions.TARGET_KIND, target_id=str(figure_id))
     raise PermanentTaskError(f"figure correction stopped: {code}")
 
 
@@ -68,15 +69,15 @@ def run_figure_correct(payload: dict, task: ClaimedTask) -> None:
             raise PermanentTaskError("The figure version for this correction no longer exists.")
         document = db.get(UploadedDocument, figure.uploaded_document_id)
         if document is None or document.withdrawn_at is not None:
-            _fail(db, project, actor, "document_withdrawn")
+            _fail(db, project, figure_id, actor, "document_withdrawn")
         try:
             full = figure_store.document_full_text(settings, document)
         except FullTextError as exc:
-            _fail(db, project, actor, error_code(exc))
+            _fail(db, project, figure_id, actor, error_code(exc))
 
         system_prompt = load_prompt(*FIGURE_CORRECTION_PROMPT)
         try:
-            findings = figure_checks.check_figure(version.spec_json, full, figure.kind)
+            findings = figure_checks.check_figure(version.spec_json, full, figure.kind, figure_rules(project.discipline))
             draft = figure_correction.draft(version.spec_json, findings)
             fenced = figure_generation.fence(figure_generation.passages(full, figure.kind))
             llm = llm_for_project(settings, project, purpose=PURPOSE, inputs=AiInputs.upload(document.id), requester=requester)
@@ -89,16 +90,17 @@ def run_figure_correct(payload: dict, task: ClaimedTask) -> None:
                 reply, full, kind=figure.kind, system=system_prompt.system, nonce=fenced.nonce,
             )
             figure_correction.verify(spec, full, figure.kind)
+            spec = figure_correction.keep_sources(version.spec_json, spec)
         except AIOffError:
-            _fail(db, project, actor, "ai_off")
+            _fail(db, project, figure_id, actor, "ai_off")
         except LLMConfigurationError:
-            _fail(db, project, actor, "llm_not_configured")
+            _fail(db, project, figure_id, actor, "llm_not_configured")
         except LLMResponseError:
-            _fail(db, project, actor, "llm_response_invalid")
+            _fail(db, project, figure_id, actor, "llm_response_invalid")
         except FigureGenerationError as exc:
-            _fail(db, project, actor, exc.code if exc.code == "leaked_prompt" else figure_correction.CODE)
+            _fail(db, project, figure_id, actor, exc.code if exc.code == "leaked_prompt" else figure_correction.CODE)
         except CorrectionError as exc:
-            _fail(db, project, actor, exc.code)
+            _fail(db, project, figure_id, actor, exc.code)
 
         requester.before_save(db)
         task.ensure_owned(db)

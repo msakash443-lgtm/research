@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 import subprocess
+import textwrap
+from collections.abc import Sequence
 
 from app import figure_spec
 
@@ -36,6 +38,14 @@ _EDGE_STYLE = {"mediation": "dashed", "moderation": "dotted"}
 _SCRIPT = re.compile(rb"<script", re.IGNORECASE)
 _EVENT_ATTRIBUTE = re.compile(rb"<[^>]*\son[a-z]+\s*=[^>]*>", re.IGNORECASE)
 _HREF = re.compile(rb"""href\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
+_SVG_WIDTH = re.compile(rb'<svg\b[^>]*?\swidth="([0-9.]+)pt"')
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+POINTS_PER_MM = 72 / 25.4
+CAPTION_FONT_PT = 9.0
+_CAPTION_CHAR = 0.6  # a wide average glyph of a sans-serif font, in ems, so a wrapped line stays inside the figure's width
+_CAPTION_WIDTH_PT = 480.0  # when no journal width is given
+_CAPTION_MARGIN_PT = 24.0  # Graphviz pads the label and the drawing
 
 
 def _escape(text: str) -> str:
@@ -44,8 +54,26 @@ def _escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def to_dot(kind: str, spec: dict) -> str:
+def _caption(lines: Sequence[str], font_pt: float, width_pt: float) -> str:
+    """A left-aligned graph label below the drawing. `&` is escaped because Graphviz reads HTML entities in labels."""
+    characters = max(10, int((width_pt - _CAPTION_MARGIN_PT) / (font_pt * _CAPTION_CHAR)))
+    wrapped = [part for line in lines for part in textwrap.wrap(_CONTROL.sub(" ", line), characters)]
+    text = "".join(_escape(part.replace("&", "&amp;")) + "\\l" for part in wrapped)
+    return f'  graph [label="{text}", labelloc=b, labeljust=l, fontsize={font_pt:g}];'
+
+
+def to_dot(
+    kind: str,
+    spec: dict,
+    *,
+    font_family: str = "Helvetica",
+    font_pt: float | None = None,
+    caption: Sequence[str] = (),
+    width_pt: float = _CAPTION_WIDTH_PT,
+) -> str:
     """DOT source for a spec. Nodes are named `n0`, `n1`, ... in spec order, so no author id reaches DOT syntax.
+    `font_pt` sets all text to one size; without it nodes and edges use the preview's sizes. `caption` lines are wrapped
+    to `width_pt` and drawn below the figure.
 
     Raises `figure_spec.SpecError` if the spec is malformed, or an edge names a node that is not in the spec:
     a figure that cannot be drawn faithfully is not drawn."""
@@ -53,10 +81,12 @@ def to_dot(kind: str, spec: dict) -> str:
     names = {node["id"]: f"n{index}" for index, node in enumerate(clean["nodes"])}
     lines = [
         "digraph figure {",
-        '  graph [rankdir=TB, fontname="Helvetica"];',
-        '  node [fontname="Helvetica", fontsize=11, shape=box];',
-        '  edge [fontname="Helvetica", fontsize=9];',
+        f'  graph [rankdir=TB, fontname="{_escape(font_family)}"];',
+        f'  node [fontname="{_escape(font_family)}", fontsize={font_pt or 11:g}, shape=box];',
+        f'  edge [fontname="{_escape(font_family)}", fontsize={font_pt or 9:g}];',
     ]
+    if caption:
+        lines.append(_caption(caption, font_pt or CAPTION_FONT_PT, width_pt))
     shapes = _NODE_SHAPE[kind]
     for node in clean["nodes"]:
         label = f"{_escape(node['label'])}\\n({_escape(node['role'])})"
@@ -98,6 +128,14 @@ def render_svg(dot: str, *, dot_path: str, timeout_seconds: float) -> bytes:
     if completed.returncode != 0:
         raise RenderFailed(f"Graphviz exited with status {completed.returncode}")
     return check_svg(completed.stdout)
+
+
+def svg_width_mm(svg: bytes) -> float:
+    """The printed width a drawing declares on its root element."""
+    match = _SVG_WIDTH.search(svg)
+    if match is None:
+        raise RenderFailed("the rendered SVG does not state its width")
+    return float(match.group(1)) / POINTS_PER_MM
 
 
 def check_svg(svg: bytes) -> bytes:

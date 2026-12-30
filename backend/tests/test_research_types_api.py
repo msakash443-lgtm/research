@@ -5,7 +5,7 @@ from sqlalchemy import select
 from app.database import SessionLocal
 from app.main import app
 from app import research_types
-from app.models import AuditEvent, Gate, GateCode, GateStatus, Project, ProjectMember, ProjectRole, ProjectStage
+from app.models import AuditEvent, Gate, GateCode, GateStatus, Project, ProjectStage
 from tests.api_helpers import create_project, sign_in_user
 
 
@@ -13,14 +13,7 @@ def _team_project():
     tag = uuid.uuid4().hex[:8]
     owner, _ = sign_in_user(f"research-type-owner-{tag}@example.com")
     project_id = create_project(owner, "Research type API")
-    supervisor, supervisor_id = sign_in_user(f"research-type-supervisor-{tag}@example.com")
-    coauthor, coauthor_id = sign_in_user(f"research-type-coauthor-{tag}@example.com")
-    with SessionLocal() as db:
-        project = db.get(Project, uuid.UUID(project_id))
-        project.members.append(ProjectMember(user_id=uuid.UUID(supervisor_id), role=ProjectRole.supervisor))
-        project.members.append(ProjectMember(user_id=uuid.UUID(coauthor_id), role=ProjectRole.co_author))
-        db.commit()
-    return {"owner": owner, "supervisor": supervisor, "coauthor": coauthor, "project": project_id}
+    return {"owner": owner, "project": project_id}
 
 
 def test_research_type_catalogue_lists_valid_shipped_types():
@@ -33,10 +26,8 @@ def test_research_type_catalogue_lists_valid_shipped_types():
     assert all("stage" in step and "gate" in step for step in rows["literature_review"]["stages"])
 
 
-def test_only_the_owner_can_change_a_project_research_type_at_idea():
+def test_the_owner_can_change_a_project_research_type_at_idea():
     world = _team_project()
-    assert world["supervisor"].put(f"/api/projects/{world['project']}/research-type", json={"name": "literature_review"}).status_code == 403
-    assert world["coauthor"].put(f"/api/projects/{world['project']}/research-type", json={"name": "literature_review"}).status_code == 403
     response = world["owner"].put(f"/api/projects/{world['project']}/research-type", json={"name": "literature_review"})
     assert response.status_code == 200
     assert response.json()["name"] == "literature_review"

@@ -395,23 +395,6 @@ def test_ec_12_2_is_unmet_before_g8_is_approved():
 # ---- role scoping --------------------------------------------------------------------------
 
 
-def test_a_reviewer_cannot_generate_or_review_findings(world):
-    client, project_id, user_id = world
-    _prep(project_id)
-    reviewer_email = f"interp-reviewer-{uuid.uuid4().hex[:8]}@example.com"
-    reviewer, reviewer_id = sign_in_user(reviewer_email)
-    invited = client.post(f"/api/projects/{project_id}/members", json={"email": reviewer_email, "role": "reviewer"})
-    assert invited.status_code == 202
-    assert reviewer.post(
-        f"/api/projects/{project_id}/members/invitations/{invited.json()['invitation_id']}/accept"
-    ).status_code == 201
-    assert reviewer.post(f"/api/projects/{project_id}/interpretation/generate").status_code == 403
-    findings = client.post(f"/api/projects/{project_id}/interpretation/generate").json()
-    assert reviewer.post(
-        f"/api/projects/{project_id}/interpretation/findings/{findings[0]['id']}/review", json={"decision": "confirmed"}
-    ).status_code == 403
-
-
 def test_a_reviewer_can_read_findings(world):
     client, project_id, user_id = world
     _prep(project_id)

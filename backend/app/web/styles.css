@@ -573,6 +573,7 @@ dialog .helper { margin:0; }
 .write-panel-body ul, .write-panel-body ol { padding-left:18px; }
 .write-panel-body li { margin:6px 0; }
 .write-focus .write-panel, .write-focus .write-sections { display:none; }
+.write-ownerless { max-height:16rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; border:1px solid var(--color-border); border-radius:var(--radius-md); }
 .write-flag { border-left:3px solid var(--color-border); padding-left:10px; }
 /* cite/stat are atom nodes (editor/schema.js) with no text content of their own; without a content rule they
    render as empty spans. `cite` shows the linked source id; `stat` shows its path and the value cached at
@@ -587,12 +588,36 @@ dialog .helper { margin:0; }
 .write-focus .write-editor { border:0; box-shadow:none; max-width:44rem; margin:0 auto; }
 @media (max-width:760px) { .write-layout { grid-template-columns:1fr; } .write-editor { padding:14px; } }
 
+/* Research figures (M8.10) */
+.figure-answer { display:flex; flex-wrap:wrap; gap:6px 18px; margin:14px 0; padding:10px 14px; border:1px solid var(--color-border); border-radius:var(--radius-md); }
+.panel .figure-answer label { display:flex; align-items:center; gap:6px; font-weight:500; }
+.figure-answer input { width:auto; }
+.figure-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
+.figure-actions a.quiet-button { padding:10px 15px; }
+.figure-preview { margin:12px 0; padding:12px; border:1px dashed var(--color-border-strong); border-radius:var(--radius-md); overflow:auto; text-align:center; }
+.figure-preview img { max-width:100%; height:auto; }
+.figure-passages p { max-height:18rem; overflow:auto; margin:8px 0 14px; padding-left:11px; border-left:3px solid var(--color-border); white-space:pre-wrap; overflow-wrap:anywhere; }
+.figure-findings { padding-left:18px; }
+.figure-findings .finding-error { color:var(--color-danger-fg); }
+.figure-findings .finding-warning { color:var(--color-warning-fg); }
+.figure-failed { padding:10px 14px; border-radius:var(--radius-md); background:var(--color-danger-bg); color:var(--color-danger-fg); }
+.figure-editor { display:grid; gap:12px; margin-top:12px; }
+.figure-editor-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; align-items:end; padding:12px; border:1px solid var(--color-border); border-radius:var(--radius-md); }
+.figure-editor-row .figure-quotes { grid-column:1 / -1; }
+.figure-editor-row textarea { min-height:3.2em; }
+
+/* Invitations waiting for this account (X.339) */
+.invitations:not([hidden]) { display:grid; gap:10px; margin-bottom:22px; }
+.invitation { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; padding:14px 18px; border:1px solid var(--color-accent); border-radius:var(--radius-md); background:var(--color-surface); }
+.invitation p { margin:0; min-width:0; overflow-wrap:anywhere; }
+
 /* Inbox and decision log (X.31.2.1) */
 .inbox-view { padding:8px 0 40px; display:grid; gap:18px; max-width:52rem; }
 .inbox-view h1 { margin:4px 0 0; color:var(--color-accent); }
 .inbox-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
 .inbox-tabs .tab-button { background:transparent; color:var(--color-accent); border:1px solid var(--color-border); border-radius:var(--radius-pill); padding:6px 13px; font-weight:650; text-decoration:none; }
 .inbox-tabs .tab-button[aria-current="page"] { background:var(--color-accent); color:var(--color-accent-fg); border-color:var(--color-accent); }
+.inbox-unsent { margin:0; padding:10px 14px; border-radius:var(--radius-md); background:var(--color-warning-bg); color:var(--color-warning-fg); }
 .inbox-list,.decision-list { display:grid; gap:12px; }
 .inbox-note { background:var(--color-surface); }
 .note-quote { margin:0; padding:6px 0 6px 12px; border-left:3px solid var(--color-accent); color:var(--color-text-muted); white-space:pre-wrap; overflow-wrap:anywhere; }

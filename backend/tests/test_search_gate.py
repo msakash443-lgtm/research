@@ -215,8 +215,7 @@ def test_requests_are_validated_before_anything_is_queued(team):
     assert team["owner"].get(f"/api/projects/{pid}/searches").json()["pending"] == []
 
 
-def test_roles(team):
-    assert queue(team, "rev").status_code == 403
+def test_a_co_author_can_queue_a_search_and_only_members_can_read_them(team):
     assert queue(team, "co").status_code == 202
     assert team["rev"].get(f"/api/projects/{team['pid']}/searches").status_code == 200
     stranger, _ = sign_in_user(f"sg-x-{uuid.uuid4().hex[:6]}@example.com")

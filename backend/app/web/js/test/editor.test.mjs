@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as PM from "../../vendor/prosemirror/prosemirror.bundle.js";
 import { schema } from "../editor/schema.js";
-import { AI_INSERT_META, PROV_TYPE, markPasted, provenancePlugin, resolvePaste, summarize, spansOf } from "../editor/provenance.js";
+import { AI_INSERT_META, PROV_TYPE, claimUnknownText, markPasted, provenancePlugin, resolvePaste, summarize, spansOf } from "../editor/provenance.js";
 
 const ME = "user-me";
 const OTHER = "user-other";
@@ -171,6 +171,22 @@ test("a draft inserted at the cursor is labelled ai_suggested when origin is pas
   assert.equal(draft.origin, "ai_suggested");
   assert.equal(draft.sug, "sug-9");
   assert.equal(draft.by, ME);
+});
+
+test("recovered text of unknown authorship is an unconfirmed paste, and AI wording in it stays AI wording", () => {
+  const aiRun = schema.text("AI wording. ", [PROV_TYPE.create({ sid: "ai", origin: "ai_edited", by: OTHER, sug: "sug-3", note: null, paste: null, src: null })]);
+  const draft = docWith(written("Saved. ", "saved", OTHER), written("Mine. ", "mine", ME), written("Theirs, ", "x", OTHER), aiRun, written("again theirs.", "x", OTHER));
+
+  const claimed = PM.model.Node.fromJSON(schema, claimUnknownText(draft.toJSON(), new Set(["saved"]), ME, sidMaker("r")));
+
+  assert.equal(claimed.textContent, draft.textContent);
+  const rows = [...spansOf(claimed).values()].map(({ sid, origin, by, sug, paste, text }) => ({ sid, origin, by, sug, paste, text }));
+  assert.deepEqual(rows, [
+    { sid: "saved", origin: "typed", by: OTHER, sug: null, paste: null, text: "Saved. " },
+    { sid: "mine", origin: "typed", by: ME, sug: null, paste: null, text: "Mine. " },
+    { sid: "r-1", origin: "pasted", by: ME, sug: null, paste: "unconfirmed", text: "Theirs, again theirs." },
+    { sid: "r-2", origin: "ai_edited", by: ME, sug: "sug-3", paste: null, text: "AI wording. " },
+  ]);
 });
 
 test("an ordinary insert is still typed by the author, even right after an AI insert", () => {

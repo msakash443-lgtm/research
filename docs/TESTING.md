@@ -76,6 +76,19 @@ node --test backend/app/web/js/test/*.test.mjs
 
 `pytest -q` does not run these tests. CI runs the Node suite as a separate required job in parallel with Python/PostgreSQL tests; browser interaction and DOM wiring still require an actual browser smoke check when the change affects the rendered UI.
 
+## Browser smoke checks
+
+`smoke/journeys.test.mjs` signs in, creates a project, writes and restores a section, opens the writing assistant, invites a reviewer who joins on screen, and approves a gate in Chromium against a running stack. It also checks that a stranger can't open the project and that a reviewer can't approve. CI's `smoke` job starts the Docker Compose stack with throwaway settings, checks its restricted database role, and runs these journeys.
+
+The journeys create accounts and a project through the development sign-in, so use a disposable stack with `ENVIRONMENT=development`, never one that people use:
+
+```powershell
+npm ci
+npx playwright install chromium
+$env:SMOKE_BASE_URL = "http://127.0.0.1:8000"
+node --test smoke/journeys.test.mjs
+```
+
 ## Migration validation and CI
 
 For migration changes, run the focused migration test against scratch PostgreSQL where practical. GitHub Actions remains the required gate and validates:
@@ -83,7 +96,8 @@ For migration changes, run the focused migration test against scratch PostgreSQL
 1. A single Alembic head.
 2. The Python suite against PostgreSQL.
 3. `alembic upgrade head`, `alembic check`, `alembic downgrade base`, and `alembic upgrade head` against PostgreSQL.
-4. Docker image build after both test jobs pass.
+4. The browser smoke checks against the migrated Compose stack, after both test jobs pass.
+5. Docker image build after both test jobs pass.
 
 Do not alter an applied migration. Every new migration needs `upgrade()` and `downgrade()`; destructive changes need a safety check. Production deployment and rollback steps are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 

@@ -134,9 +134,9 @@ def _optional_uuid(value: object) -> uuid.UUID | None:
     return None if value in (None, "") else uuid.UUID(str(value))
 
 
-def _record_failure(db: Session, project: Project, actor: str, action: str, code: str) -> None:
+def _record_failure(db: Session, project: Project, actor: str, action: str, code: str, **target: str) -> None:
     db.rollback()  # nothing from this run is kept; only the record that it failed
-    audit.record(db, actor=actor, action="ai.failed", project_id=project.id, payload={"action": action, "code": code})
+    audit.record(db, actor=actor, action="ai.failed", project_id=project.id, payload={"action": action, "code": code, **target})
     db.commit()
 
 

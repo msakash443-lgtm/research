@@ -119,19 +119,22 @@ def test_a_flowchart_with_one_start_and_an_end_is_accepted_as_a_normalized_spec(
     assert [node["id"] for node in spec["nodes"]] == ["s", "p", "end"]
 
 
-def test_a_flowchart_with_two_starts_is_refused_as_invalid_structure():
+@pytest.mark.parametrize(
+    "nodes,edges",
+    [
+        pytest.param(
+            [("s1", "start"), ("s2", "start"), ("end", "end")], [("s1", "end"), ("s2", "end")], id="two-starts"
+        ),
+        pytest.param(
+            [("s", "start"), ("end", "end"), ("stray", "process")],
+            [("s", "end"), ("stray", "end")],
+            id="a-step-the-start-cannot-reach",
+        ),
+    ],
+)
+def test_a_flowchart_with_a_broken_flow_is_refused_as_invalid_structure(nodes, edges):
     full = _paper([("methods", "Trust predicts collaboration among partners.")])
-    reply = {"nodes": [_flow_node("s1", "start"), _flow_node("s2", "start"), _flow_node("end", "end")],
-             "edges": [_flow_edge("s1", "end"), _flow_edge("s2", "end")]}
-    with pytest.raises(FigureGenerationError) as exc:
-        check_reply(reply, full, kind=figure_spec.METHODOLOGY_FLOWCHART, system=SYSTEM, nonce="abc123")
-    assert exc.value.code == "invalid_structure"
-
-
-def test_a_flowchart_with_a_step_the_start_cannot_reach_is_refused_as_invalid_structure():
-    full = _paper([("methods", "Trust predicts collaboration among partners.")])
-    reply = {"nodes": [_flow_node("s", "start"), _flow_node("end", "end"), _flow_node("stray", "process")],
-             "edges": [_flow_edge("s", "end"), _flow_edge("stray", "end")]}
+    reply = {"nodes": [_flow_node(*node) for node in nodes], "edges": [_flow_edge(*edge) for edge in edges]}
     with pytest.raises(FigureGenerationError) as exc:
         check_reply(reply, full, kind=figure_spec.METHODOLOGY_FLOWCHART, system=SYSTEM, nonce="abc123")
     assert exc.value.code == "invalid_structure"

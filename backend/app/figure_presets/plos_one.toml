@@ -1,0 +1,13 @@
+# From "Figures" (read 2026-12-30): no wider than 132 mm to align with the text column, 190.5 mm at most, Arial, Times or
+# Symbol in 8 to 12 pt, 300 to 600 dpi, RGB or grayscale. The journal takes TIFF or EPS, so the SVG needs converting.
+name = "plos_one"
+label = "PLOS One"
+font_family = "Arial"
+min_font_pt = 8
+dpi = 300
+color_mode = "rgb"
+source_url = "https://journals.plos.org/plosone/s/figures"
+
+[width_mm]
+single = 132
+double = 190.5

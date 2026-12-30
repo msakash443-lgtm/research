@@ -1,6 +1,6 @@
 # Discipline profile: Management studies (chosen by the product owner, plan Q3, 2026-10-09). Projects can override any setting.
 name = "management"
-version = 1
+version = 2
 label = "Management studies"
 description = "Management and organisation studies: survey, case and panel methods; business databases and working papers."
 
@@ -16,3 +16,7 @@ methods = [
   "meta_analysis",
 ]
 reporting_guideline = "PRISMA-2020"
+
+# Conceptual frameworks: every hypothesised edge is numbered H1 to Hn.
+[figures]
+rules = ["numbered_hypotheses"]

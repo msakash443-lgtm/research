@@ -49,8 +49,8 @@ def scrub_figure_payload(payload: dict) -> dict:
     return dict(payload)
 
 
-def _fail(db, project: Project, actor: str, code: str) -> None:
-    _record_failure(db, project, actor, ACTION, code)
+def _fail(db, project: Project, figure_id: uuid.UUID, actor: str, code: str) -> None:
+    _record_failure(db, project, actor, ACTION, code, target_kind=figure_suggestions.TARGET_KIND, target_id=str(figure_id))
     raise PermanentTaskError(f"figure generation stopped: {code}")
 
 
@@ -73,7 +73,7 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
             raise PermanentTaskError("The figure for this request no longer exists.")
         document = db.get(UploadedDocument, figure.uploaded_document_id)
         if document is None or document.withdrawn_at is not None:
-            _fail(db, project, actor, "document_withdrawn")
+            _fail(db, project, figure_id, actor, "document_withdrawn")
 
         try:
             data = get_object_store(settings).get(document.storage_key)
@@ -84,7 +84,7 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
                 max_docx_paragraphs=settings.uploaded_docx_max_paragraphs,
             )
         except FullTextError as exc:
-            _fail(db, project, actor, error_code(exc))
+            _fail(db, project, figure_id, actor, error_code(exc))
 
         system_prompt = _generation_prompt(figure.kind)
         fenced = figure_generation.fence(figure_generation.passages(full, figure.kind))
@@ -97,13 +97,13 @@ def run_figure_generate(payload: dict, task: ClaimedTask) -> None:
             )
             spec = figure_generation.check_reply(reply, full, kind=figure.kind, system=system_prompt.system, nonce=fenced.nonce)
         except AIOffError:
-            _fail(db, project, actor, "ai_off")
+            _fail(db, project, figure_id, actor, "ai_off")
         except LLMConfigurationError:
-            _fail(db, project, actor, "llm_not_configured")
+            _fail(db, project, figure_id, actor, "llm_not_configured")
         except LLMResponseError:
-            _fail(db, project, actor, "llm_response_invalid")
+            _fail(db, project, figure_id, actor, "llm_response_invalid")
         except FigureGenerationError as exc:
-            _fail(db, project, actor, exc.code)
+            _fail(db, project, figure_id, actor, exc.code)
 
         requester.before_save(db)
         task.ensure_owned(db)

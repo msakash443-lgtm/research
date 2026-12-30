@@ -67,7 +67,7 @@ test("Idea brief saves preserve every feasibility item and leave unanswered item
 test("Landscape scan keeps the entered query in one encoded query parameter", () => {
   const path = landscapeScanPath("project-1", "  child & adult/β  ");
   const url = new URL(path, "https://research.example");
-  assert.equal(url.pathname, "/api/projects/project-1/idea-brief/landscape-scan");
+  assert.equal(url.pathname, "/api/projects/project-1/idea-brief/landscape-scan/preview");
   assert.equal(url.searchParams.get("query"), "child & adult/β");
   assert.deepEqual([...url.searchParams.keys()], ["query"]);
 });

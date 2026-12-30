@@ -1,5 +1,5 @@
 import { request } from "./api.js";
-import { OUTBOX_ORDER_INDEX, OUTBOX_STORE, workspaceTransaction } from "./workspaceDb.js";
+import { OUTBOX_ORDER_INDEX, OUTBOX_STORE, readOwnerless, workspaceTransaction } from "./workspaceDb.js";
 
 function transaction(mode, action) {
   return workspaceTransaction(OUTBOX_STORE, mode, (tx) => action(tx.objectStore(OUTBOX_STORE)));
@@ -77,6 +77,16 @@ export async function pendingCount(ownerId) {
   }
 }
 
+// How many captures were queued here before the queue recorded an account (X.326). They are never sent, because nothing
+// says whose they are, and only their number is read.
+export async function ownerlessCount() {
+  try {
+    return (await readOwnerless(OUTBOX_STORE, (store) => store.count())).reduce((sum, count) => sum + count, 0);
+  } catch {
+    return 0;
+  }
+}
+
 async function acknowledge(item, replacement) {
   try {
     await transaction("readwrite", (store) => {
@@ -105,7 +115,9 @@ export function resolveConflict(mine, theirs, choice) {
 export async function flushOutbox(ownerId, chooseConflict = () => "mine", send = sendCapture) {
   const items = await listOutbox(ownerId);
   const result = { sent: 0, blocked: 0, failed: 0 };
+  const undecided = new Set(); // notes with a conflict the person left open: later edits to the same note wait behind it
   for (const item of items) {
+    if (undecided.has(item.path)) continue;
     try {
       await send(item.owner_id, item.path, item.payload, item.method);
       await acknowledge(item);
@@ -123,7 +135,10 @@ export async function flushOutbox(ownerId, chooseConflict = () => "mine", send =
       const serverCopy = error.detail?.current;
       if (!serverCopy) continue;
       const choice = chooseConflict(item.payload, serverCopy);
-      if (!choice) break;
+      if (!choice) {
+        if (item.method === "PATCH") undecided.add(item.path);
+        continue;
+      }
       const resolution = resolveConflict(item.payload, serverCopy, choice);
       if (resolution.action === "drop") await acknowledge(item);
       else await acknowledge(item, item.method === "PATCH" ? rebaseEdit(resolution.payload, serverCopy) : resolution.payload);

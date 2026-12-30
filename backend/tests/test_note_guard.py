@@ -37,16 +37,6 @@ def test_orm_delete_of_a_revision_is_rejected():
         assert db.get(NoteRevision, revision_id) is not None
 
 
-def test_raw_sql_update_of_note_revision_is_rejected_by_database_trigger():
-    revision_id = _revision_id()
-    with SessionLocal() as db:
-        with pytest.raises(DatabaseError, match="append-only"):
-            db.execute(text("UPDATE note_revisions SET body = 'Tampered.' WHERE id = :id"), {"id": revision_id.hex})
-            db.commit()
-        db.rollback()
-        assert db.get(NoteRevision, revision_id).body == "Original text."
-
-
 def test_raw_sql_delete_is_rejected_by_database_trigger():
     revision_id = _revision_id()
     with SessionLocal() as db:

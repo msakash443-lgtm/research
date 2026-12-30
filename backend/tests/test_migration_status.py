@@ -153,6 +153,35 @@ def test_migrated_schema_is_ready_and_worker_completes_a_task(monkeypatch, migra
 
 
 @pytest.mark.real_db  # /ready and the worker query the app engine
+@pytest.mark.parametrize(
+    ("damage", "named"),
+    [
+        ("ALTER TABLE users DROP COLUMN session_epoch", "users.session_epoch"),
+        ("ALTER TABLE external_identities DROP CONSTRAINT uq_provider_subject", "unique constraint on external_identities (provider, subject)"),
+        ("ALTER TABLE tasks DROP CONSTRAINT ck_tasks_blocked_names_gate", "check constraint on tasks (ck_tasks_blocked_names_gate)"),
+    ],
+    ids=["missing column", "missing unique constraint", "missing check constraint"],
+)
+def test_a_database_stamped_at_head_but_missing_part_of_the_schema_is_refused(monkeypatch, migrator, caplog, damage, named):
+    config, engine = migrator
+    command.upgrade(config, "head")
+    _use_database(monkeypatch, engine)
+    monkeypatch.setattr(worker, "run_forever", lambda _: pytest.fail("incompatible worker started polling"))
+    client = TestClient(main.app)
+    assert client.get("/ready").status_code == 200
+
+    with engine.begin() as connection:
+        connection.execute(text(damage))
+
+    response = client.get("/ready")
+    assert response.status_code == 503
+    assert named in response.json()["database_migration"]["message"]
+    assert worker.main() == 1
+    assert named in caplog.text
+    assert worker_healthcheck.main() == 1
+
+
+@pytest.mark.real_db  # /ready and the worker query the app engine
 def test_an_older_release_stays_ready_when_the_database_has_moved_ahead(monkeypatch, caplog):
     """A release job migrates while this release still serves, and a rollback keeps the newer schema."""
     with database.engine.begin() as connection:

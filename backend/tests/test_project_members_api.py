@@ -1,3 +1,9 @@
+import uuid
+
+from sqlalchemy import select
+
+from app.database import SessionLocal
+from app.models import ProjectInvite, ProjectRole
 from tests.api_helpers import create_project, sign_in_user
 
 
@@ -63,6 +69,70 @@ def test_invitation_acceptance_requires_matching_identity_and_is_one_time():
     assert stranger.post(f"{url}/invitations/{invitation}/accept").status_code == 404
     assert invitee.post(f"{url}/invitations/{invitation}/accept").status_code == 201
     assert invitee.post(f"{url}/invitations/{invitation}/accept").status_code == 404
+
+
+def test_an_invited_person_finds_the_invitation_and_the_owner_sees_it_pending_until_it_is_accepted():
+    owner, _, project_id = _setup()
+    url = f"/api/projects/{project_id}/members"
+    owner.post(url, json={"email": "Finds-It@Example.com", "role": "reviewer"})
+    invitee, _ = sign_in_user("finds-it@example.com")
+    stranger, _ = sign_in_user("finds-nothing@example.com")
+
+    [mine] = invitee.get("/api/invitations").json()
+    assert (mine["project_id"], mine["project_title"], mine["role"]) == (project_id, "Team", "reviewer")
+    assert mine["invited_by"]
+    assert stranger.get("/api/invitations").json() == []
+    [pending] = owner.get(f"{url}/invitations").json()
+    assert (pending["email"], pending["role"]) == ("finds-it@example.com", "reviewer")
+
+    assert invitee.post(f"{url}/invitations/{mine['id']}/accept").status_code == 201
+    assert invitee.get("/api/invitations").json() == []
+    assert owner.get(f"{url}/invitations").json() == []
+    assert owner.post(url, json={"email": "finds-it@example.com", "role": "owner"}).status_code == 409
+
+
+def test_inviting_an_address_again_corrects_the_unanswered_invitation():
+    owner, _, project_id = _setup()
+    url = f"/api/projects/{project_id}/members"
+    invitee, _ = sign_in_user("corrected@example.com")
+    first = owner.post(url, json={"email": "corrected@example.com", "role": "owner"}).json()["invitation_id"]
+    owner.post(url, json={"email": "corrected@example.com", "role": "reviewer"})
+
+    assert [(i["id"], i["role"]) for i in invitee.get("/api/invitations").json()] == [(first, "reviewer")]
+    assert invitee.post(f"{url}/invitations/{first}/accept").json()["role"] == "reviewer"
+
+
+def test_an_archived_projects_invitation_is_not_offered_but_its_owner_can_still_see_it():
+    owner, _, project_id = _setup()
+    url = f"/api/projects/{project_id}/members"
+    invitee, _ = sign_in_user("archived-invitee@example.com")
+    owner.post(url, json={"email": "archived-invitee@example.com", "role": "reviewer"})
+    assert owner.post(f"/api/projects/{project_id}/archive").status_code == 200
+
+    assert invitee.get("/api/invitations").json() == []
+    assert len(owner.get(f"{url}/invitations").json()) == 1
+
+
+def test_a_removed_member_cannot_return_through_an_older_unanswered_invitation():
+    owner, owner_id, project_id = _setup()
+    url = f"/api/projects/{project_id}/members"
+    member, member_id = sign_in_user("returning@example.com")
+    invitation = owner.post(url, json={"email": "returning@example.com", "role": "co_author"}).json()["invitation_id"]
+    with SessionLocal() as db:  # a second invitation from before re-inviting corrected the first
+        older = ProjectInvite(project_id=uuid.UUID(project_id), email="returning@example.com",
+                              role=ProjectRole.owner, invited_by=uuid.UUID(owner_id))
+        db.add(older)
+        db.commit()
+        older_id = older.id
+    assert member.post(f"{url}/invitations/{invitation}/accept").status_code == 201
+    assert member.get("/api/invitations").json() == []
+    assert owner.get(f"{url}/invitations").json() == []
+
+    assert owner.delete(f"{url}/{member_id}").status_code == 204
+    assert member.get("/api/invitations").json() == []
+    assert member.post(f"{url}/invitations/{older_id}/accept").status_code == 404
+    with SessionLocal() as db:
+        assert db.scalar(select(ProjectInvite.accepted_at).where(ProjectInvite.id == uuid.UUID(invitation))) is not None
 
 
 def test_last_owner_cannot_be_removed_but_a_second_owner_can_take_over():

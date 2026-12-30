@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -64,13 +65,20 @@ def test_invalid_json_fails_the_run(fake_llm):
     _assert_failed_loudly(_start_run(), "The configured LLM service returned invalid JSON.")
 
 
-def test_unexpected_shape_fails_the_run(fake_llm):
-    fake_llm.handler = lambda r: {"choices": []}
+@pytest.mark.parametrize(
+    "reply,message",
+    [
+        pytest.param(
+            {"choices": []}, "The configured LLM service returned an unexpected response.", id="unexpected-shape"
+        ),
+        pytest.param(
+            {"choices": [{"message": {"content": "   "}}]},
+            "The configured LLM service returned an empty answer.",
+            id="empty-answer",
+        ),
+    ],
+)
+def test_a_json_reply_without_a_usable_answer_fails_the_run(fake_llm, reply, message):
+    fake_llm.handler = lambda r: reply
 
-    _assert_failed_loudly(_start_run(), "The configured LLM service returned an unexpected response.")
-
-
-def test_empty_answer_fails_the_run(fake_llm):
-    fake_llm.handler = lambda r: {"choices": [{"message": {"content": "   "}}]}
-
-    _assert_failed_loudly(_start_run(), "The configured LLM service returned an empty answer.")
+    _assert_failed_loudly(_start_run(), message)

@@ -163,6 +163,7 @@ app.include_router(searches.router, prefix="/api")
 app.include_router(snowball.router, prefix="/api")
 app.include_router(seeds.router, prefix="/api")
 app.include_router(members.router, prefix="/api")
+app.include_router(members.my_invitations, prefix="/api")
 app.include_router(responsibilities.router, prefix="/api")
 app.include_router(sources.router, prefix="/api")
 app.include_router(research_runs.router, prefix="/api")
@@ -232,9 +233,10 @@ def readiness() -> JSONResponse:
 @app.get("/", include_in_schema=False)
 def dashboard() -> HTMLResponse:
     # X.245: the page carries the configured default theme and the registered ones; web/js/theme-init.js
-    # applies the user's saved choice on top before first paint.
+    # applies the user's saved choice on top before first paint. M8.10: it also says whether to offer the Figures screen.
     page = (Path(__file__).parent / "web" / "index.html").read_text(encoding="utf-8")
     page = page.replace("__UI_THEME__", settings.ui_theme).replace("__UI_THEMES__", " ".join(registered_themes()))
+    page = page.replace("__RESEARCH_FIGURES__", "on" if settings.research_figures_enabled else "off")
     return HTMLResponse(page)
 
 @app.get("/sw.js", include_in_schema=False)

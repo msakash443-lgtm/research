@@ -1,4 +1,4 @@
-import { DRAFT_STORE, workspaceTransaction } from "../workspaceDb.js";
+import { DRAFT_STORE, readOwnerless, workspaceTransaction } from "../workspaceDb.js";
 
 // Sequence operations for one account's section in this tab so reopening it immediately after
 // navigation cannot read before the departing editor's last checkpoint commits.
@@ -32,6 +32,20 @@ export async function loadDraft(ownerId, documentId) {
   } catch {
     return null;
   }
+}
+
+// Drafts of a section kept before they recorded an owner (X.319). Only an explicit request by a person may call these:
+// the first says whether there are any without reading their text, the second returns the newest one.
+const OWNERLESS_STORE = "drafts";
+
+export async function hasOwnerlessDraft(documentId) {
+  const counts = await readOwnerless(OWNERLESS_STORE, (store) => store.count(documentId));
+  return counts.some((count) => count > 0);
+}
+
+export async function readOwnerlessDraft(documentId) {
+  const drafts = (await readOwnerless(OWNERLESS_STORE, (store) => store.get(documentId))).filter(Boolean);
+  return drafts.sort((a, b) => ((a.saved_at || "") < (b.saved_at || "") ? 1 : -1))[0] || null;
 }
 
 export async function clearDraft(ownerId, documentId, clientSaveId) {

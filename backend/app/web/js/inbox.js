@@ -4,7 +4,7 @@
 import { $, el, emptyCard, formatDate, saveOnce, toast } from "./dom.js";
 import { request } from "./api.js";
 import { errorCard } from "./steps/common.js";
-import { enqueueNoteEdit, rebaseEdit, resolveConflict, sendCapture } from "./offlineOutbox.js";
+import { enqueueNoteEdit, ownerlessCount, rebaseEdit, resolveConflict, sendCapture } from "./offlineOutbox.js";
 import {
   canEditNote,
   decisionRows,
@@ -14,6 +14,7 @@ import {
   isOfflineFailure,
   loadDismissed,
   newestRender,
+  ownerlessNotice,
   parseInboxRoute,
   planNoteEdit,
   promoteDefaults,
@@ -55,12 +56,14 @@ export async function renderInbox(root, tab, userId, projectId = null) {
   viewerId = userId;
   const token = renders.start();
   root.replaceChildren(el("div", { className: "inbox-loading muted", text: "Loading…" }));
+  const unsent = ownerlessNotice(await ownerlessCount());
+  const top = () => [header(tab), ...(unsent ? [el("p", { className: "inbox-unsent", text: unsent, attrs: { role: "status" } })] : [])];
   try {
     const projects = await request("/api/projects");
     const body = tab === "decisions" ? await decisionsTab(projects, projectId) : await notesTab(tab, projects, userId);
-    if (renders.isCurrent(token)) root.replaceChildren(header(tab), body);
+    if (renders.isCurrent(token)) root.replaceChildren(...top(), body);
   } catch (error) {
-    if (renders.isCurrent(token)) root.replaceChildren(header(tab), errorCard(error.message));
+    if (renders.isCurrent(token)) root.replaceChildren(...top(), errorCard(error.message));
   }
 }
 

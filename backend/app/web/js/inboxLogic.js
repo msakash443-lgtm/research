@@ -95,6 +95,14 @@ export function parseInboxRoute(hash) {
   return { tab, projectId: tab === "decisions" && match[2] ? match[2] : null };
 }
 
+// Shown above the Inbox while this browser holds captures queued before it recorded an account (X.326). It gives their
+// number only: they may be someone else's. Returns null when there are none.
+export function ownerlessNotice(count) {
+  if (!count) return null;
+  const [captures, saved, kept] = count === 1 ? ["1 offline capture", "It was", "It stays"] : [`${count} offline captures`, "They were", "They stay"];
+  return `${captures} on this device will not sync. ${saved} saved before this browser recorded an account, so nobody can tell whose text it is. ${kept} on this device and will not be shown.`;
+}
+
 // Which context item (if any) was promoted from each note, keyed by note id.
 export function promotedInto(items) {
   const byNote = new Map();

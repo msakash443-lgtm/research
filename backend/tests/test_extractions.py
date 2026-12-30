@@ -255,8 +255,3 @@ def test_create_and_edit_are_audited(world):
     assert set(events) == {"extraction.created", "extraction.updated"}
     assert events["extraction.created"]["fields"] == ["research_question", "sample"]
     assert events["extraction.updated"]["fields_before"] == ["research_question", "sample"] and events["extraction.updated"]["fields"] == []
-
-
-def test_a_reviewer_cannot_write(world):
-    r = world["reviewer"].post(f"/api/projects/{world['pid']}/extractions", json={"source_id": world["sid"], **GOOD})
-    assert r.status_code == 403

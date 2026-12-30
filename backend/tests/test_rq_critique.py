@@ -1,5 +1,7 @@
 import uuid
 
+import pytest
+
 from app import rq_critique
 from app.database import SessionLocal
 from app.models import Construct, Gap, ScreeningCriterion, Source
@@ -44,19 +46,39 @@ def test_a_single_question_passes_the_double_barrelled_check():
     assert check["reason"]
 
 
-def test_a_question_missing_saved_criteria_terms_fails_the_framework_elements_check():
-    criteria_terms = {
-        "population": ["nurses"],
-        "intervention": ["training program"],
-        "comparison": ["standard care"],
-        "outcome": ["burnout score"],
-    }
-    check = _checks_for(
-        "What is the effect of the training program on burnout score?",
-        research_type="quantitative_survey", criteria_terms=criteria_terms,
-    )["framework_elements"]
+@pytest.mark.parametrize(
+    "question,research_type,criteria_terms,missing",
+    [
+        pytest.param(
+            "What is the effect of the training program on burnout score?",
+            "quantitative_survey",
+            {
+                "population": ["nurses"],
+                "intervention": ["training program"],
+                "comparison": ["standard care"],
+                "outcome": ["burnout score"],
+            },
+            "population",
+            id="quantitative-question-without-the-population",
+        ),
+        pytest.param(
+            "How do teachers describe burnout and coping in interviews?",
+            "qualitative",
+            {
+                "sample": ["teachers"], "phenomenon_of_interest": ["burnout"], "design": ["interviews"],
+                "evaluation": ["coping"], "research_type": ["phenomenology"],
+            },
+            "research_type",
+            id="qualitative-question-without-the-research-type",
+        ),
+    ],
+)
+def test_a_question_missing_a_saved_criteria_term_fails_the_framework_elements_check(
+    question, research_type, criteria_terms, missing
+):
+    check = _checks_for(question, research_type=research_type, criteria_terms=criteria_terms)["framework_elements"]
     assert check["status"] == "warn"
-    assert "population" in check["reason"]
+    assert missing in check["reason"]
 
 
 def test_a_question_mentioning_every_saved_criteria_term_passes_the_framework_elements_check():
@@ -74,16 +96,17 @@ def test_a_question_mentioning_every_saved_criteria_term_passes_the_framework_el
     assert check["reason"]
 
 
-def test_a_project_with_no_research_type_gets_human_review_not_pass_on_the_framework_elements_check():
-    check = _checks_for("What is the effect of X on Y?", research_type="full_journey", criteria_terms={"outcome": ["Y"]})[
-        "framework_elements"
-    ]
-    assert check["status"] == "human_review"
-    assert check["reason"]
-
-
-def test_a_project_with_no_saved_criteria_terms_gets_human_review_not_pass_on_the_framework_elements_check():
-    check = _checks_for("What is the effect of X on Y?", research_type="quantitative_survey", criteria_terms={})[
+@pytest.mark.parametrize(
+    "research_type,criteria_terms",
+    [
+        pytest.param("full_journey", {"outcome": ["Y"]}, id="no-research-type"),
+        pytest.param("quantitative_survey", {}, id="no-saved-criteria-terms"),
+    ],
+)
+def test_a_project_without_the_needed_setup_gets_human_review_not_pass_on_the_framework_elements_check(
+    research_type, criteria_terms
+):
+    check = _checks_for("What is the effect of X on Y?", research_type=research_type, criteria_terms=criteria_terms)[
         "framework_elements"
     ]
     assert check["status"] == "human_review"
@@ -198,19 +221,6 @@ def test_two_predicates_joined_by_and_fail_the_double_barrelled_check_without_a_
 def test_an_empty_construct_registry_gets_human_review_not_a_pass_on_the_constructs_check():
     check = _checks_for("How does self-efficacy predict performance?", construct_names=[])["constructs"]
     assert check["status"] == "human_review"
-
-
-def test_a_qualitative_question_missing_the_saved_research_type_term_fails_the_framework_elements_check():
-    criteria_terms = {
-        "sample": ["teachers"], "phenomenon_of_interest": ["burnout"], "design": ["interviews"],
-        "evaluation": ["coping"], "research_type": ["phenomenology"],
-    }
-    check = _checks_for(
-        "How do teachers describe burnout and coping in interviews?",
-        research_type="qualitative", criteria_terms=criteria_terms,
-    )["framework_elements"]
-    assert check["status"] == "warn"
-    assert "research_type" in check["reason"]
 
 
 def test_a_gap_deselected_after_linking_no_longer_makes_the_finer_critique_answerable():

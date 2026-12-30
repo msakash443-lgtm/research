@@ -1,4 +1,4 @@
-import { $, el, label, toast, confirmAction, saveOnce } from "../dom.js";
+import { $, el, formatDate, label, toast, confirmAction, saveOnce } from "../dom.js";
 import { request, projectApi } from "../api.js";
 import { CREDIT_ROLES, assignmentsAfter, creditSelection, levelOf, matrixRows } from "../teamLogic.js";
 
@@ -20,7 +20,7 @@ function openInviteDialog(ctx) {
       try {
         await request(projectApi(ctx.project.id, "/members"), { method: "POST", body: JSON.stringify(data) });
         dialog.close();
-        toast("Member invited.");
+        toast("Invitation saved. Ask them to sign in with that address.");
         await ctx.refresh();
       } catch (error) {
         toast(error.message);
@@ -28,6 +28,24 @@ function openInviteDialog(ctx) {
     });
   };
   dialog.showModal();
+}
+
+// Invitations nobody has accepted yet (X.339). Only owners may see them.
+async function pendingInvitations(ctx) {
+  const box = el("div", { className: "pending-invitations" });
+  let pending;
+  try {
+    pending = await request(projectApi(ctx.project.id, "/members/invitations"));
+  } catch (error) {
+    box.append(el("p", { className: "muted small", text: `Pending invitations could not be loaded: ${error.message}` }));
+    return box;
+  }
+  if (!pending.length) return box;
+  box.append(
+    el("h3", { text: "Pending invitations" }),
+    el("ul", { children: pending.map((item) => el("li", { text: `${item.email} · ${label(item.role)} · invited ${formatDate(item.created_at)}` })) }),
+  );
+  return box;
 }
 
 function memberName(ctx, userId) {
@@ -165,6 +183,7 @@ async function render(root, ctx) {
     list.append(card);
   });
   panel.append(list);
+  if (ctx.isOwner) panel.append(await pendingInvitations(ctx));
 
   root.replaceChildren(panel, await creditPanel(ctx), await responsibilityPanel(ctx));
 }

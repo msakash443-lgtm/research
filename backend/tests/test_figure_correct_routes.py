@@ -9,12 +9,12 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from app import figure_store
+from app import figure_correction, figure_store, suggestion_store
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AiSuggestion, AuditEvent, Figure
+from app.models import AiSuggestion, AuditEvent, Figure, Task, TaskStatus
 from app.task_handlers import FIGURE_CORRECT
-from app.task_registry import get_handler
+from app.task_registry import PermanentTaskError, get_handler
 from tests.api_helpers import create_project, owner_id, sign_in
 from tests.test_fulltext import make_pdf
 
@@ -134,6 +134,64 @@ def test_the_suggestion_read_diffs_the_proposed_spec_from_the_version_it_correct
     assert body["diff"] == {
         "added_nodes": ["collab"], "removed_nodes": [], "changed_nodes": [], "added_edges": [], "removed_edges": [],
     }
+
+
+def test_a_pending_proposal_is_checked_against_the_paper_before_anyone_accepts_it(fake_llm):
+    client, pid = _correct_project("fcr-proposal-check@example.com")
+    figure_id = _figure(pid, _upload(client, pid), DANGLING)
+    unsupported = json.loads(json.dumps(SPEC))
+    unsupported["nodes"][0]["evidence"][0]["quote"] = "Trust destroys collaboration"
+    with SessionLocal() as db:
+        clean, wrong = (
+            str(suggestion_store.create_suggestion(
+                db, project_id=uuid.UUID(pid), target_kind="figure", target_id=figure_id, target_field="spec",
+                content=json.dumps(spec), model_id="fake", prompt_version="figure_correction@1", producing_agent="figure_correct",
+            ).id)
+            for spec in (SPEC, unsupported)
+        )
+        db.commit()
+    base = f"/api/projects/{pid}/figures/{figure_id}/suggestions"
+
+    assert client.get(f"{base}/{clean}/check").json() == []
+    assert [(f["code"], f["element_id"]) for f in client.get(f"{base}/{wrong}/check").json()] == [("quote_not_found", "trust")]
+    other = _figure(pid, _upload(client, pid), SPEC)
+    for suffix in ("check", "preview.svg"):
+        assert client.get(f"/api/projects/{pid}/figures/{other}/suggestions/{clean}/{suffix}").status_code == 404
+
+
+@pytest.mark.requires_graphviz
+def test_a_pending_proposal_can_be_seen_as_svg_without_writing_a_version(fake_llm):
+    client, pid = _correct_project("fcr-proposal-svg@example.com")
+    figure_id = _figure(pid, _upload(client, pid), DANGLING)
+    _reply(fake_llm, SPEC)
+    _run_correction(pid, figure_id)
+
+    response = client.get(f"/api/projects/{pid}/figures/{figure_id}/suggestions/{_correction_id(pid)}/preview.svg")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("image/svg+xml")
+    assert b"Collaboration" in response.content
+    assert len(client.get(f"/api/projects/{pid}/figures/{figure_id}").json()["versions"]) == 1
+
+
+def test_a_figure_reports_its_newest_request_and_why_it_failed(fake_llm):
+    client, pid = _correct_project("fcr-task-state@example.com")
+    figure_id = _figure(pid, _upload(client, pid), DANGLING)
+    path = f"/api/projects/{pid}/figures/{figure_id}"
+    assert client.get(path).json()["task"] is None
+
+    task_id = client.post(f"{path}/versions/1/correct").json()["task_id"]
+    task = client.get(path).json()["task"]
+    assert (task["id"], task["action"], task["status"], task["failure_code"]) == (task_id, "correct", "queued", None)
+
+    _reply(fake_llm, DANGLING)  # still wrong, so the correction is refused
+    with pytest.raises(PermanentTaskError):
+        _run_correction(pid, figure_id)
+    with SessionLocal() as db:
+        db.get(Task, uuid.UUID(task_id)).status = TaskStatus.failed
+        db.commit()
+    task = client.get(path).json()["task"]
+    assert (task["status"], task["failure_code"]) == ("failed", figure_correction.CODE)
 
 
 def test_accepting_a_correction_writes_an_ai_accepted_version_with_the_corrected_spec(fake_llm):

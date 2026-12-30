@@ -78,14 +78,17 @@ def test_resolve_follows_chains_and_refuses_unknown_labels():
         qc.resolve(state, "ghost")
 
 
-def test_kappa_perfect_agreement_is_one():
-    assert qc.cohen_kappa(["a", "b", "a"], ["a", "b", "a"]) == pytest.approx(1.0)
-
-
-def test_kappa_matches_hand_computed_value():
-    # observed 3/4; marginals a: 2 and 2 -> expected (2*2 + 2*2)/16 = 0.5
-    # kappa = (0.75 - 0.5) / (1 - 0.5) = 0.5
-    assert qc.cohen_kappa(["a", "a", "b", "b"], ["a", "a", "b", "a"]) == pytest.approx(0.5)
+@pytest.mark.parametrize(
+    "first,second,kappa",
+    [
+        pytest.param(["a", "b", "a"], ["a", "b", "a"], 1.0, id="perfect-agreement-is-one"),
+        # observed 3/4; marginals a: 2 and 2 -> expected (2*2 + 2*2)/16 = 0.5
+        # kappa = (0.75 - 0.5) / (1 - 0.5) = 0.5
+        pytest.param(["a", "a", "b", "b"], ["a", "a", "b", "a"], 0.5, id="partial-agreement-three-of-four"),
+    ],
+)
+def test_kappa_matches_the_hand_computed_value(first, second, kappa):
+    assert qc.cohen_kappa(first, second) == pytest.approx(kappa)
 
 
 def test_kappa_single_category_is_undefined():

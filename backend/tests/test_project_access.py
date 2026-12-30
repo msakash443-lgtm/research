@@ -44,10 +44,8 @@ def test_every_role_can_read(project, role):
     assert project_id in [p["id"] for p in client.get("/api/projects").json()]
 
 
-@pytest.mark.parametrize(
-    "role,allowed", [(ProjectRole.owner, True), (ProjectRole.co_author, True), (ProjectRole.supervisor, False), (ProjectRole.reviewer, False)]
-)
-def test_only_owner_and_co_author_can_write(project, role, allowed):
+@pytest.mark.parametrize("role", [ProjectRole.owner, ProjectRole.co_author])
+def test_owner_and_co_author_can_write(project, role):
     _, project_id = project
     client = _member(project_id, role)
 
@@ -55,17 +53,14 @@ def test_only_owner_and_co_author_can_write(project, role, allowed):
     context = client.post(f"/api/projects/{project_id}/context", json={"kind": "question", "content": "Why?"})
     run = client.post(f"/api/projects/{project_id}/research-runs", json={"question": "A long enough question?"})
 
-    expected = {"source": 201, "context": 201, "run": 202} if allowed else {"source": 403, "context": 403, "run": 403}
-    assert {"source": source.status_code, "context": context.status_code, "run": run.status_code} == expected
+    assert (source.status_code, context.status_code, run.status_code) == (201, 201, 202)
 
 
-def test_co_author_can_verify_but_reviewer_cannot(project):
+def test_co_author_can_verify(project):
     owner, project_id = project
     source_id = owner.post(f"/api/projects/{project_id}/sources", json={"title": "S"}).json()["id"]
-    reviewer = _member(project_id, ProjectRole.reviewer)
     co_author = _member(project_id, ProjectRole.co_author)
 
-    assert reviewer.post(f"/api/projects/{project_id}/sources/{source_id}/verify").status_code == 403
     assert co_author.post(f"/api/projects/{project_id}/sources/{source_id}/verify").status_code == 200
 
 

@@ -1,0 +1,13 @@
+# From "Final submission" (read 2026-12-30): widths 89 and 183 mm, Helvetica or Arial, text 5 to 7 pt, at least
+# 300 dpi for photographic images, RGB recommended.
+name = "nature"
+label = "Nature"
+font_family = "Arial"
+min_font_pt = 5
+dpi = 300
+color_mode = "rgb"
+source_url = "https://www.nature.com/nature/for-authors/final-submission"
+
+[width_mm]
+single = 89
+double = 183

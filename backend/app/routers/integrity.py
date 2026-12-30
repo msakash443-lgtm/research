@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app import ai_disclosure, audit, credit, manuscript_export, manuscript_guard, similarity_providers
 from app.config import get_settings
-from app.discipline import ProfileError, effective_settings
+from app.discipline import citation_style
 from app.database import get_db
 from app.lookups import project_document_or_404
 from app.dependencies import READ_ROLES, WRITE_ROLES, current_user, project_access
@@ -279,15 +279,6 @@ def set_manuscript_statements(
     )
 
 
-def _citation_style(project: Project) -> str | None:
-    try:
-        return effective_settings(project.discipline, project.config_json).citation_style
-    except ProfileError:
-        # A broken/renamed discipline profile is a profile-config problem, not a reason to block export; fall
-        # back to the default style the same way an unset discipline does.
-        return None
-
-
 @router.get("/manuscript/export", response_model=None)
 def export_manuscript(
     fmt: Literal["md", "docx", "latex", "json", "bibtex", "overleaf"] = Query(default="md", alias="format"),
@@ -297,7 +288,7 @@ def export_manuscript(
 ):
     """The latest saved version of every section, in section order, as Markdown, Word, LaTeX, JSON or BibTeX
     (X.31.13, M6.5). Citations and the reference list use the project's discipline citation style
-    (`app.discipline.effective_settings`, `app.csl_styles`); an unset discipline keeps the plain author-year format
+    (`app.discipline.citation_style`, `app.csl_styles`); an unset discipline keeps the plain author-year format
     used before M6.5. The three submission statements (data availability, conflict of interest, ethics) are appended
     to md/docx/latex, bracketed as "to complete" where the researcher has not written one yet (`app.ethics_pack`'s
     convention); JSON carries the raw, possibly-null values instead.
@@ -340,18 +331,12 @@ def export_manuscript(
     if cited_ids:
         wanted = [uuid.UUID(i) for i in cited_ids if _is_uuid(i)]
         source_rows = {str(s.id): s for s in db.scalars(select(Source).where(Source.project_id == project.id, Source.id.in_(wanted)))}
-    sources = {
-        key: manuscript_export.CitedSource(
-            id=key, title=row.title, authors=tuple(row.authors or ()), year=row.year, venue=row.venue, doi=row.doi,
-            verified=bool(row.metadata_verified), verification_method=row.verification_method,
-        )
-        for key, row in source_rows.items()
-    }
+    sources = {key: manuscript_export.cited_source(row) for key, row in source_rows.items()}
     runs: dict[str, Any] = {}
     if run_ids:
         wanted_runs = [uuid.UUID(i) for i in run_ids if _is_uuid(i)]
         runs = {str(r.id): r.output_json for r in db.scalars(select(AnalysisRun).where(AnalysisRun.project_id == project.id, AnalysisRun.id.in_(wanted_runs)))}
-    style = _citation_style(project)
+    style = citation_style(project.discipline, project.config_json)
     references = manuscript_export.references(sections, sources, style)
     statements = manuscript_export.Statements(
         data_availability=project.data_availability_statement,

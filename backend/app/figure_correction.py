@@ -25,8 +25,13 @@ class CorrectionError(Exception):
 
 
 def draft(spec: dict[str, Any], findings: list[figure_checks.Finding]) -> str:
-    """Render the draft and deterministic findings as cleaned model-facing text."""
-    lines = [clean_untrusted(json.dumps(spec, sort_keys=True), MAX_SPEC_CHARS).text, "", "Checks it fails:"]
+    """Render the draft and deterministic findings as cleaned model-facing text. Cited sources are left out: the model
+    may not cite, so `keep_sources` puts them back on its reply."""
+    shown = {
+        key: [{name: value for name, value in item.items() if name != "source_ids"} for item in items]
+        for key, items in spec.items()
+    }
+    lines = [clean_untrusted(json.dumps(shown, sort_keys=True), MAX_SPEC_CHARS).text, "", "Checks it fails:"]
     if not findings:
         lines.append("none")
     for finding in findings:
@@ -34,6 +39,24 @@ def draft(spec: dict[str, Any], findings: list[figure_checks.Finding]) -> str:
         message = clean_untrusted(finding.message, MAX_MESSAGE_CHARS).text
         lines.append(f"- {finding.code} ({element_id}): {message}")
     return "\n".join(lines)
+
+
+def keep_sources(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """`after` with the sources a person cited in `before`, on every node and edge that is still there. An edge is the
+    same one if it links the same nodes in the same way; its label decides only between several of those."""
+
+    def with_sources(item: dict[str, Any], matches: list[dict[str, Any]]) -> dict[str, Any]:
+        sources = matches[0].get("source_ids") if len(matches) == 1 else None
+        return {**item, "source_ids": list(sources)} if sources else item
+
+    def same_edges(edge: dict[str, Any]) -> list[dict[str, Any]]:
+        matches = [old for old in before["edges"] if all(old[key] == edge[key] for key in ("from", "to", "kind"))]
+        return matches if len(matches) < 2 else [old for old in matches if old["label"] == edge["label"]]
+
+    return {
+        "nodes": [with_sources(node, [old for old in before["nodes"] if old["id"] == node["id"]]) for node in after["nodes"]],
+        "edges": [with_sources(edge, same_edges(edge)) for edge in after["edges"]],
+    }
 
 
 def verify(spec: dict[str, Any], full: Any, kind: str) -> None:

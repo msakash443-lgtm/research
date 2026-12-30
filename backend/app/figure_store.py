@@ -17,7 +17,7 @@ from app.config import Settings
 from app.fulltext import FullText
 from app.object_storage import get_object_store
 from app.uploaded_documents import extract_text, format_for
-from app import figure_spec
+from app import figure_sources, figure_spec
 from app.models import AiSuggestion, Figure, FigureVersion, UploadedDocument
 
 ORIGIN_AI_ACCEPTED = "ai_accepted"
@@ -57,18 +57,32 @@ def write_version(
     suggestion: AiSuggestion | None = None,
 ) -> FigureVersion:
     """Append version N+1 of `figure` holding `spec`. Raises `figure_spec.SpecError` if the spec is not valid for the
-    figure's kind; nothing is written in that case. The caller commits and audits."""
+    figure's kind, or its subclass `figure_sources.UnverifiedSource` if it cites a source that can't be cited; nothing
+    is written in that case. The caller commits and audits."""
+    canonical = figure_spec.normalize(spec, figure.kind)
+    figure_sources.require_citable(db, figure.project_id, canonical)
+    return _append(db, figure, canonical, origin=origin, created_by=created_by, suggestion=suggestion)
+
+
+def write_chart_version(db: Session, figure: Figure, spec: dict[str, Any], *, created_by: str) -> FigureVersion:
+    """Append a statistical chart that `chart_svg.build_spec` made. A person asked for it and code computed it, so its
+    origin is `human_edited`. The caller commits and audits."""
+    return _append(db, figure, spec, origin=ORIGIN_HUMAN_EDITED, created_by=created_by, suggestion=None)
+
+
+def _append(
+    db: Session, figure: Figure, canonical: dict[str, Any], *, origin: str, created_by: str, suggestion: AiSuggestion | None
+) -> FigureVersion:
     if origin not in ORIGINS:
         raise ValueError(f"unknown figure version origin {origin!r}")
     db.scalar(select(Figure.id).where(Figure.id == figure.id).with_for_update())
-    canonical = figure_spec.normalize(spec, figure.kind)
     current = db.scalar(select(func.max(FigureVersion.number)).where(FigureVersion.figure_id == figure.id)) or 0
     version = FigureVersion(
         project_id=figure.project_id,
         figure_id=figure.id,
         number=current + 1,
         spec_json=canonical,
-        spec_hash=figure_spec.spec_hash(canonical, figure.kind),
+        spec_hash=figure_spec.canonical_hash(canonical),
         origin=origin,
         suggestion_id=suggestion.id if suggestion is not None else None,
         model_id=suggestion.model_id if suggestion is not None else None,

@@ -47,21 +47,17 @@ def test_a_well_formed_reply_is_parsed():
     assert draft == "A drafted paragraph."
 
 
-def test_a_reply_with_extra_or_wrong_fields_is_refused():
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param({"draft": "Text.", "extra": "nope"}, id="an-extra-field"),
+        pytest.param({"draft": "   "}, id="an-empty-draft"),
+        pytest.param({"draft": "x" * (section_draft.MAX_DRAFT_CHARS + 1)}, id="an-overlong-draft"),
+    ],
+)
+def test_a_malformed_draft_reply_is_refused(reply):
     with pytest.raises(SectionDraftError) as exc:
-        section_draft.parse_reply({"draft": "Text.", "extra": "nope"})
-    assert exc.value.code == "bad_reply_shape"
-
-
-def test_an_empty_draft_is_refused():
-    with pytest.raises(SectionDraftError) as exc:
-        section_draft.parse_reply({"draft": "   "})
-    assert exc.value.code == "bad_reply_shape"
-
-
-def test_an_overlong_draft_is_refused():
-    with pytest.raises(SectionDraftError) as exc:
-        section_draft.parse_reply({"draft": "x" * (section_draft.MAX_DRAFT_CHARS + 1)})
+        section_draft.parse_reply(reply)
     assert exc.value.code == "bad_reply_shape"
 
 

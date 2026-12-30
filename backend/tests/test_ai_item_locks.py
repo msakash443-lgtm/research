@@ -306,7 +306,7 @@ def test_semantic_novelty_skips_locked_ideas_and_sources(world):
 
     app.dependency_overrides[get_embedder] = lambda: Embedder()
     try:
-        body = owner.get(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
+        body = owner.post(f"/api/projects/{pid}/idea-brief/semantic-novelty").json()
     finally:
         app.dependency_overrides.pop(get_embedder, None)
 

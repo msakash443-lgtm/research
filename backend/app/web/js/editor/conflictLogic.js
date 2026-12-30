@@ -25,7 +25,7 @@ export function textOf(contentJson) {
 }
 
 // Every span id (`prov.attrs.sid`) used by a text run in a doc.
-function spanIds(node, ids = new Set()) {
+export function spanIds(node, ids = new Set()) {
   const sid = node.type === "text" ? (node.marks || []).find((mark) => mark.type === "prov")?.attrs?.sid : null;
   if (sid) ids.add(sid);
   for (const child of node.content || []) spanIds(child, ids);

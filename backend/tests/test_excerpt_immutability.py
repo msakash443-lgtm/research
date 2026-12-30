@@ -7,7 +7,8 @@ from sqlalchemy.exc import DatabaseError
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import SourceExcerpt
+from app.models import NoteRevision, SourceExcerpt
+from tests.test_note_guard import _revision_id
 
 
 def _excerpt_id():
@@ -42,14 +43,21 @@ def test_orm_update_of_hash_is_rejected():
             db.commit()
 
 
-def test_raw_sql_update_is_rejected_by_database_trigger():
-    excerpt_id = _excerpt_id()
+@pytest.mark.parametrize(
+    "create_row,model,column,original,message",
+    [
+        pytest.param(_excerpt_id, SourceExcerpt, "content", "Original quote.", "immutable", id="source-excerpt-content"),
+        pytest.param(_revision_id, NoteRevision, "body", "Original text.", "append-only", id="note-revision-body"),
+    ],
+)
+def test_raw_sql_update_of_saved_text_is_rejected_by_database_trigger(create_row, model, column, original, message):
+    row_id = create_row()
     with SessionLocal() as db:
-        with pytest.raises(DatabaseError, match="immutable"):
-            db.execute(text("UPDATE source_excerpts SET content = 'Tampered.' WHERE id = :id"), {"id": excerpt_id.hex})
+        with pytest.raises(DatabaseError, match=message):
+            db.execute(text(f"UPDATE {model.__tablename__} SET {column} = 'Tampered.' WHERE id = :id"), {"id": row_id.hex})
             db.commit()
         db.rollback()
-        assert db.get(SourceExcerpt, excerpt_id).content == "Original quote."
+        assert getattr(db.get(model, row_id), column) == original
 
 
 def test_locator_can_still_be_edited_and_hash_matches_content():

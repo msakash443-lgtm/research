@@ -49,7 +49,7 @@ export function ideaBriefPayload({ problem, whyItMatters, risks, selectedIdeaId,
 
 export function landscapeScanPath(projectId, query) {
   const params = new URLSearchParams({ query: query.trim() });
-  return `/api/projects/${projectId}/idea-brief/landscape-scan?${params}`;
+  return `/api/projects/${projectId}/idea-brief/landscape-scan/preview?${params}`;
 }
 
 export const GAP_TYPES = ["theoretical", "methodological", "empirical", "contextual", "population", "temporal"];

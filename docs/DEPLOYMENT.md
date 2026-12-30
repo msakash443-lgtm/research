@@ -384,6 +384,19 @@ link. Use the authenticated operator's ID and a non-sensitive case reference. Th
 the email matches the selected active account and refuses subjects already linked to any account.
 It never moves or deletes existing links.
 
+To remove a link that was made to the wrong Google account, approve and record a case first. List the
+account's link IDs with the time each was made, then remove the wrong one:
+
+```text
+python -m app.google_identity_admin review --user-id ACCOUNT_UUID
+python -m app.google_identity_admin unlink --user-id ACCOUNT_UUID --identity-id LINK_ID --operator OPERATOR_ID --case CASE_ID
+```
+
+The link made by a `link` command is also named by `identity_id` in its `user.identity_linked` audit
+event. Unlinking signs the account out everywhere, because whoever used the wrong link may still be
+signed in, and is audited in the same transaction. The account's other links keep working. If none is
+left, the command says so: link the verified owner's Google account with `link`.
+
 ## Security: encryption, proxy and rate limits
 
 The application does not encrypt stored data itself. Encryption at rest is a **hosting requirement** (decision Q24, 2026-10-11); the application enforces encryption in transit where it can.

@@ -124,6 +124,64 @@ def test_google_recovery_refuses_wrong_account_details_or_an_existing_subject(mo
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.identity_linked")) is None
 
 
+def test_unlinking_a_wrong_google_link_stops_it_ends_sessions_and_is_audited(monkeypatch, capsys):
+    claims = {"sub": "right-owner", "email": "unlink@example.com", "email_verified": True}
+    _fake_google(monkeypatch, token={"userinfo": claims})
+    owner = TestClient(app)
+    assert owner.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    user_id = owner.get("/api/auth/me").json()["id"]
+    monkeypatch.setattr(google_identity_admin, "getpass", lambda _: "wrong-person")
+    case = ["--operator", "staff-17", "--case", "ID-44"]
+    assert google_identity_admin.main(["link", "--user-id", user_id, "--email", claims["email"], *case]) == 0
+    _fake_google(monkeypatch, token={"userinfo": {**claims, "sub": "wrong-person"}})
+    stranger = TestClient(app)
+    assert stranger.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    bystander, _ = sign_in_user("bystander-unlink@example.com")
+
+    capsys.readouterr()
+    assert google_identity_admin.main(["review", "--user-id", user_id]) == 0
+    listed = capsys.readouterr().out
+    with SessionLocal() as db:
+        wrong_id = str(db.scalar(select(ExternalIdentity.id).where(ExternalIdentity.subject == "wrong-person")))
+    assert wrong_id in listed
+    assert "wrong-person" not in listed and claims["email"] not in listed
+    assert google_identity_admin.main(["unlink", "--user-id", user_id, "--identity-id", wrong_id, *case]) == 0
+
+    assert stranger.get("/api/auth/me").status_code == 401
+    assert owner.get("/api/auth/me").status_code == 401
+    assert bystander.get("/api/auth/me").status_code == 200
+    assert TestClient(app).get("/api/auth/callback", follow_redirects=False).status_code == 409  # the wrong account
+    _fake_google(monkeypatch, token={"userinfo": claims})
+    assert owner.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    assert owner.get("/api/auth/me").json()["id"] == user_id
+    with SessionLocal() as db:
+        event = db.scalars(select(AuditEvent).where(AuditEvent.action == "user.identity_unlinked")).one()
+        assert event.actor == "operator:staff-17"
+        assert event.payload_json == {"provider": "google", "user_id": user_id, "identity_id": wrong_id, "case": "ID-44"}
+
+
+def test_unlinking_refuses_a_link_of_another_account_and_changes_nothing(monkeypatch, capsys):
+    _fake_google(monkeypatch, token={"userinfo": {"sub": "kept-link", "email": "kept@example.com", "email_verified": True}})
+    kept = TestClient(app)
+    assert kept.get("/api/auth/callback", follow_redirects=False).status_code == 303
+    other, other_id = sign_in_user("other-unlink@example.com")
+    with SessionLocal() as db:
+        identity_id = str(db.scalars(select(ExternalIdentity.id)).one())
+
+    with pytest.raises(SystemExit) as refused:
+        google_identity_admin.main(
+            ["unlink", "--user-id", other_id, "--identity-id", identity_id, "--operator", "staff-17", "--case", "ID-45"]
+        )
+
+    assert refused.value.code == 1
+    assert "no such Google link" in capsys.readouterr().err
+    assert kept.get("/api/auth/me").status_code == 200
+    assert other.get("/api/auth/me").status_code == 200
+    with SessionLocal() as db:
+        assert db.scalar(select(ExternalIdentity.id)) is not None
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.identity_unlinked")) is None
+
+
 def test_an_oauth_error_on_callback_is_a_logged_401_not_a_500(monkeypatch, caplog):
     from authlib.integrations.base_client import OAuthError
 

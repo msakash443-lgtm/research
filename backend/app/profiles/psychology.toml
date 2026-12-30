@@ -1,6 +1,6 @@
 # Discipline profile: Psychology (chosen by the product owner, plan Q3, 2026-10-09). Projects can override any setting.
 name = "psychology"
-version = 1
+version = 2
 label = "Psychology"
 description = "Psychological science: experimental, survey and longitudinal designs; PsycINFO alongside biomedical indexes."
 
@@ -16,3 +16,7 @@ methods = [
   "meta_analysis",
 ]
 reporting_guideline = "PRISMA-2020"
+
+# Conceptual frameworks: a mediation edge is labelled as an indirect effect.
+[figures]
+rules = ["indirect_effect_label"]

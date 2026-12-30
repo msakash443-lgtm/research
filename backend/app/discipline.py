@@ -33,6 +33,8 @@ KNOWN_DATABASES = frozenset({
 KNOWN_REPORTING_GUIDELINES = frozenset({
     "PRISMA-2020", "PRISMA-ScR", "PRISMA-P", "MOOSE", "STROBE", "CONSORT", "COREQ", "SRQR", "ENTREQ", "CHEERS",
 })
+# Figure conventions a profile may switch on (M8.16); `app.figure_checks.DISCIPLINE_RULES` implements them.
+KNOWN_FIGURE_RULES = frozenset({"indirect_effect_label", "numbered_hypotheses"})
 _ID = re.compile(r"^[a-z][a-z0-9_]{1,59}$")  # methods and similar free-form ids
 _CSL_STYLE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # CSL style ids: "apa", "chicago-author-date", ...
 
@@ -92,12 +94,29 @@ class ProfileSettings(BaseModel):
         return value
 
 
+class FigureRules(BaseModel):
+    """The profile's optional `[figures]` table: extra checks for the discipline's figures. A project can't override it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rules: list[str] = Field(default_factory=list)
+
+    @field_validator("rules")
+    @classmethod
+    def _rules(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - KNOWN_FIGURE_RULES)
+        if unknown:
+            raise ValueError(f"unknown figure rule(s) {unknown}; known: {sorted(KNOWN_FIGURE_RULES)}")
+        return _unique(value, "rules")
+
+
 class Profile(BaseModel):
     name: str
     version: int
     label: str
     description: str
     settings: ProfileSettings
+    figures: FigureRules = Field(default_factory=FigureRules)
 
 
 class EffectiveSettings(BaseModel):
@@ -121,6 +140,7 @@ def _load(directory: str, name: str) -> Profile:
         profile = Profile(
             name=data.get("name"), version=data.get("version"), label=data.get("label"),
             description=data.get("description"), settings=ProfileSettings(**data.get("settings", {})),
+            figures=FigureRules(**data.get("figures", {})),
         )
     except Exception as exc:  # TOML syntax, missing keys, or a setting that fails validation
         raise ProfileError(f"Discipline profile {path.name} is invalid: {exc}") from exc
@@ -133,6 +153,20 @@ def _load(directory: str, name: str) -> Profile:
 
 def load_profile(name: str) -> Profile:
     return _load(str(PROFILE_DIR), name)
+
+
+def figure_rules(discipline: str | None) -> list[str]:
+    """The extra figure checks of a project's discipline; none without a discipline or a `[figures]` table."""
+    return load_profile(discipline).figures.rules if discipline else []
+
+
+def citation_style(discipline: str | None, overrides: dict[str, Any] | None) -> str | None:
+    """The project's citation style. A broken or renamed profile is no reason to refuse an export, so it falls back to
+    the default style, as an unset discipline does."""
+    try:
+        return effective_settings(discipline, overrides).citation_style
+    except ProfileError:
+        return None
 
 
 def available_profiles() -> list[str]:

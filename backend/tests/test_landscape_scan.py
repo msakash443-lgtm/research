@@ -146,7 +146,7 @@ def test_scan_reports_what_every_enabled_service_returned(client, enabled):
             total=1234,
         )
     )
-    body = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": " trust teams ", "limit": 10}).json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": " trust teams ", "limit": 10}).json()
     assert body["query"] == "trust teams"  # stripped
     assert body["services"] == [{"service": "openalex", "status": "ok", "count": 3, "total_reported": 1234, "error": None}]
     assert body["reviews_since"] == this_year - 5
@@ -166,7 +166,7 @@ def test_every_enabled_connector_is_searched_and_a_work_found_by_two_is_counted_
     crossref = FakeConnector([_paper("10.1/t1", "Trust in teams at work", 2020, 5, connector="crossref")])
     enabled_services({"openalex": openalex, "crossref": crossref})
 
-    body = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"}).json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"}).json()
 
     services = {s["service"]: s for s in body["services"]}
     assert services["openalex"] == {"service": "openalex", "status": "ok", "count": 1, "total_reported": None, "error": None}
@@ -182,7 +182,7 @@ def test_a_failed_service_is_listed_with_its_error_while_the_working_service_sti
     crossref = FakeConnector([], error=ConnectorError("service down https://x.example/?api_key=SECRET123"))
     enabled_services({"openalex": openalex, "crossref": crossref})
 
-    response = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"})
+    response = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"})
 
     assert response.status_code == 200
     assert "SECRET123" not in response.text
@@ -199,7 +199,7 @@ def test_a_failing_sole_connector_is_listed_as_failed_not_a_silently_empty_scan(
     enabled(FakeConnector([], error=ConnectorError("service down https://x.example/?api_key=SECRET123")))
 
     with caplog.at_level("DEBUG"):
-        response = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"})
+        response = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"})
 
     assert response.status_code == 200
     assert "SECRET123" not in response.text
@@ -231,7 +231,7 @@ def test_two_real_connectors_over_mock_transport_one_fails_without_dropping_the_
     monkeypatch.setattr(idea_brief, "build_connector", lambda name: connectors[name])
     pid = create_project(client, "Landscape")
 
-    response = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"})
+    response = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"})
 
     assert response.status_code == 200
     body = response.json()
@@ -248,7 +248,7 @@ def test_no_enabled_connector_is_refused_with_a_conflict_without_a_search(client
     monkeypatch.setattr(idea_brief, "is_enabled", lambda *args: False)
     called = []
     monkeypatch.setattr(idea_brief, "build_connector", lambda name: called.append(name))
-    response = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"})
+    response = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"})
     assert response.status_code == 409
     assert called == []
 
@@ -256,7 +256,7 @@ def test_no_enabled_connector_is_refused_with_a_conflict_without_a_search(client
 def test_blank_query_gives_an_empty_scan_without_a_search(client, enabled):
     pid = create_project(client, "Landscape")
     fake = enabled(FakeConnector([_paper("W1", "Trust", 2020, 3)]))
-    body = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "   "}).json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "   "}).json()
     assert body["services"] == []
     assert body["top_cited_in_sample"] == [] and body["sample_size"] == 0
     assert fake.requests == []
@@ -271,14 +271,14 @@ def test_the_review_cutoff_year_is_the_utc_year(client, enabled, monkeypatch):
     monkeypatch.setattr(idea_brief, "datetime", FakeDatetime)
     pid = create_project(client, "Landscape")
     enabled(FakeConnector([]))
-    body = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust"}).json()
+    body = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust"}).json()
     assert body["reviews_since"] == 2031 - 5
 
 
 def test_limit_above_the_cap_is_refused(client, enabled):
     pid = create_project(client, "Landscape")
     enabled(FakeConnector([]))
-    response = client.get(f"/api/projects/{pid}/idea-brief/landscape-scan", params={"query": "trust", "limit": 26})
+    response = client.post(f"/api/projects/{pid}/idea-brief/landscape-scan/preview", params={"query": "trust", "limit": 26})
     assert response.status_code == 422
 
 

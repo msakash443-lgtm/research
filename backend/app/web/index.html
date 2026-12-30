@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="__UI_THEME__" data-themes="__UI_THEMES__" data-mode="light">
+<html lang="en" data-theme="__UI_THEME__" data-themes="__UI_THEMES__" data-mode="light" data-research-figures="__RESEARCH_FIGURES__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -75,6 +75,8 @@
           <p class="sidebar-note">Your projects are private to your account.</p>
         </aside>
         <main id="step-view" class="content">
+          <!-- Invitations addressed to this account (X.339): shown above every view until they are answered. -->
+          <section id="invitations" class="invitations" aria-label="Project invitations" hidden></section>
           <!-- Inbox and decision log (X.31.2.1): shown in place of a project's steps when the hash is #/inbox. -->
           <section id="inbox-view" class="inbox-view" aria-label="Inbox" hidden></section>
           <!-- Account privacy (X.85): shown in place of the project steps when the hash is #/privacy. -->
@@ -229,7 +231,7 @@
     <dialog id="invite-dialog"><form id="invite-form"><div class="dialog-heading"><h2>Invite member</h2><button type="button" class="close" data-close>×</button></div>
       <label>Email<input name="email" type="email" required /></label>
       <label>Role<select name="role"><option value="co_author" selected>Co-author</option><option value="owner">Owner</option><option value="supervisor">Supervisor</option><option value="reviewer">Reviewer</option></select></label>
-      <p class="helper">They must have signed in to Research AI once.</p>
+      <p class="helper">No email is sent. Ask them to sign in with this address: the invitation is waiting for them there.</p>
       <div class="dialog-actions"><button type="button" class="quiet-button" data-close>Cancel</button><button type="submit">Invite</button></div>
     </form></dialog>
 

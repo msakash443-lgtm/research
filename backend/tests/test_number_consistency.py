@@ -3,14 +3,17 @@ import pytest
 from app.number_consistency import find_mismatches
 
 
-def test_a_number_that_matches_the_table_at_the_reported_precision_passes():
-    result = find_mismatches("The mean was M = 3.42 (SD = 1.10).", {"M": 3.4166, "SD": 1.1})
-    assert result == {"mismatches": [], "unverified": []}
-
-
-def test_trailing_zeros_count_as_reported_precision():
-    result = find_mismatches("SD = 1.10", {"SD": 1.1})
-    assert result == {"mismatches": [], "unverified": []}
+@pytest.mark.parametrize(
+    "text,values",
+    [
+        pytest.param(
+            "The mean was M = 3.42 (SD = 1.10).", {"M": 3.4166, "SD": 1.1}, id="table-value-rounds-to-the-reported-number"
+        ),
+        pytest.param("SD = 1.10", {"SD": 1.1}, id="trailing-zeros-count-as-reported-precision"),
+    ],
+)
+def test_a_number_that_matches_the_table_at_the_reported_precision_passes(text, values):
+    assert find_mismatches(text, values) == {"mismatches": [], "unverified": []}
 
 
 def test_a_number_that_differs_from_the_table_is_flagged_with_both_values():

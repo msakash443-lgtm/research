@@ -1376,13 +1376,16 @@ class StoredFileDeletion(Timestamped, Base):
 
 
 class Figure(Timestamped, Base):
-    """A figure a project is building (M8.3): a conceptual framework or a methodology flowchart. Its content lives in
-    `FigureVersion` rows; this row only names the figure and the document it was drawn from."""
+    """A figure a project is building (M8.3): a conceptual framework or a methodology flowchart drawn from an uploaded
+    document, or a statistical chart drawn from an analysis run (M8.12). Its content lives in `FigureVersion` rows; this
+    row only names the figure and what it was drawn from."""
 
     __tablename__ = "figures"
+    __table_args__ = (CheckConstraint("num_nonnulls(uploaded_document_id, analysis_run_id) = 1", name="ck_figures_one_origin"),)
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
-    uploaded_document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("uploaded_documents.id"), index=True)
+    uploaded_document_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("uploaded_documents.id"), index=True)
+    analysis_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("analysis_runs.id"), index=True)
     kind: Mapped[str] = mapped_column(String(40))
     title: Mapped[str] = mapped_column(String(200))
     created_by: Mapped[str] = mapped_column(String(100))

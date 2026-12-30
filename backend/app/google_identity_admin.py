@@ -1,4 +1,4 @@
-"""Review identities or apply an approved Google recovery from the deployment shell."""
+"""Review identities, or apply an approved Google recovery or unlink, from the deployment shell."""
 
 import argparse
 import re
@@ -42,19 +42,63 @@ def _link(args: argparse.Namespace, subject: str) -> None:
         )
 
 
+def _unlink(args: argparse.Namespace) -> int:
+    """Remove one wrong link and end the account's sessions. Returns how many Google links the account still has."""
+    with SessionLocal.begin() as db:
+        user = db.get(User, args.user_id, with_for_update=True)
+        identity = db.get(ExternalIdentity, args.identity_id)
+        if user is None or identity is None or identity.user_id != user.id or identity.provider != "google":
+            raise ValueError("The selected account has no such Google link; nothing was changed.")
+        db.delete(identity)
+        user.session_epoch += 1  # whoever signed in through the wrong link is signed out too
+        audit.record(
+            db,
+            actor=f"operator:{args.operator}",
+            action="user.identity_unlinked",
+            payload={"provider": "google", "user_id": str(user.id), "identity_id": str(args.identity_id), "case": args.case},
+        )
+        db.flush()
+        return db.scalar(
+            select(func.count(ExternalIdentity.id)).where(
+                ExternalIdentity.user_id == user.id, ExternalIdentity.provider == "google"
+            )
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("review", help="list account IDs with multiple external identities without changing them")
+    review = commands.add_parser("review", help="list account IDs with multiple external identities without changing them")
+    review.add_argument("--user-id", type=UUID, help="list this account's link IDs and when each was made instead")
     link = commands.add_parser("link", help="apply a verified and approved recovery case")
     link.add_argument("--user-id", type=UUID, required=True)
     link.add_argument("--email", required=True)
     link.add_argument("--operator", type=_reference, required=True)
     link.add_argument("--case", type=_reference, required=True)
+    unlink = commands.add_parser("unlink", help="remove a wrong Google link under an approved case and end the account's sessions")
+    unlink.add_argument("--user-id", type=UUID, required=True)
+    unlink.add_argument("--identity-id", type=UUID, required=True, help="the link ID shown by `review --user-id`")
+    unlink.add_argument("--operator", type=_reference, required=True)
+    unlink.add_argument("--case", type=_reference, required=True)
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "review":
+        if args.command == "review" and args.user_id:
+            with SessionLocal() as db:
+                rows = db.execute(
+                    select(ExternalIdentity.id, ExternalIdentity.provider, ExternalIdentity.created_at)
+                    .where(ExternalIdentity.user_id == args.user_id)
+                    .order_by(ExternalIdentity.created_at, ExternalIdentity.id)
+                )
+                print("LINK_ID PROVIDER LINKED_AT")
+                for identity_id, provider, created_at in rows:
+                    print(identity_id, provider, created_at.isoformat())
+        elif args.command == "unlink":
+            remaining = _unlink(args)
+            print("Google identity unlinked, sessions ended and audited.")
+            if not remaining:
+                print("This account has no Google link left. Link the verified owner's Google account with `link`.")
+        elif args.command == "review":
             count = func.count(ExternalIdentity.id)
             with SessionLocal() as db:
                 rows = db.execute(

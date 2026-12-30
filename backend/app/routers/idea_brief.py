@@ -255,9 +255,9 @@ def _embed_all(embedder, texts: list[str], batch_size: int) -> list[list[float]]
     return vectors
 
 
-@router.get("/semantic-novelty", response_model=SemanticNoveltyRead)
-def get_semantic_novelty(
-    project: Project = Depends(project_access(READ_ROLES)),
+@router.post("/semantic-novelty", response_model=SemanticNoveltyRead)
+def compare_semantic_novelty(
+    project: Project = Depends(project_access(WRITE_ROLES)),
     embedder: OpenAICompatibleEmbeddings = Depends(get_embedder),
     settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
@@ -395,13 +395,13 @@ def _search_services(names: list[str], text: str, limit: int) -> tuple[list[Pape
     return records, services
 
 
-@router.get("/landscape-scan", response_model=LandscapeScanRead)
-def get_landscape_scan(
+@router.post("/landscape-scan/preview", response_model=LandscapeScanRead)
+def preview_landscape_scan(
     query: str = Query(default="", max_length=300),
     limit: int = Query(default=25, ge=1, le=25),
     project: Project = Depends(project_access(WRITE_ROLES)),
 ):
-    """A keyword search through every enabled scholarly connector. Stateless: nothing is stored (POST stores
+    """A keyword search through every enabled scholarly connector. Nothing is stored (POST …/landscape-scan stores
     one so the brief can cite a reproducible scan)."""
     text = query.strip()
     reviews_since = datetime.now(timezone.utc).year - REVIEW_WINDOW_YEARS
@@ -438,7 +438,7 @@ def post_landscape_scan(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Run the same multi-connector search as GET and store it, so the idea brief can cite a reproducible scan.
+    """Run the same multi-connector search as the preview and store it, so the idea brief can cite a reproducible scan.
     Only the query, per-service counts/failures and record ids are kept -- never abstracts or titles."""
     text = query.strip()
     if not text:

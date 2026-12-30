@@ -1,5 +1,6 @@
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import codebook
@@ -49,15 +50,15 @@ def test_an_all_blank_column_is_empty_and_nan_is_not_a_number():
     assert variables["b"]["type"] != "numeric"
 
 
-def test_short_free_text_with_no_repeated_values_is_not_copied_as_levels():
-    v = _by_name(codebook.build(["name"], [["Anna Smith"], ["Bo Li"]]))["name"]
-    assert v["type"] == "text"
-    assert v["distinct_count"] == 2
-    assert "levels" not in v
-
-
-def test_repeated_names_with_spaces_are_never_listed_as_levels():
-    v = _by_name(codebook.build(["name"], [["Anna Smith"], ["Bo Li"], ["Anna Smith"]]))["name"]
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param([["Anna Smith"], ["Bo Li"]], id="no-repeated-values"),
+        pytest.param([["Anna Smith"], ["Bo Li"], ["Anna Smith"]], id="a-repeated-name"),
+    ],
+)
+def test_short_free_text_such_as_names_with_spaces_is_never_listed_as_levels(rows):
+    v = _by_name(codebook.build(["name"], rows))["name"]
     assert v["type"] == "text"
     assert v["distinct_count"] == 2
     assert "levels" not in v

@@ -3,7 +3,9 @@
 Pure: no database, no rendering. A spec is `{"nodes": [...], "edges": [...]}`:
 - node: `{id, label, role, evidence}`; `role` depends on the figure kind;
 - edge: `{from, to, kind, label, evidence}`; `kind` depends on the figure kind;
-- evidence: `[{quote, section}]`, the verbatim passages a node or edge rests on (verified later, M8.6).
+- evidence: `[{quote, section}]`, the verbatim passages a node or edge rests on (verified later, M8.6);
+- a node or edge may also carry `source_ids`, the project sources it cites (M8.15; checked by `figure_sources`). Only a
+  person adds them: the model's schema has no such key. An empty list is dropped, so it does not change the hash.
 
 Ids are kept exactly as the author gave them. Normalization never renumbers them, so a figure's history keeps
 referring to the same nodes. Normalization does not drop an edge whose endpoint is missing: that is a finding
@@ -15,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from typing import Any
 
 CONCEPTUAL_FRAMEWORK = "conceptual_framework"
@@ -28,6 +31,7 @@ MAX_EDGE_LABEL = 40
 MAX_QUOTE = 300
 MAX_SECTION = 200
 MAX_EVIDENCE_PER_ITEM = 5
+MAX_SOURCES_PER_ITEM = 5
 MAX_ID = 40
 
 _ID_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
@@ -45,6 +49,7 @@ _EDGE_KINDS = {
 _NODE_KEYS = frozenset({"id", "label", "role", "evidence"})
 _EDGE_KEYS = frozenset({"from", "to", "kind", "label", "evidence"})
 _EVIDENCE_KEYS = frozenset({"quote", "section"})
+_SOURCES_KEY = "source_ids"
 
 
 class SpecError(ValueError):
@@ -152,7 +157,7 @@ def normalize(spec: Any, kind: str) -> dict[str, Any]:
 
 
 def _node(raw: Any, kind: str) -> dict[str, Any]:
-    _exact_keys(raw, _NODE_KEYS, "node")
+    _exact_keys(raw, _NODE_KEYS, "node", optional=_SOURCES_KEY)
     role = _text(raw["role"], "node role", 40)
     if role not in roles(kind):
         raise SpecError(f"node role {role!r} is not one of {', '.join(roles(kind))}")
@@ -161,11 +166,12 @@ def _node(raw: Any, kind: str) -> dict[str, Any]:
         "label": _text(raw["label"], "node label", MAX_NODE_LABEL),
         "role": role,
         "evidence": _evidence(raw["evidence"]),
+        **_sources(raw),
     }
 
 
 def _edge(raw: Any, kind: str) -> dict[str, Any]:
-    _exact_keys(raw, _EDGE_KEYS, "edge")
+    _exact_keys(raw, _EDGE_KEYS, "edge", optional=_SOURCES_KEY)
     edge_kind = _text(raw["kind"], "edge kind", 40)
     if edge_kind not in edge_kinds(kind):
         raise SpecError(f"edge kind {edge_kind!r} is not one of {', '.join(edge_kinds(kind))}")
@@ -175,12 +181,30 @@ def _edge(raw: Any, kind: str) -> dict[str, Any]:
         "kind": edge_kind,
         "label": _text(raw["label"], "edge label", MAX_EDGE_LABEL, allow_empty=True),
         "evidence": _evidence(raw["evidence"]),
+        **_sources(raw),
     }
 
 
-def _exact_keys(raw: Any, keys: frozenset[str], what: str) -> None:
-    if not isinstance(raw, dict) or set(raw) != keys:
-        raise SpecError(f"each {what} must be an object with exactly the keys {sorted(keys)}")
+def _exact_keys(raw: Any, keys: frozenset[str], what: str, *, optional: str | None = None) -> None:
+    if not isinstance(raw, dict) or set(raw) - {optional} != keys:
+        allowed = f" and optionally {optional!r}" if optional else ""
+        raise SpecError(f"each {what} must be an object with exactly the keys {sorted(keys)}{allowed}")
+
+
+def _sources(raw: dict[str, Any]) -> dict[str, list[str]]:
+    """The element's cited source ids in canonical form, each once, or nothing when it cites none."""
+    values = raw.get(_SOURCES_KEY, [])
+    if not isinstance(values, list):
+        raise SpecError(f"{_SOURCES_KEY} must be a list")
+    ids: dict[str, None] = {}
+    for value in values:
+        try:
+            ids[str(uuid.UUID(value))] = None
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise SpecError(f"{_SOURCES_KEY} must hold source ids, not {value!r}") from exc
+    if len(ids) > MAX_SOURCES_PER_ITEM:
+        raise SpecError(f"an item cites at most {MAX_SOURCES_PER_ITEM} sources")
+    return {_SOURCES_KEY: list(ids)} if ids else {}
 
 
 def _text(value: Any, what: str, limit: int, *, allow_empty: bool = False) -> str:
@@ -239,6 +263,9 @@ def _edge_key(edge: dict[str, Any]) -> str:
 
 def spec_hash(spec: Any, kind: str) -> str:
     """SHA-256 of the canonical JSON of the normalized spec. Equal specs hash equal, whatever their whitespace."""
-    canonical = normalize(spec, kind)
+    return canonical_hash(normalize(spec, kind))
+
+
+def canonical_hash(canonical: dict[str, Any]) -> str:
     payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

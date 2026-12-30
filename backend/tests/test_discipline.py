@@ -96,6 +96,7 @@ def test_a_valid_profile_file_loads(profile_dir):
         (lambda s: s.replace('citation_style = "apa"', 'citation_style = "APA Style"'), "CSL style id"),
         (lambda s: s + 'surprise = "x"\n', "invalid"),
         (lambda s: "this is = = not toml", "invalid"),
+        (lambda s: s + '[figures]\nrules = ["indirect_efect_label"]\n', "unknown figure rule"),
     ],
 )
 def test_a_malformed_profile_is_rejected_when_loaded(profile_dir, mutate, message):

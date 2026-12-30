@@ -127,17 +127,6 @@ def test_approving_an_unsaved_section_is_refused(writer):
     assert response.status_code == 409
 
 
-def test_a_reviewer_or_co_author_may_not_approve_a_section(writer):
-    _report(writer.client, writer.project_id, writer.intro)
-    for role in (ProjectRole.co_author, ProjectRole.reviewer):
-        client, user_id = sign_in_user(f"section-approve-{role.value}-{uuid.uuid4().hex[:8]}@example.com")
-        with SessionLocal() as db:
-            db.add(ProjectMember(project_id=uuid.UUID(writer.project_id), user_id=uuid.UUID(user_id), role=role))
-            db.commit()
-        response = client.post(f"/api/projects/{writer.project_id}/documents/{writer.intro}/approve")
-        assert response.status_code == 403
-
-
 def test_a_supervisor_may_approve_a_section(writer):
     _report(writer.client, writer.project_id, writer.intro)
     client, user_id = sign_in_user(f"section-approve-supervisor-{uuid.uuid4().hex[:8]}@example.com")

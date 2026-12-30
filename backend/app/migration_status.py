@@ -10,14 +10,31 @@ from typing import Any
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from alembic.util import CommandError
-from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstraint, inspect, text
+from sqlalchemy.engine import Connection, Engine
 
 from app.models import Base
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 logger = logging.getLogger(__name__)
+
+# One catalog query each: readiness probes repeat every few seconds, and reflecting ~100 tables one by one is slow.
+_COLUMNS = text("""
+    SELECT c.relname, a.attname
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+    WHERE c.relnamespace = current_schema()::text::regnamespace AND c.relkind IN ('r', 'p')
+      AND a.attnum > 0 AND NOT a.attisdropped
+""")
+_CONSTRAINTS = text("""
+    SELECT c.relname, k.contype::text, k.conname,
+           ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = ANY (k.conkey))
+    FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+    WHERE c.relnamespace = current_schema()::text::regnamespace AND k.contype IN ('p', 'u', 'f', 'c')
+""")
+_CONSTRAINT_KINDS = {PrimaryKeyConstraint: "p", UniqueConstraint: "u", ForeignKeyConstraint: "f"}
+_CONSTRAINT_WORDS = {"p": "primary key", "u": "unique constraint", "f": "foreign key", "c": "check constraint"}
+_NAMED_IN_MESSAGE = 3
 
 
 @cache  # once per process: readiness probes repeat every few seconds
@@ -30,6 +47,38 @@ def _warn_unknown_revision(revision: str) -> None:
 
 def _has_application_tables(inspector: Any) -> bool:
     return Base.metadata.tables.keys() <= set(inspector.get_table_names())
+
+
+@cache
+def _required_schema() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str, str | frozenset[str]]]]:
+    """The columns and constraints the models declare. A check constraint is known by its name; the others by their
+    columns, because a migration may have named them differently."""
+    columns, constraints = set(), set()
+    for table in Base.metadata.tables.values():
+        columns.update((table.name, column.name) for column in table.columns)
+        for constraint in table.constraints:
+            if isinstance(constraint, CheckConstraint):
+                if constraint.name:
+                    constraints.add((table.name, "c", str(constraint.name)))
+            elif kind := _CONSTRAINT_KINDS.get(type(constraint)):
+                constraints.add((table.name, kind, frozenset(column.name for column in constraint.columns)))
+    return frozenset(columns), frozenset(constraints)
+
+
+def _missing_parts(connection: Connection) -> list[str]:
+    """The declared columns and constraints the database lacks, as short descriptions."""
+    columns, constraints = _required_schema()
+    missing = [f"{table}.{column}" for table, column in sorted(columns - {(row[0], row[1]) for row in connection.execute(_COLUMNS)})]
+    if missing:
+        return missing  # their constraints are missing too; naming the columns is enough
+    present = {
+        (table, kind, name if kind == "c" else frozenset(keys))
+        for table, kind, name, keys in connection.execute(_CONSTRAINTS)
+    }
+    return sorted(
+        f"{_CONSTRAINT_WORDS[kind]} on {table} ({key if isinstance(key, str) else ', '.join(sorted(key))})"
+        for table, kind, key in constraints - present
+    )
 
 
 def script_directory() -> ScriptDirectory:
@@ -82,7 +131,14 @@ def database_migration_status(engine: Engine, *, allow_unversioned: bool = False
                     "message": f"database is {behind} migration(s) behind the code; run `alembic upgrade head`.",
                 }
 
-        # A version stamp alone doesn't prove that any application tables exist.
+        # A version stamp alone doesn't prove that the tables, columns and constraints of that revision exist.
         if not _has_application_tables(inspector):
             return {"message": "database is missing application tables; verify schema initialization and migration history."}
+        if missing := _missing_parts(connection):
+            named = "; ".join(missing[:_NAMED_IN_MESSAGE])
+            more = f"; and {len(missing) - _NAMED_IN_MESSAGE} more" if len(missing) > _NAMED_IN_MESSAGE else ""
+            return {
+                "message": f"database lacks parts of the schema its revision should have ({named}{more}); "
+                "verify the migration history or restore a complete backup.",
+            }
     return None

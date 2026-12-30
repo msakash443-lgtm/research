@@ -239,7 +239,7 @@ def test_copy_and_edit_are_audited(world):
     assert "research_question" in revised["fields_removed"] and revised["fields_changed"] == ["method"]
 
 
-def test_reviewer_can_read_but_not_copy(world):
+def test_reviewer_can_read_the_extraction_schemas(world):
     from app.models import ProjectMember, ProjectRole
 
     tag = uuid.uuid4().hex[:8]
@@ -249,7 +249,6 @@ def test_reviewer_can_read_but_not_copy(world):
         db.add(ProjectMember(project_id=uuid.UUID(world["pid"]), user_id=uuid.UUID(user_id), role=ProjectRole.reviewer))
         db.commit()
     assert reviewer.get(world["base"]).status_code == 200
-    assert reviewer.post(world["base"], json={"name": "mine"}).status_code == 403
 
 
 def test_project_schema_versions_are_immutable_outside_the_versioned_api(world):

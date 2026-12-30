@@ -268,6 +268,26 @@ class MemberInvite(BaseModel):
     role: ProjectRole
 
 
+class PendingInvitationRead(BaseModel):
+    """An unanswered invitation, as the project's owners see it. It says nothing about whether the address has an account."""
+
+    id: uuid.UUID
+    email: str
+    role: ProjectRole
+    created_at: datetime
+
+
+class MyInvitationRead(BaseModel):
+    """An unanswered invitation, as the person it is addressed to sees it."""
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_title: str
+    role: ProjectRole
+    invited_by: str | None
+    created_at: datetime
+
+
 class MemberRead(BaseModel):
     user_id: uuid.UUID
     email: str
