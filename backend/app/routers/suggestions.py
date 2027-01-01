@@ -156,6 +156,9 @@ def _run(db: Session, action):
     except suggestion_store.NoProducer as error:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
+    except suggestion_store.ProducerRefused as error:
+        db.rollback()
+        raise HTTPException(error.status_code, {"code": error.code, "message": error.message}) from None
     except ValueError as error:
         db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
@@ -166,13 +169,17 @@ def list_suggestions(
     show_discarded: bool = False,
     target_kind: str | None = Query(default=None, max_length=40),
     target_id: str | None = Query(default=None, max_length=64),
+    parent_id: uuid.UUID | None = None,
     project: Project = Depends(project_access(READ_ROLES)),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     # Newest first. The page limit counts what is shown, so a pile of discarded or superseded suggestions cannot push
     # a pending one out of the page; hidden rows are skipped as they are met, and the walk stops at a full page.
+    # `parent_id` lists the answers that replaced or continued one suggestion, so a thread can be followed step by step.
     query = _query(project, target_kind, target_id).order_by(AiSuggestion.created_at.desc(), AiSuggestion.id)
+    if parent_id is not None:
+        query = query.where(AiSuggestion.parent_id == parent_id)
     shown = []
     # A screening suggestion is withheld until this person has decided the source themselves (X.224).
     for row in screening_suggestions.visible_to(db, project, audit.user_actor(user), list(db.scalars(query))):

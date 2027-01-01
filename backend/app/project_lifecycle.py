@@ -38,6 +38,7 @@ from app.models import (
     ClaimEvidence,
     Document,
     DocumentVersion,
+    FigureApproval,
     FigureCheck,
     FigureVersion,
     InterpretationFinding,
@@ -79,6 +80,7 @@ _DIRECT_APPEND_ONLY_TABLES: dict[str, type] = {
     "interpretation_reviews": InterpretationReview,
     "figure_versions": FigureVersion,
     "figure_checks": FigureCheck,
+    "figure_approvals": FigureApproval,
     "own_paper_lookups": OwnPaperLookup,
     "section_approvals": SectionApproval,
 }

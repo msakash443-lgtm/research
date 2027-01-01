@@ -93,6 +93,10 @@
     "eval": "none",
     "reason": "Corrected spec for a figure version that fails its deterministic checks (M8.7). No gold dataset type exists; the corrected spec is stored as a pending suggestion only when the checks report no ERROR finding, and nothing is auto-accepted."
   },
+  "figure_edit@1": {
+    "eval": "none",
+    "reason": "One change to a figure, described by the researcher (M8.11). No gold dataset type exists; the changed spec is stored as a pending suggestion only when every quote is in the paper and the checks report no ERROR finding, and nothing is auto-accepted."
+  },
   "figure_conceptual_framework@1": {
     "eval": "none",
     "reason": "Conceptual-framework spec proposed from an uploaded paper (M8.4). No gold dataset type exists; the reply is stored only if it normalizes as a spec, does not leak the prompt, and every evidence quote appears in the paper's own text."

@@ -31,6 +31,8 @@ pytest -q -n0 -o addopts=""
 
 `test_restore_check.py` makes and restores a real backup, so it needs `pg_dump` and `pg_restore` of the same major version as the test server. Older ones refuse to make the backup, and `pg_restore` 17 or newer fails on a PostgreSQL 16 server (`unrecognized configuration parameter "transaction_timeout"`). They are found on `PATH` or in the standard Windows install folder. Without them the test is skipped locally and fails in CI.
 
+Tests marked `requires_graphviz` draw figures with the real Graphviz `dot`, found on `PATH` or at `GRAPHVIZ_DOT_PATH`. Without it they are skipped locally and fail in CI, which installs it.
+
 ## Test tiers
 
 Focused feedback (requires the disposable PostgreSQL server):
@@ -106,4 +108,5 @@ Do not alter an applied migration. Every new migration needs `upgrade()` and `do
 - Local application PostgreSQL setup: [`LOCAL_POSTGRES_MIGRATION.md`](LOCAL_POSTGRES_MIGRATION.md)
 - CI definition: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - Work Log check: CI fails when a change removes or edits a Work Log row that `main` has. It also fails when an archived row is copied back into `plan.md`. Moving rows with `scripts/plan_archive.py` is allowed; correct a row by adding a new one. After committing, check locally with `python scripts/check_work_log.py origin/main`.
+- Traceability check: CI fails when `docs/traceability.md` names a task that is in neither `plan.md` nor `docs/plan-archive/tasks-done.md`, or a test file that does not exist. Name test files by file name or by their path from the repository root; `*` patterns work. Run `python scripts/traceability_check.py` locally. Orphan requirement IDs and an outdated snapshot line only warn (X.253).
 - Test harness: [`backend/tests/conftest.py`](../backend/tests/conftest.py)

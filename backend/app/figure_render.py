@@ -3,6 +3,7 @@
 `to_dot` turns a normalized spec into DOT source; every label is escaped, so no text from a document or a model
 can change the graph's structure. `render_svg` runs `dot -Tsvg` once, with no shell, DOT on stdin, and a time
 limit. `check_svg` rejects output that carries script, event-handler attributes or links outside the document.
+`render_layout` runs `dot -Tjson` the same way: the same drawing as data, to measure (M8.20).
 
 Failure is always an exception: a missing `dot` raises `RendererUnavailable`; a crash, a timeout or unsafe output
 raises `RenderFailed`. Nothing here draws a placeholder.
@@ -10,10 +11,12 @@ raises `RenderFailed`. Nothing here draws a placeholder.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import textwrap
 from collections.abc import Sequence
+from typing import Any
 
 from app import figure_spec
 
@@ -111,11 +114,10 @@ def to_dot(
     return "\n".join(lines) + "\n"
 
 
-def render_svg(dot: str, *, dot_path: str, timeout_seconds: float) -> bytes:
-    """Run `dot -Tsvg` on `dot` and return the checked SVG bytes."""
+def _run_dot(output: str, dot: str, dot_path: str, timeout_seconds: float) -> bytes:
     try:
         completed = subprocess.run(
-            [dot_path, "-Tsvg"],
+            [dot_path, f"-T{output}"],
             input=dot.encode("utf-8"),
             capture_output=True,
             timeout=timeout_seconds,
@@ -127,7 +129,20 @@ def render_svg(dot: str, *, dot_path: str, timeout_seconds: float) -> bytes:
         raise RenderFailed(f"Graphviz did not finish within {timeout_seconds} seconds") from exc
     if completed.returncode != 0:
         raise RenderFailed(f"Graphviz exited with status {completed.returncode}")
-    return check_svg(completed.stdout)
+    return completed.stdout
+
+
+def render_svg(dot: str, *, dot_path: str, timeout_seconds: float) -> bytes:
+    """Run `dot -Tsvg` on `dot` and return the checked SVG bytes."""
+    return check_svg(_run_dot("svg", dot, dot_path, timeout_seconds))
+
+
+def render_layout(dot: str, *, dot_path: str, timeout_seconds: float) -> dict[str, Any]:
+    """Run `dot -Tjson` on `dot`: where everything is drawn, and in which colours."""
+    try:
+        return json.loads(_run_dot("json", dot, dot_path, timeout_seconds))
+    except ValueError as exc:
+        raise RenderFailed("Graphviz did not return its layout as JSON") from exc
 
 
 def svg_width_mm(svg: bytes) -> float:

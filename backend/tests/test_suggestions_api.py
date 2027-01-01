@@ -171,7 +171,7 @@ def test_the_list_says_whether_ask_again_has_a_producer_for_the_suggestion_kind(
     _suggest(p)
     [row] = client.get(_url(p)).json()
     assert row["can_ask_again"] is False  # no producer registered for "demo" (X.98)
-    monkeypatch.setitem(suggestion_store.PRODUCERS, "demo", lambda db, previous, fenced: None)
+    monkeypatch.setitem(suggestion_store.PRODUCERS, "demo", lambda db, previous, fenced, actor: None)
     [row] = client.get(_url(p)).json()
     assert row["can_ask_again"] is True
 
@@ -179,7 +179,7 @@ def test_the_list_says_whether_ask_again_has_a_producer_for_the_suggestion_kind(
 def test_ask_again_replaces_the_suggestion_and_sends_the_guidance_fenced_as_untrusted(monkeypatch):
     seen = []
 
-    def producer(db, previous, fenced):
+    def producer(db, previous, fenced, actor):
         seen.append(fenced)
         return Produced(content="Shorter wording", model_id="model-y", prompt_version="prompt-8", producing_agent="demo-agent", confidence=0.7)
 

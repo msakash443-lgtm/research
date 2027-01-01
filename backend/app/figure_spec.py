@@ -242,6 +242,12 @@ def _evidence(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def element_ids(spec: dict[str, Any]) -> list[str]:
+    """What a comment or an AI label can name: each node by its id, each edge as `edge:<position>`, which keeps two
+    relations between the same nodes apart (`:` cannot occur in a node id). A statistical chart has none."""
+    return [node["id"] for node in spec.get("nodes", [])] + [f"edge:{index}" for index, _ in enumerate(spec.get("edges", []))]
+
+
 def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
     """What changed between two normalized specs, by node id and by edge key. Lists are sorted."""
     old_nodes = {node["id"]: node for node in before["nodes"]}

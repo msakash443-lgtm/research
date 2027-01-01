@@ -25,7 +25,7 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 | 5.1.1 | REQ-5.1.1a Cluster/de-dup ideas; extract constructs & contexts | M4.7.c, X.189 | `GET /api/projects/{id}/idea-brief` (`clusters`, `constructs`, `duplicate_ideas`) | `test_idea_clustering.py`, `test_idea_brief.py` | `[?]` (lexical clusters; contexts extracted by `idea_clustering.extract_contexts`, X.189 built 2026-11-09, needs review) |
 | 5.1.2 | REQ-5.1.2a Rapid landscape scan | M4.7.a, M4.7.d, X.189 | `POST /api/projects/{id}/idea-brief/landscape-scan/preview?query=&limit=` (nothing stored); `POST …/idea-brief/landscape-scan` (stores `LandscapeScanRun`, registers artifact) | `test_landscape_scan.py`, live OpenAlex connector check | `[?]` (X.189 built 2026-11-09: per-service status, stored runs; route-level live evidence and globally top-cited ordering remain open) |
 | 5.1.3 | REQ-5.1.3a Novelty heuristic **with visible comparators**; feasibility checklist | M4.7, M4.7.b | `GET/PUT /api/projects/{id}/idea-brief`; `POST …/idea-brief/semantic-novelty` (M4.7.b: embedding cosine, per-request, nothing stored, `model_id` recorded) | `test_idea_scoping.py`, `test_idea_brief.py`, `test_semantic_novelty.py`, `test_semantic_novelty_api.py`, `test_role_matrix.py` | `[?]` (lexical and semantic comparators built; semantic one needs EMBEDDING_MODEL and independent review) |
-| 5.1 in | REQ-5.1a Free-text idea/voice-note capture, scoping notes (design: `docs/researcher-workspace-design.md`) | X.31.1–X.31.2, X.31.17 | `POST/GET/PATCH /api/notes`, capture dialog; triage: `POST /api/notes/{id}/file`, `…/promote`, `GET …/suggestions`, `GET /api/projects/{id}/context?kind=`; inbox and decision-log screen (`#/inbox`, `web/js/inbox.js`) | `test_notes.py`, `test_note_guard.py`, `test_notes_triage.py`, `test_note_suggest.py`, `web/js/test/inboxLogic.test.mjs` | X.31.1 `[?]` (quick capture built); X.31.2.a `[?]` (triage backend); X.31.2.1 `[?]` (inbox and decision-log screen built ahead of the wireframe walkthrough, rule 32 override); X.31.17 `[ ]` |
+| 5.1 in | REQ-5.1a Free-text idea/voice-note capture, scoping notes (design: `docs/researcher-workspace-design.md`) | X.31.1–X.31.2, X.31.17 | `POST/GET/PATCH /api/notes`, capture dialog; triage: `POST /api/notes/{id}/file`, `…/promote`, `GET …/suggestions`, `GET /api/projects/{id}/context?kind=`; inbox and decision-log screen (`#/inbox`, `web/js/inbox.js`) | `test_notes.py`, `test_note_guard.py`, `test_notes_triage.py`, `test_note_suggest.py`, `inboxLogic.test.mjs` | X.31.1 `[?]` (quick capture built); X.31.2.a `[?]` (triage backend); X.31.2.1 `[?]` (inbox and decision-log screen built ahead of the wireframe walkthrough, rule 32 override); X.31.17 `[ ]` |
 | 5.1 out | REQ-5.1b One-page idea brief | M4.7, M4.7.a | `GET/PUT /api/projects/{id}/idea-brief` and landscape scan | `test_idea_brief.py`, `test_landscape_scan.py` | `[?]` (brief built; landscape snapshot remains pending M4.7.a/d closure) |
 | 5.1 gate | REQ-5.1c G1 approve topic direction | M4.7, M0.5.2–M0.5.4 | `ready_for_g1` on the idea-brief GET (readiness only; approval stays in the gates list) | `test_idea_brief.py` | `[ ]` (readiness built; G1 approval unchanged) |
 | 5.1 / 5.5 / 5.6 design | REQ-5.1d Scope and Gaps & questions workflow wireframe; scholar walkthrough required before X.188 | X.187 | `docs/wireframes/strategy.html`; findings in `docs/wireframes/README.md` | No code test applies (design artifact) | `[x]` wireframe browser-checked; owner approved as is 2026-11-09; Q1–Q7 unanswered |
@@ -71,9 +71,9 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 ### §5.5 Synthesis, constructs and gaps
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
 |---|---|---|---|---|---|
-| 5.5.1 | REQ-5.5.1a Thematic clustering, editable labels | M3.8.1 | `app/thematic_clusters.py`, `routers/clusters.py` | `tests/test_thematic_clusters.py` | `[x]` (independently reviewed; API only; UI waits on a wireframe) |
+| 5.5.1 | REQ-5.5.1a Thematic clustering, editable labels | M3.8.1 | `app/thematic_clusters.py`, `routers/clusters.py` | `test_thematic_clusters.py` | `[x]` (independently reviewed; API only; UI waits on a wireframe) |
 | 5.5.2–3 | REQ-5.5.2a Construct inventory (jingle-jangle); theory map | M3.7.1 | `GET/POST /api/projects/{id}/constructs`; `GET/POST /api/projects/{id}/theories` | `test_constructs.py`, `test_role_matrix.py` | `[x]` (independently reviewed; project-scoped theory/construct links are database-enforced) |
-| 5.5.4 | REQ-5.5.4a Method/context matrices | M3.8.2, X.299.1 | `app/coverage_matrix.py`, `routers/coverage.py` | `tests/test_coverage_matrix.py` | `[x]` (independently reviewed; API only; UI waits on a wireframe) |
+| 5.5.4 | REQ-5.5.4a Method/context matrices | M3.8.2, X.299.1 | `app/coverage_matrix.py`, `routers/coverage.py` | `test_coverage_matrix.py` | `[x]` (independently reviewed; API only; UI waits on a wireframe) |
 | 5.5.5 | REQ-5.5.5a Gap miner, ≥ 2 supporting papers | M3.9.1–M3.9.2 | `GET/POST/PATCH /api/projects/{id}/gaps` | `test_gaps.py`, `test_role_matrix.py` | `[x]` (independently approved; evidence and future-research provenance are project-scoped) |
 | 5.5.6 | REQ-5.5.6a Bibliometric views/exports | M3.12, M3.12.1 | `GET/PUT /api/projects/{id}/bibliometrics/inputs/{source_id}`; `GET …/networks`, `…/publication-trends`, `…/export/vosviewer/{kind}.zip`, `…/export/citespace.csv` | `test_bibliometric_networks.py`, `test_bibliometrics.py`, `test_role_matrix.py` | `[?]` (persisted project-scoped source inputs; independent re-review and a green full suite pending) |
 | 5.5 gate | REQ-5.5a G5 curate gaps | M3.9.3 | Existing gate API plus gap curation route | `test_gaps.py`, `test_role_matrix.py` | `[ ]` (human approval required; never auto-approved) |
@@ -86,7 +86,7 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 | 5.6.1 | REQ-5.6.1a Human-owned RQ/hypothesis drafts linked to selected gaps; transparent advisory FINER critique | M4.1 | `GET/POST/PATCH /api/projects/{id}/research-questions`; `GET …/research-questions/{id}/finer`; `GET/POST/PATCH /api/projects/{id}/hypotheses` | `test_research_questions.py`, `test_role_matrix.py` | `[x]` (focused 243 passed; full pytest 3072 passed, 13 skipped, 9 warnings) |
 | 5.6.2–4 | REQ-5.6.2a Conceptual model, diagram, construct–measure check | M4.2, M4.2.1 | conceptual-model API | `test_conceptual_model.py`, role/lookup tests | `[x]` (independently accepted; API-only, no UI by design) |
 | 5.6 gate | REQ-5.6a G6 approve RQs, hypotheses, model | M4.8 | gate/stage APIs; EC-8.2 checks linked RQs/hypotheses and selected gaps | `test_exit_conditions.py`, `test_gate_required_conditions.py`, `test_guidance.py` | `[x]` condition implemented and audited Recommended override path verified; human G6 approval remains a gate action |
-| 5.6.3 (render) | REQ-5.6.3a Conceptual framework from an uploaded manuscript, rendered and exported as SVG | M8.3, M8.4, M8.8, M8.10, M8.15, M8.16 | `/api/projects/{id}/figures…`; Figures screen | `test_figures.py`, `test_figure_render.py`, `test_figure_export.py`, `test_figure_checks.py`, `test_figure_sources.py`, `figuresLogic.test.mjs` | `[?]` |
+| 5.6.3 (render) | REQ-5.6.3a Conceptual framework from an uploaded manuscript, rendered and exported as SVG | M8.3, M8.4, M8.8, M8.10, M8.11, M8.15, M8.16, M8.20, X.341 | `/api/projects/{id}/figures…`; Figures screen; changes by instruction `…/edit-requests`; `…/quality` | `test_figures.py`, `test_figure_render.py`, `test_figure_export.py`, `test_figure_checks.py`, `test_figure_sources.py`, `test_figure_edit.py`, `test_figure_quality.py`, `figuresLogic.test.mjs` | `[?]` |
 
 ### §5.7 Design and ethics
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
@@ -101,8 +101,8 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 |---|---|---|---|---|---|
 | 5.8.1–2 | REQ-5.8.1a Survey deploy/ingest; response-quality monitoring | M5.2, M5.1 | Google Forms import and rule-based quality endpoints | `test_survey_google_forms.py`, `test_response_quality.py`, `test_survey_api.py`, role tests | M5.2 `[?]` (pagination safety verified; live Google API/token refresh unverified); X.289 `[?]` (form-to-project binding and G7 check) |
 | 5.8.3 | REQ-5.8.3a Logged reversible cleaning; immutable raw data | M5.1 | dataset version/content/clean routes | `test_datasets.py`, `test_role_matrix.py` | `[x]` ingestion/cleaning verified; API-level immutability and Q4 participant-analysis limitation remain documented |
-| 5.8.4 | REQ-5.8.4a Anonymisation; codebook auto-generation | M5.6, M5.7 | pseudonymisation/codebook endpoints | dataset/codebook/role tests | M5.6 `[?]` local-model participant path absent; M5.7.2 `[x]` codebook accepted |
-| 5.8.5 | REQ-5.8.5a Qualitative transcription, anonymisation, storage | M5.7 | transcript anonymisation endpoint | transcript/role tests | M5.7.3 `[x]` anonymisation accepted; M5.7.4 `[!]` no approved speech-to-text service |
+| 5.8.4 | REQ-5.8.4a Anonymisation; codebook auto-generation | M5.6, M5.7.2 | pseudonymisation/codebook endpoints | dataset/codebook/role tests | M5.6 `[?]` local-model participant path absent; M5.7.2 `[x]` codebook accepted |
+| 5.8.5 | REQ-5.8.5a Qualitative transcription, anonymisation, storage | M5.7.3, M5.7.4 | transcript anonymisation endpoint | transcript/role tests | M5.7.3 `[x]` anonymisation accepted; M5.7.4 `[!]` no approved speech-to-text service |
 | 5.8 gate | REQ-5.8a Approve exclusion rules before applying; never silently drop cases | M5.7.1 | exclusion-rule propose/approve/apply endpoints | `test_exclusion_rules.py`, role tests | `[x]` approval/hash/dataset binding and no-silent-drop behavior verified |
 
 ### §5.9 Analysis
@@ -142,17 +142,17 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 |---|---|---|---|---|---|
 | 5.12.1 | REQ-5.12.1a Simulated reviewer personas | M7.1 | — | — | `[ ]` |
 | 5.12.2 | REQ-5.12.2a Consistency checker | M7.2 | — | — | `[ ]` |
-| 5.12.3 | REQ-5.12.3a Real-review issue tracker, response letter, redline | M7.3 | — | — | `[ ]` |
+| 5.12.3 | REQ-5.12.3a Real-review issue tracker, response letter, redline | M7.3, M8.19 | figure comments and approvals: `/api/projects/{id}/figures/{id}/comments`, `…/approvals` (API only) | `test_figure_reviews.py`, `test_migration_figure_reviews.py` | `[ ]` M7.3; `[?]` M8.19 built, independent review pending |
 
 ### §5.13 Venue, submission and tracking
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
 |---|---|---|---|---|---|
 | 5.13.1–2 | REQ-5.13.1a Journal matcher; predatory screening | M7.4 | — | — | `[ ]` |
 | 5.13.3 | REQ-5.13.3a **Format to author guidelines** | M7.6 *(new)* | — | — | `[ ]` |
-| 5.13.4 | REQ-5.13.4a Submission tracker, reminders, calendar | M7.5 | — | — | `[ ]` |
-| 5.13.5 | REQ-5.13.5a Post-acceptance (ORCID, preprint, Zenodo/OSF); **CFP alerts** | M7.5, M7.6 *(new)* | — | — | `[ ]` |
-| 5.13 gate | REQ-5.13a G11 final sign-off | M7.5 | — | — | `[ ]` |
-| 5.13.3 (figure presets) | REQ-5.13.3b Journal figure presets checked with `check_figure_specs` | M8.18 | `…/export.svg?preset=&column=` | `test_journal_presets.py` | `[?]` built; independent review pending. No screen yet (X.340) |
+| 5.13.4 | REQ-5.13.4a Submission tracker, reminders, calendar | M7.5.1 | `/api/projects/{id}/submissions…` | `test_submissions.py` | M7.5.1 `[x]` (storage, status routes, G11 enforcement); no task covers the calendar |
+| 5.13.5 | REQ-5.13.5a Post-acceptance (ORCID, preprint, Zenodo/OSF); **CFP alerts** | M7.6, M7.6.3 | — | `test_cfp_alerts.py` | M7.6.3 `[x]` (CFP alerts); `[ ]` ORCID, preprint and Zenodo/OSF have no task |
+| 5.13 gate | REQ-5.13a G11 final sign-off | M7.5.1 | `POST …/submissions/{id}/transition` | `test_submissions.py` | `[x]` (M7.5.1) |
+| 5.13.3 (figure presets) | REQ-5.13.3b Journal figure presets checked with `check_figure_specs` | M8.18, M8.20 | `…/export.svg?preset=&column=`, `…/quality?preset=&column=` | `test_journal_presets.py`, `test_figure_quality.py` | `[?]` built; independent review pending. No screen yet (X.340) |
 
 ---
 
@@ -197,7 +197,7 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 | G8 | REQ-8h Before analysis | M5.3 | ″ | — | `[ ]` |
 | G9 | REQ-8i After analysis | M6.9 *(new)* | ″ | — | `[ ]` |
 | G10 | REQ-8j Per manuscript section | M6.11 | ″; plus per-section `POST …/documents/{doc}/approve` | `test_section_approval.py` | `[?]` (built 2026-10-19, needs review) |
-| G11 | REQ-8k Before submission | M7.5 | ″ | — | `[ ]` |
+| G11 | REQ-8k Before submission | M7.5.1 | ″ | `test_submissions.py` | `[x]` (M7.5.1) |
 | all | REQ-8l Who may approve (role matrix) | M0.3.2, M0.3.4 | `project_access` role sets | `test_project_access.py`, `test_role_matrix.py` | `[x]` (human sign-off X.30 "Access control" area **approved 2026-10-09**) |
 | all | REQ-8m Gates decided in order; reopen before the stage is reached | M0.5.10, M0.5.11, M0.5.13 | `decide_gate` 409 with `waiting_for`; `POST …/gates/{code}/reopen` | `test_gate_reopen.py` | `[x]` (M0.5.10, M0.5.11, M0.5.13 all closed) |
 
@@ -209,13 +209,13 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 | §9 | REQ-9d Authorship / CRediT; AI never an author; authorship ledger (who typed/dictated/pasted/AI-accepted each span) | M6.6 (built 2026-10-18: `app/credit.py`, the 14-term CRediT taxonomy, `ProjectMember.credit_roles`); authorship ledger covered by X.31.8–X.31.9, X.31.11 (append-only `authorship_events`, design doc); X.226 (built 2026-11-19: CRediT editor on the Team step, and a separate responsibility matrix, `app/responsibilities.py`, that never grants access or CRediT roles) | `GET …/manuscript/credit`, `PUT …/manuscript/credit/{member_id}`, `GET …/responsibilities`, `PUT …/responsibilities/{area}` (X.226); `POST …/documents/{id}/versions`, `GET …/versions`, `GET …/versions/{n}`, `POST …/versions/{n}/restore`, `GET …/ledger` (X.31.9) | `test_credit.py`, `test_responsibilities.py`, `test_manuscript_export.py`, `test_ledger.py`, `test_documents.py`, `test_ledger_guard.py` (X.31.8–X.31.9); X.31.11 not built | `[~]` |
 | §9 | REQ-9e Copyright: store full text only where licensed | M2.7.1, M1.3.4, M1.4.8 | — | `test_oa_fetch.py`, `test_arxiv_fulltext.py` | `[x]` (M1.4.8 independently reviewed 2026-10-10) |
 | §9 | REQ-9f Participant protection (consent, anonymisation, retention) | M4.5, M5.6, X.4 | — | — | `[ ]` |
-| §9 | REQ-9g Reporting-guideline checklists | X.11, X.11.1 | `GET …/prisma/checklist` | `test_reporting_checklists.py`, `test_role_matrix.py` | `[?]` X.11.1 `[x]`: source-linked canonical items and authoritative DOI/URL for all ten known guidelines; focused 299 passed and full serial 3527 passed. X.11 remains open until the checklist is attached to an export or UI surface. |
+| §9 | REQ-9g Reporting-guideline checklists | X.11.1 | `GET …/prisma/checklist` | `test_reporting_checklists.py`, `test_role_matrix.py` | `[?]` X.11.1 `[x]`: source-linked canonical items and authoritative DOI/URL for all ten known guidelines; focused 299 passed and full serial 3527 passed. No task covers attaching the checklist to an export or a screen. |
 | §9 | REQ-9h One-click reproducibility package | X.8.1 | — | `test_replication_export.py` | `[?]` |
 
 ### §10 Non-functional
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
 |---|---|---|---|---|---|
-| §10 | REQ-10c Reliability (idempotent, resumable, no loss) | M0.2.1, M0.6.2, M0.6.4 | — | `test_worker_reaper.py` | `[?]` / `[ ]` |
+| §10 | REQ-10c Reliability (idempotent, resumable, no loss) | M0.2.1, M0.6.2, M0.6.4 | — | `test_task_queue.py`, `test_task_queue_postgres.py`, `test_task_fences.py` | `[x]` |
 | §10 | REQ-10d Security (roles, encryption, secrets) | M0.3.1–M0.3.5, X.4, X.339 (invitations); existing sign-in (`/api/auth/*`) | — | `test_auth.py`, `test_project_access.py`, `test_role_matrix.py`, `test_project_members*.py`, `test_dashboard.py` (body limit) | `[?]` / `[ ]` |
 | §10 | REQ-10e Auditability (immutable, exportable) | M0.4.1–M0.4.5 | — | `test_audit_*.py` | `[?]` |
 | §10 | REQ-10f **Performance** (screening reference 113.8 abstracts/h local Ollama, re-scoped 2026-10-21; 500 papers indexed < 1 h) | X.19 | — | `backend/tests/test_performance_benchmark.py` (app overhead < 1% of the 31.6 s/abstract reference; model latency itself not measured in tests; the source benchmark report `X.19-real-model-benchmark-2026-10-19.md` was deleted 2026-11-21) | `[?]` |
@@ -237,13 +237,13 @@ names the ones it delivers in its `req:` field. `REQ-N1`–`REQ-N5` are the demo
 ### §13 Acceptance criteria (project definition of done)
 | Spec | Requirement | Tasks | Screen / endpoint | Tests | Status |
 |---|---|---|---|---|---|
-| 13.1 | REQ-13.1a Idea → verified evidence table + ranked gaps, full search log, PRISMA | M3.13.1, X.16 | — | — | `[x]` (independently reviewed API acceptance test in `test_m3_exit.py`) |
+| 13.1 | REQ-13.1a Idea → verified evidence table + ranked gaps, full search log, PRISMA | M3.13.1, X.16 | — | `test_m3_exit.py` | `[x]` (independently reviewed API acceptance test in `test_m3_exit.py`) |
 | 13.2 | REQ-13.2a Every citation resolves; unverifiable can't be exported | M1.10.3, M6.4 | — | — | `[ ]` (research-run answers are blocked and audited; export not built) |
 | 13.3 | REQ-13.3a Every number traceable to an analysis run | M6.3, M5.3 | — | — | `[ ]` |
 | 13.4 | REQ-13.4a Every AI artifact shows who/what/when/model + approval | M0.4, M0.8.1, **X.17**, X.38 | — | — | `[x]` data (M0.4, M0.8.1 closed), `[?]` UI (X.17 badge, awaiting review); research answers still have no approval step (X.38, open) |
-| 13.5 | REQ-13.5a Re-enter any stage; downstream flagged stale | M0.5.5 | — | — | `[x]` (owner-only; human-confirmed 2026-10-09 via X.30; `test_reentry.py`) |
+| 13.5 | REQ-13.5a Re-enter any stage; downstream flagged stale | M0.5.5 | — | `test_reentry.py` | `[x]` (owner-only; human-confirmed 2026-10-09 via X.30; `test_reentry.py`) |
 | 13.6 | REQ-13.6a One-action audit/replication package | X.8.1 | — | — | `[?]` (`GET …/export/replication`) |
-| §13 | REQ-13a Automated acceptance suite | X.10 | — | — | `[ ]` |
+| §13 | REQ-13a Automated acceptance suite; requirements traced to tasks and tests | X.10, X.249–X.253 | `scripts/traceability_check.py`, CI | `test_traceability.py`, `test_traceability_check.py` | `[ ]` X.10; `[?]` X.249–X.252 built, independent review pending |
 
 ---
 

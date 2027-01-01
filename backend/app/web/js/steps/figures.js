@@ -314,7 +314,7 @@ function proposals(ctx, detail, draw) {
         const findings = el("div", { children: [note("Checking the quotes…")] });
         const changes = changeLines(proposal);
         holder.replaceChildren(
-          ...(proposal.base_number ? [note(`Corrects version ${proposal.base_number}.`)] : []),
+          ...(proposal.base_number ? [note(`${proposal.action === "edit" ? "Changes" : "Corrects"} version ${proposal.base_number}.`)] : []),
           preview(ctx, `${path}/preview.svg`, spec),
           ...(changes.length ? [el("ul", { children: changes.map((text) => el("li", { className: "small", text })) })] : []),
           el("h4", { text: "Findings" }), findings, evidenceList(spec),

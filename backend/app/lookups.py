@@ -8,7 +8,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Document, Project, Source
+from app import figure_store
+from app.config import get_settings
+from app.models import Document, Figure, FigureVersion, Project, Source
 
 
 def project_document_or_404(db: Session, project: Project, document_id: uuid.UUID) -> Document:
@@ -24,3 +26,22 @@ def live_source_or_404(db: Session, project: Project, source_id: uuid.UUID) -> S
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
     return source
+
+
+def require_figures_enabled() -> None:
+    if not get_settings().research_figures_enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Research figures are not enabled")
+
+
+def figure_or_404(db: Session, project: Project, figure_id: uuid.UUID) -> Figure:
+    figure = figure_store.get_figure(db, project.id, figure_id)
+    if figure is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Figure not found")
+    return figure
+
+
+def figure_version_or_404(db: Session, figure: Figure, number: int) -> FigureVersion:
+    version = figure_store.version_by_number(db, figure, number)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Figure version not found")
+    return version

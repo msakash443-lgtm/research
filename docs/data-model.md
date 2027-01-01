@@ -116,6 +116,8 @@ This document describes the live SQLAlchemy model in [`backend/app/models.py`](.
 | `figures` / `Figure` | `id`, `project_id`, `uploaded_document_id`, `analysis_run_id`, `kind`, `title`, `created_by` | FKs project, and exactly one of uploaded document (framework, flowchart) or analysis run (statistical chart, M8.12); versions contain figure content. |
 | `figure_versions` / `FigureVersion` | `id`, `project_id`, `figure_id`, `number`, `spec_json`, `spec_hash`, `origin`, `suggestion_id`, `model_id`, `prompt_version`, `created_by`, `created_at` | FKs project/figure/optional suggestion; unique `(figure_id, number)`; append-only. |
 | `figure_checks` / `FigureCheck` | `id`, `project_id`, `figure_version_id`, `status`, `reason`, `labels_json`, `model_id`, `prompt_version`, `created_by`, `created_at` | FK project/figure version; append-only AI check. |
+| `figure_comments` / `FigureComment` | `id`, `project_id`, `figure_version_id`, `element_id`, `severity`, `status`, `body`, `created_by` | FK project/figure version. `element_id` is a node id, `edge:<position>`, or NULL for the whole figure; only `status` changes (M8.19). |
+| `figure_approvals` / `FigureApproval` | `id`, `project_id`, `figure_version_id`, `note`, `approved_by`, `created_at` | FK project/figure version; unique `(figure_version_id, approved_by)`; append-only record, not a gate (M8.19). |
 | `manuscript_outputs` / `ManuscriptOutput` | `id`, `project_id`, `document_id`, `source_version_id`, `kind`, `content_json`, `content_text`, `content_hash`, `created_by`, `model_id`, `prompt_version` | FKs project/document/version; immutable generated output tied to exact source version. |
 | `authorship_events` / `AuthorshipEvent` | `id`, `project_id`, `document_id`, `version_id`, `span_id`, `kind`, `origin`, `paste_status`, `actor`, `chars_before`, `chars_after`, `text_hash`, `suggestion_id`, `model_id`, `prompt_version`, `note_id`, `detected_source_id`, `detected_document_id`, `cited_source_id`, `created_at` | FKs document/version/optional suggestion; append-only provenance ledger. |
 | `similarity_checks` / `SimilarityCheck` | `id`, `project_id`, `document_id`, `version_id`, `provider`, `status`, `requested_by`, `findings_json`, `summary_json`, `created_at` | FKs document/version; append-only result. |
@@ -154,7 +156,7 @@ This document describes the live SQLAlchemy model in [`backend/app/models.py`](.
 
 ## Integrity rules implemented around the model
 
-- `audit_events`, `screening_decisions`, `screening_discussion_notes`, `seed_check_runs`, `source_excerpts`, note revisions, AI suggestion events, document versions, figure versions/checks, authorship events, similarity checks, provenance reports, section approvals, interpretation findings/reviews, and other ledger records are append-only where documented above.
+- `audit_events`, `screening_decisions`, `screening_discussion_notes`, `seed_check_runs`, `source_excerpts`, note revisions, AI suggestion events, document versions, figure versions/checks/approvals, authorship events, similarity checks, provenance reports, section approvals, interpretation findings/reviews, and other ledger records are append-only where documented above.
 - `SourceExcerpt.content_hash` and evidence/claim checks prevent unverifiable quotations from becoming confirmed support.
 - Composite foreign keys on theory/construct, conceptual paths, research questions/objectives, and hypotheses prevent cross-project links.
 - Gate approval is separate from task execution. No model row or task status can authorize a gate on behalf of a human.

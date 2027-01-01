@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 from app import figure_checks
-from app.untrusted_text import clean_untrusted
+from app.untrusted_text import Cleaned, clean_untrusted
 
 PROMPT = ("figure_correction", 1)
 CODE = "correction_still_invalid"
@@ -24,14 +24,19 @@ class CorrectionError(Exception):
         self.message = message
 
 
-def draft(spec: dict[str, Any], findings: list[figure_checks.Finding]) -> str:
-    """Render the draft and deterministic findings as cleaned model-facing text. Cited sources are left out: the model
-    may not cite, so `keep_sources` puts them back on its reply."""
+def render_spec(spec: dict[str, Any]) -> Cleaned:
+    """The spec as cleaned model-facing JSON. Cited sources are left out: the model may not cite, so `keep_sources`
+    puts them back on its reply."""
     shown = {
         key: [{name: value for name, value in item.items() if name != "source_ids"} for item in items]
         for key, items in spec.items()
     }
-    lines = [clean_untrusted(json.dumps(shown, sort_keys=True), MAX_SPEC_CHARS).text, "", "Checks it fails:"]
+    return clean_untrusted(json.dumps(shown, sort_keys=True), MAX_SPEC_CHARS)
+
+
+def draft(spec: dict[str, Any], findings: list[figure_checks.Finding]) -> str:
+    """Render the draft and deterministic findings as cleaned model-facing text."""
+    lines = [render_spec(spec).text, "", "Checks it fails:"]
     if not findings:
         lines.append("none")
     for finding in findings:

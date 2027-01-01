@@ -19,7 +19,7 @@ from app.models import (
 )
 from app.task_runner import run_one_task
 from tests import test_ai_extraction, test_arc_retrieval, test_claims, test_figure_accuracy_task
-from tests import test_figure_correct_task, test_section_draft_api
+from tests import test_figure_correct_task, test_figure_edit, test_section_draft_api
 from tests.api_helpers import create_project, create_source, insert_source, sign_in
 from tests.test_requester_access import _message, _queue, fake_embeddings  # noqa: F401  (a fixture)
 
@@ -89,6 +89,7 @@ def _task_error(task_id):
 FIGURE_TASKS = [
     (handlers.FIGURE_GENERATE, test_figure_correct_task.SPEC, test_figure_correct_task.SPEC),
     (handlers.FIGURE_CORRECT, test_figure_correct_task.DANGLING, test_figure_correct_task.SPEC),
+    (handlers.FIGURE_EDIT, test_figure_correct_task.SPEC, test_figure_edit.RENAMED),
     (
         handlers.FIGURE_ACCURACY_CHECK, test_figure_accuracy_task.SPEC,
         test_figure_accuracy_task._labelled({"trust": "supported", "collab": "unsupported", "edge:0": "supported"}),
@@ -106,7 +107,7 @@ def test_a_figure_task_sends_an_upload_only_to_a_model_allowed_to_read_it(
     client, pid = _new_project()
     figure_id = test_figure_correct_task._figure(pid, _upload(client, pid, declared), spec)
     fake_llm.handler = lambda request: _message(reply)
-    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1})
+    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1, "instruction": "Rename Trust"})
     run_one_task(task_id=task_id)
     with SessionLocal() as db:
         assert db.get(Task, task_id).status == TaskStatus.completed
@@ -117,7 +118,7 @@ def test_a_figure_task_sends_an_upload_only_to_a_model_allowed_to_read_it(
 def test_a_queued_figure_task_sends_nothing_when_there_is_no_local_model(fake_llm, task_type, spec, _reply):
     client, pid = _new_project()
     figure_id = test_figure_correct_task._figure(pid, _upload(client, pid, None), spec)
-    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1})
+    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1, "instruction": "Rename Trust"})
     run_one_task(task_id=task_id)
     assert "llm_not_configured" in _task_error(task_id)
     assert fake_llm.requests == []
@@ -133,6 +134,7 @@ def test_figure_requests_are_refused_at_once_when_there_is_no_local_model(fake_l
         client.post(figures, json={"uploaded_document_id": upload_id, "kind": "conceptual_framework"}),
         client.post(f"{figures}/{figure_id}/versions/1/check"),
         client.post(f"{figures}/{figure_id}/versions/1/correct"),
+        client.post(f"{figures}/{figure_id}/edit-requests", json={"base_version": 1, "instruction": "Rename Trust"}),
     ):
         assert response.status_code == 409 and response.json()["detail"]["code"] == "local_model_required"
     with SessionLocal() as db:

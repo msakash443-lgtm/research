@@ -181,6 +181,13 @@ MATRIX = [
     ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/check", WRITE, 202),  # M8.6: queues the AI labelling; AI on in the matrix project
     ("GET", "/api/projects/{p}/figures/{fig}/versions/{v}/check", ALL, 200),  # M8.6: deterministic findings; reads the seeded upload's text
     ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/correct", WRITE, 202),  # M8.7: queues the AI correction; AI on in the matrix project
+    ("POST", "/api/projects/{p}/figures/{fig}/edit-requests", WRITE, 202),  # M8.11: queues a change to the newest version
+    ("GET", "/api/projects/{p}/figures/{fig}/versions/{v}/quality", ALL, 200),  # M8.20; Graphviz stubbed in _patch_matrix_runtime
+    ("GET", "/api/projects/{p}/figures/{fig}/comments", ALL, 200),  # M8.19
+    ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/comments", ALL, 201),  # M8.19: every member may comment
+    ("PATCH", "/api/projects/{p}/figures/{fig}/comments/{figure_comment_id}", WRITE, 200),
+    ("GET", "/api/projects/{p}/figures/{fig}/approvals", ALL, 200),
+    ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/approvals", {"owner", "supervisor"}, 201),  # M8.19: a record, not a gate
     ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}", ALL, 200),  # M8.7: the seeded figure suggestion, diffed from the seeded version
     ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}/preview.svg", ALL, 200),  # M8.10; Graphviz stubbed in _patch_matrix_runtime
     ("GET", "/api/projects/{p}/figures/{fig}/suggestions/{figure_suggestion_id}/check", ALL, 200),  # M8.10: deterministic findings for the proposal
@@ -538,6 +545,7 @@ def _patch_matrix_runtime(mp, store=None, uploads=None):
     mp.setattr(uploaded_routes, "get_object_store", lambda settings: uploads)
     from app.routers import figures as figure_routes
     mp.setattr(figure_routes, "render_svg", lambda dot, *, dot_path, timeout_seconds: b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    mp.setattr(figure_routes, "render_layout", lambda dot, *, dot_path, timeout_seconds: {})
     mp.setattr(figure_store, "get_object_store", lambda settings: uploads)  # figure text reads the same in-memory bytes as the upload
 
 
@@ -861,6 +869,20 @@ def _call(world, principal, method, template):
         route_path = template.replace("{submission_id}", created["id"])
     if (method, template) == ("POST", "/api/projects/{p}/submissions/integrations/{provider}"):
         route_path = route_path.replace("{provider}", "orcid")
+    if (method, template) == ("PATCH", "/api/projects/{p}/figures/{fig}/comments/{figure_comment_id}"):
+        created = world["clients"]["owner"].post(
+            f"/api/projects/{world['ids']['p']}/figures/{world['ids']['fig']}/versions/1/comments",
+            json={"element_id": "a", "severity": "minor", "body": "Matrix comment"},
+        ).json()
+        route_path = route_path.replace("{figure_comment_id}", created["id"])
+    if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/approvals"):
+        with SessionLocal() as db:  # a version of its own per call: a person approves a version once
+            figure = db.get(Figure, uuid.UUID(world["ids"]["fig"]))
+            version = figure_store.write_version(
+                db, figure, {"nodes": [], "edges": []}, origin=figure_store.ORIGIN_HUMAN_EDITED, created_by="matrix"
+            )
+            route_path = route_path.replace("{v}", str(version.number))
+            db.commit()
     if "{figure_suggestion_id}" in route_path:
         route_path = route_path.replace("{figure_suggestion_id}", world["figure_suggestion"])
     if (method, template) == ("DELETE", "/api/projects/{p}/n8n/tokens/{token_id}"):
@@ -938,6 +960,16 @@ def _call(world, principal, method, template):
         body = {"submission_id": created["id"], "due_at": "2030-01-01T00:00:00Z", "message": "Follow up"}
     if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/versions"):
         body = {"spec": {"nodes": [{"id": "b", "label": "Matrix B", "role": "independent", "evidence": []}], "edges": []}}
+    if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/comments"):
+        body = {"element_id": "a", "severity": "major", "body": "Matrix comment"}
+    if (method, template) == ("PATCH", "/api/projects/{p}/figures/{fig}/comments/{figure_comment_id}"):
+        body = {"status": "resolved"}
+    if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/versions/{v}/approvals"):
+        body = {"note": "Reads well"}
+    if (method, template) == ("POST", "/api/projects/{p}/figures/{fig}/edit-requests"):
+        with SessionLocal() as db:  # other rows add versions, and only the newest can be changed
+            newest = figure_store.latest_version(db, db.get(Figure, uuid.UUID(world["ids"]["fig"]))).number
+        body = {"base_version": newest, "instruction": "Rename Matrix A"}
     if (method, template) == ("POST", "/api/projects/{p}/uploaded-documents/{upload_id}/classification"):
         body = {"contains_participant_data": False}
     if (method, template) == ("POST", "/api/projects/{p}/figures"):
