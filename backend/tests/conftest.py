@@ -188,11 +188,12 @@ def pytest_sessionfinish(session):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked `requires_graphviz` skip with a stated reason when Settings.graphviz_dot_path cannot be found."""
+    """Tests marked `requires_graphviz` skip with a stated reason when Settings.graphviz_dot_path cannot be found.
+    In CI they run regardless, so a missing `dot` fails the job (X.341)."""
     from app.config import get_settings
 
     dot_path = get_settings().graphviz_dot_path
-    if shutil.which(dot_path) is not None:
+    if os.environ.get("CI") or shutil.which(dot_path) is not None:
         return
     skip = pytest.mark.skip(reason=f"Graphviz `dot` not found at {dot_path!r}; install Graphviz or set GRAPHVIZ_DOT_PATH")
     for item in items:

@@ -84,6 +84,8 @@ jobs:
         # A pull request is checked out as its merge into main, so HEAD^1 is main: a bad merge is caught too.
         BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
       run: python3 scripts/check_work_log.py "$BASE"
+    - name: Check that requirements name real tasks and tests (X.251)
+      run: python3 scripts/traceability_check.py
 
   test:
 
@@ -119,6 +121,13 @@ jobs:
     - name: Install dependencies
       # App, vendored ARC service (its tests) and test tools; the web image installs requirements.txt only (X.141).
       run: python -m pip install -r backend/requirements.txt -r backend/requirements-arc.txt -r backend/requirements-dev.txt
+    - name: Install Graphviz
+      # The figure tests draw with the real `dot`, installed as in the Dockerfile. In CI they fail without it instead of being skipped (X.341).
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends graphviz
+        # The first drawing builds the font cache, which can outlast the app's time limit for one figure.
+        echo 'digraph { a -> b }' | dot -Tsvg -v > /dev/null
     - name: Audit dependencies
       # CVE-2026-137940: Pillow <=13.0.0 ImageMath mode-I divide/modulo
       # can crash on crafted pixels. The pinned Crawl4AI 0.9.4 crawler uses

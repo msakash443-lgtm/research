@@ -1,17 +1,24 @@
-"""Pure traceability checks for docs/traceability.md and plan.md (X.250).
+"""Pure traceability checks for docs/traceability.md and plan.md (X.250), enforced in CI (X.251).
 
 The checker reports structural defects without modifying either file. Snapshot repair is the only
 write operation and is deliberately opt-in and limited to the snapshot line.
+
+A task counts as known when it has a line in plan.md or in the archive of finished tasks. Findings in
+`WARN_ONLY` are printed as warnings and do not fail the check until X.253 has cleared them.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 
-TASK_RE = re.compile(r"^\s*- \[([^]])\] \*\*([^*]+)\*\*\s*(.*)$")
+TASK_RE = re.compile(r"^\s*-\s+\[([^]])\] \*\*([^*]+)\*\*\s*(.*)$")
 REQ_RE = re.compile(r"\bREQ-[A-Za-z0-9_.-]+\b")
 SNAPSHOT_RE = re.compile(r"^> Snapshot: .*", re.MULTILINE)
+TEST_FILE_RE = re.compile(r"[A-Za-z0-9_./*-]+\.(?:m?js|py)\b")
+TEST_DIRS = ("backend/tests", "backend/app/web/js/test")
+WARN_ONLY = frozenset({"orphan_req_ids", "snapshot_drift"})
 
 
 def _cells(line: str) -> list[str]:
@@ -39,17 +46,23 @@ def parse_rows(text: str) -> list[dict[str, str]]:
     return rows
 
 
-def test_files(row: dict[str, str], root: Path) -> list[str]:
+def dead_test_files(row: dict[str, str], root: Path) -> list[str]:
+    """The test files a row names that do not exist. A name may be a path from the repository root, a bare file name
+    in one of `TEST_DIRS`, or a `*` pattern, which must match at least one file."""
     missing = []
-    for name in re.findall(r"[A-Za-z0-9_./-]+\.m?js|[A-Za-z0-9_./-]+\.py", row["tests"]):
-        candidates = (root / name, root / "backend" / "tests" / Path(name).name)
-        if not any(candidate.exists() for candidate in candidates):
+    for name in TEST_FILE_RE.findall(row["tests"]):
+        folders = [root / folder for folder in TEST_DIRS]
+        if "/" in name:
+            found = (root / name).is_file()
+        else:
+            found = any(True for folder in folders for _ in folder.glob(name))
+        if not found:
             missing.append(name)
     return missing
 
 
-def check(plan_text: str, matrix_text: str, root: Path = Path(".")) -> dict:
-    tasks = parse_tasks(plan_text)
+def check(plan_text: str, matrix_text: str, root: Path = Path("."), archive_text: str = "") -> dict:
+    tasks = parse_tasks(archive_text) | parse_tasks(plan_text)
     rows = parse_rows(matrix_text)
     req_ids: list[str] = []
     duplicate_ids: list[str] = []
@@ -70,10 +83,11 @@ def check(plan_text: str, matrix_text: str, root: Path = Path(".")) -> dict:
         for task_id in refs:
             if task_id not in tasks:
                 unknown_tasks.append(task_id)
-        dead_tests.extend(test_files(row, root))
-        status = row["status"]
-        if status.startswith("[x]") and (not row["tests"].strip() or row["tests"].strip() in {"—", "-"}):
+        dead_tests.extend(dead_test_files(row, root))
+        marks = set(re.findall(r"\[(.)\]", row["status"]))
+        if marks == {"x"} and (not row["tests"].strip() or row["tests"].strip() in {"—", "-"}):
             done_without_test.append(index)
+    snapshot = SNAPSHOT_RE.search(matrix_text)
     referenced = set(req_ids)
     for task_id, (_, rest) in tasks.items():
         reqs = REQ_RE.findall(rest)
@@ -83,7 +97,13 @@ def check(plan_text: str, matrix_text: str, root: Path = Path(".")) -> dict:
         "rows": len(rows), "duplicate_req_ids": sorted(set(duplicate_ids)), "missing_req_rows": missing_req,
         "unknown_task_ids": sorted(set(unknown_tasks)), "orphan_req_ids": sorted(set(orphan_task_refs)),
         "dead_test_files": sorted(set(dead_tests)), "done_without_tests": done_without_test,
+        "snapshot_drift": snapshot is None or snapshot.group(0) != snapshot_text(plan_text),
     }
+
+
+def failures(result: dict) -> list[str]:
+    """The kinds of finding in a `check` result that must fail CI."""
+    return [key for key, found in result.items() if found and key != "rows" and key not in WARN_ONLY]
 
 
 def derive_status(matrix_text: str, plan_text: str) -> str:
@@ -124,21 +144,27 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", type=Path, default=Path("plan.md"))
     parser.add_argument("--matrix", type=Path, default=Path("docs/traceability.md"))
+    parser.add_argument("--archive", type=Path, default=Path("docs/plan-archive/tasks-done.md"))
     parser.add_argument("--derive-status", action="store_true")
     parser.add_argument("--fix-snapshot", action="store_true")
     args = parser.parse_args(argv)
     plan_text = args.plan.read_text(encoding="utf-8")
     matrix_text = args.matrix.read_text(encoding="utf-8")
-    result = check(plan_text, matrix_text, args.plan.parent)
     if args.fix_snapshot:
-        args.matrix.write_text(fix_snapshot(matrix_text, plan_text), encoding="utf-8")
+        args.matrix.write_text(fix_snapshot(matrix_text, plan_text), encoding="utf-8", newline="\n")
         return 0
     if args.derive_status:
         print(derive_status(matrix_text, plan_text))
-    else:
-        import json
-        print(json.dumps(result, indent=2, sort_keys=True))
-    return 1 if any(result[key] for key in result if key not in {"rows"}) else 0
+        return 0
+    result = check(plan_text, matrix_text, args.plan.parent, args.archive.read_text(encoding="utf-8"))
+    print(json.dumps(result, indent=2, sort_keys=True))
+    for key in sorted(WARN_ONLY):
+        if result[key]:
+            print(f"::warning file={args.matrix.as_posix()}::Traceability: {key} is not clean (X.253 clears it)")
+    failed = failures(result)
+    for key in failed:
+        print(f"::error file={args.matrix.as_posix()}::Traceability: {key}: {result[key]}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

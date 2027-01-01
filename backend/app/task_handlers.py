@@ -52,6 +52,7 @@ from app.section_draft_task import run_section_draft, scrub_draft_payload
 from app.figure_generate_task import run_figure_generate, scrub_figure_payload
 from app.figure_accuracy_task import run_figure_accuracy_check, scrub_figure_check_payload
 from app.figure_correct_task import run_figure_correct, scrub_figure_correct_payload
+from app.figure_edit_task import run_figure_edit, scrub_figure_edit_payload
 from app.front_matter_task import run_front_matter
 from app.workspace_ai_task import run_workspace_ai_action, scrub_action_payload
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ SECTION_DRAFT = "section_draft"
 FIGURE_GENERATE = "figure_generate"
 FIGURE_ACCURACY_CHECK = "figure_accuracy_check"
 FIGURE_CORRECT = "figure_correct"
+FIGURE_EDIT = "figure_edit"
 REMINDER_DISPATCH = "submission_reminder_dispatch"
 FRONT_MATTER = "front_matter"
 
@@ -627,6 +629,12 @@ def handle_figure_accuracy_check(task: ClaimedTask) -> None:
 def handle_figure_correct(task: ClaimedTask) -> None:
     """Propose a corrected spec for one figure version that fails its checks (plan M8.7). No gate: it only stores a pending suggestion; a person accepts it."""
     run_figure_correct(task.payload or {}, task)
+
+
+@register(FIGURE_EDIT, scrub_payload=scrub_figure_edit_payload)
+def handle_figure_edit(task: ClaimedTask) -> None:
+    """Propose one figure version with a change a person typed (plan M8.11). No gate: it only stores a pending suggestion; a person accepts it."""
+    run_figure_edit(task.payload or {}, task)
 
 
 @register(SIMILARITY_CHECK)

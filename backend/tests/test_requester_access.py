@@ -25,7 +25,7 @@ from app.requester_access import RequesterAccessLost
 from app.task_queue import enqueue_task
 from app.task_registry import ClaimedTask, get_handler
 from app.task_runner import run_one_task
-from tests import test_ai_extraction, test_arc_retrieval, test_figure_accuracy_task, test_figure_correct_task
+from tests import test_ai_extraction, test_arc_retrieval, test_figure_accuracy_task, test_figure_correct_task, test_figure_edit
 from tests import test_front_matter_integration, test_section_draft_api
 from tests.api_helpers import create_project, create_source, owner_id, sign_in, start_research_run
 
@@ -103,6 +103,7 @@ def _assert_task_failed(task_id):
     (handlers.FIGURE_GENERATE, "figure_generate"),
     (handlers.FIGURE_ACCURACY_CHECK, "figure_accuracy_check"),
     (handlers.FIGURE_CORRECT, "figure_correct"),
+    (handlers.FIGURE_EDIT, "figure_edit"),
     (handlers.AI_EXTRACTION, "ai_extraction"),
     (handlers.SCREENING_PRESCREEN, "screening_prescreen"),
     (handlers.SEED_FALSE_EXCLUSION_CHECK, "seed_false_exclusion_check"),
@@ -114,7 +115,7 @@ def test_a_queued_task_sends_nothing_after_its_project_was_archived(fake_llm, mo
     ids = {key: str(uuid.uuid4()) for key in ("document_id", "source_version_id", "figure_id", "source_id", "run_id")}
     payload = {
         **ids, "project_id": pid, "actor": owner_id(pid), "requested_by": owner_id(pid),
-        "kind": "abstract", "number": 1, "schema_name": "default", "k": 2, "seed": 0,
+        "kind": "abstract", "number": 1, "instruction": "Rename it", "schema_name": "default", "k": 2, "seed": 0,
     }
     _archive(pid)
     with pytest.raises(RequesterAccessLost, match="archived"):
@@ -163,6 +164,7 @@ def test_front_matter_is_discarded(fake_llm):
 @pytest.mark.parametrize("task_type,spec,reply", [
     (handlers.FIGURE_GENERATE, test_figure_correct_task.SPEC, test_figure_correct_task.SPEC),
     (handlers.FIGURE_CORRECT, test_figure_correct_task.DANGLING, test_figure_correct_task.SPEC),
+    (handlers.FIGURE_EDIT, test_figure_correct_task.SPEC, test_figure_edit.RENAMED),
     (
         handlers.FIGURE_ACCURACY_CHECK, test_figure_accuracy_task.SPEC,
         test_figure_accuracy_task._labelled({"trust": "supported", "collab": "unsupported", "edge:0": "supported"}),
@@ -171,7 +173,7 @@ def test_front_matter_is_discarded(fake_llm):
 def test_a_figure_result_is_discarded(fake_llm, task_type, spec, reply):
     client, pid = _signed_in_project()
     figure_id = test_figure_correct_task._figure(pid, test_figure_correct_task._upload(client, pid), spec)
-    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1})
+    task_id = _queue(pid, task_type, {"figure_id": figure_id, "number": 1, "instruction": "Rename Trust"})
     _archive_then_answer(fake_llm, pid, reply)
     run_one_task(task_id=task_id)
     _assert_task_failed(task_id)

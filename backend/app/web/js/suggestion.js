@@ -84,7 +84,7 @@ export async function suggestionPanel(ctx, { targetKind, targetId, onChange, ext
     if (suggestion.confidence !== null) {
       node.append(el("p", { className: "muted small", text: `AI confidence ${Math.round(suggestion.confidence * 100)}%` }));
     }
-    if (suggestion.guidance) node.append(el("p", { className: "muted small", text: `Asked again with: ${suggestion.guidance}` }));
+    if (suggestion.guidance) node.append(el("p", { className: "muted small", text: `Asked for: ${suggestion.guidance}` }));
     node.append(
       provenanceBadge({
         producer: actorName(ctx, `agent:${suggestion.producing_agent}`),

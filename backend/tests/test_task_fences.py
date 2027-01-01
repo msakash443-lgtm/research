@@ -23,7 +23,7 @@ from app.models import (
 from app.task_queue import claim_next_task, reap_expired_tasks
 from app.task_registry import FAILURE_HOOKS, HANDLERS, PermanentTaskError, register
 from app.task_runner import run_one_task
-from tests import test_ai_extraction, test_arc_retrieval, test_figure_accuracy_task, test_figure_correct_task
+from tests import test_ai_extraction, test_arc_retrieval, test_figure_accuracy_task, test_figure_correct_task, test_figure_edit
 from tests import test_front_matter_integration, test_section_draft_api
 from tests import test_requester_access as access
 from tests.api_helpers import create_source, insert_project, start_research_run
@@ -125,7 +125,8 @@ def _figure(task_type, spec, reply, model):
         client, pid = access._signed_in_project()
         figure_id = test_figure_correct_task._figure(pid, test_figure_correct_task._upload(client, pid), spec)
         world.answers(reply)
-        return pid, access._queue(pid, task_type, {"figure_id": figure_id, "number": 1}), model, 0
+        payload = {"figure_id": figure_id, "number": 1, "instruction": "Rename Trust"}
+        return pid, access._queue(pid, task_type, payload), model, 0
 
     return build
 
@@ -202,6 +203,8 @@ KINDS = {
         handlers.FIGURE_GENERATE, test_figure_correct_task.SPEC, test_figure_correct_task.SPEC, AiSuggestion),
     "figure_correct": _figure(
         handlers.FIGURE_CORRECT, test_figure_correct_task.DANGLING, test_figure_correct_task.SPEC, AiSuggestion),
+    "figure_edit": _figure(
+        handlers.FIGURE_EDIT, test_figure_correct_task.SPEC, test_figure_edit.RENAMED, AiSuggestion),
     "figure_check": _figure(
         handlers.FIGURE_ACCURACY_CHECK, test_figure_accuracy_task.SPEC,
         test_figure_accuracy_task._labelled({"trust": "supported", "collab": "unsupported", "edge:0": "supported"}),

@@ -1431,6 +1431,35 @@ class FigureCheck(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class FigureComment(Timestamped, Base):
+    """One person's comment on a figure version (M8.19): on a node (its id), a link (`edge:<position>`) or, without an
+    `element_id`, the whole figure. Only `status` changes, and each change is audited."""
+
+    __tablename__ = "figure_comments"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    figure_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("figure_versions.id"), index=True)
+    element_id: Mapped[str | None] = mapped_column(String(40))
+    severity: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(12), default="open", server_default="open")
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(100))
+
+
+class FigureApproval(Base):
+    """The record that one person approved one figure version (M8.19). Append-only (enforced by `ledger_guard`). It is not
+    a gate: nothing waits for it."""
+
+    __tablename__ = "figure_approvals"
+    __table_args__ = (UniqueConstraint("figure_version_id", "approved_by", name="uq_figure_approval_person"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    figure_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("figure_versions.id"))
+    note: Mapped[str | None] = mapped_column(Text)
+    approved_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AuthorshipKind(str, enum.Enum):
     inserted = "inserted"
     removed = "removed"

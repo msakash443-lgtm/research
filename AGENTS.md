@@ -12,7 +12,7 @@ This is the single entry point for contributors and coding agents. Read it befor
 ## Integration and review
 
 - Task branches and pull requests are the only active integration path. `main` is the sole integration branch; one task per branch/PR. Merge current `main` into the branch before PR; do not rebase or rewrite shared history. Direct commits to `main` are not the active procedure.
-- Require green GitHub CI, one Alembic head, and independent review for P0/P1 before merge. A different reviewer marks P0/P1 tasks `[x]`; never self-review or self-accept them.
+- Require green GitHub CI, one Alembic head, and independent review for P0/P1 before merge. A different reviewer marks P0/P1 tasks `[x]`; never self-review or self-accept them. The reviewer confirms that the matrix rows named in the task's `req:` match what was built before `[?]` becomes `[x]`.
 - Git actions are read-only by default. Commit, push, branch, merge, rebase, stash, reset, tag, force, or branch deletion require explicit user authorization for that action. Commits are manual; stage explicit task files only.
 - Never discard another contributor's changes, delete untracked files, or stage secrets, `.env`, databases, virtual environments, or runtime data.
 - Resolve conflicts by preserving both Work Log/audit records and the task owner's intent. Keep Work Log rows in UTC order; timestamps order events but do not decide status conflicts by themselves. For overlapping claims, coordinate with the owner; status changes require owner agreement. If code/docs conflict, prefer the version that passes checks and meets acceptance with the smaller diff; ask if unclear.
@@ -33,6 +33,7 @@ This is the single entry point for contributors and coding agents. Read it befor
 - Follow `docs/TESTING.md` for Python, Node, and PostgreSQL tests. Run focused tests and the required full suite; report actual failures and checks not run.
 - Preserve PostgreSQL migration validation and single-head history. Never run tests or migrations against a live database.
 - User-visible changes need a `CHANGELOG.md` bullet under `## [Unreleased]`; docs-only changes do not need tests.
+- Before setting a task to `[?]`, update the `docs/traceability.md` rows named in its `req:` (tasks, screen or endpoint, tests, status) and run `python scripts/traceability_check.py`. CI fails when a row names a task or test file that does not exist.
 - Keep `plan.md` task text concise. Record verified task outcomes in one Work Log row; durable choices go in `docs/decisions.md`. Historical task detail stays in `docs/plan-archive/`.
 
 ## Working principles

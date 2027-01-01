@@ -65,6 +65,7 @@ test("a failed request says why and that nothing was saved, also for a cause thi
   assert.match(failed("correct", "correction_still_invalid"), /still had errors.*not changed/);
   assert.match(failed("check", null), /stopped unexpectedly.*No check was saved/);
   assert.match(failed("generate", "brand_new_code"), /brand_new_code/);
+  assert.equal(failed("edit", "stale_base_version"), "Someone saved a newer version of this figure first. The figure was not changed.");
   assert.equal(taskFailure({ action: "generate", status: "completed", failure_code: null }), null);
   assert.equal(taskFailure(null), null);
 });

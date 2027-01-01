@@ -39,6 +39,17 @@ class NoProducer(ValueError):
     """"Ask again" needs a producer registered for the target kind."""
 
 
+class ProducerRefused(Exception):
+    """A producer could not answer again. It has already recorded why; nothing was stored. `code` is stable and
+    `status_code` is the HTTP answer."""
+
+    def __init__(self, code: str, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
 @dataclass(frozen=True)
 class TargetHandler:
     # (db, suggestion, accepted text, actor) -> reference to the target version written, or None
@@ -56,19 +67,22 @@ class Produced:
     producing_agent: str
     confidence: float | None = None
     evidence: list[Any] | None = None
+    action: str | None = None
+    input_hash: str | None = None
+    input_chars: int | None = None
 
 
-# (db, previous suggestion, fenced guidance block) -> a new answer
-Producer = Callable[[Session, AiSuggestion, str], Produced]
+# (db, previous suggestion, fenced guidance block, actor) -> a new answer, or `ProducerRefused`
+Producer = Callable[[Session, AiSuggestion, str, str], Produced]
 
 TARGET_HANDLERS: dict[str, TargetHandler] = {}
 PRODUCERS: dict[str, Producer] = {}
 
 
-def fence_guidance(text: str) -> tuple[str, str, tuple[str, ...]]:
+def fence_guidance(text: str, max_chars: int = MAX_GUIDANCE_CHARS) -> tuple[str, str, tuple[str, ...]]:
     """The researcher's guidance for "ask again" as model input: cleaned, capped, and fenced as untrusted data.
     Returns (fenced block, cleaned text, flags found)."""
-    cleaned = clean_untrusted(text, MAX_GUIDANCE_CHARS)
+    cleaned = clean_untrusted(text, max_chars)
     nonce = secrets.token_hex(6)
     block = (
         f"<<<RESEARCHER GUIDANCE id={nonce}>>>\n"
@@ -186,7 +200,7 @@ def ask_again(db: Session, suggestion: AiSuggestion, actor: str, guidance: str) 
     if producer is None:
         raise NoProducer(f"nothing can answer again for {suggestion.target_kind!r} suggestions yet")
     block, cleaned, flags = fence_guidance(guidance)
-    produced = producer(db, suggestion, block)
+    produced = producer(db, suggestion, block, actor)
     child = create_suggestion(
         db,
         project_id=suggestion.project_id,
@@ -201,6 +215,9 @@ def ask_again(db: Session, suggestion: AiSuggestion, actor: str, guidance: str) 
         evidence=produced.evidence,
         guidance=cleaned,
         parent_id=suggestion.id,
+        action=produced.action,
+        input_hash=produced.input_hash,
+        input_chars=produced.input_chars,
     )
     _append(db, suggestion, suggestions.REASKED, actor)
     _audit(db, suggestion, "suggestion.reasked", actor, {"new_suggestion_id": str(child.id), "guidance_flags": list(flags)})

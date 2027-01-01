@@ -73,7 +73,7 @@ export function passageGroups(content) {
   return whole ? [{ label: "Whole document (no methods, theory or results heading found)", passages: [{ name: "", title: "", page: null, text: whole }] }] : [];
 }
 
-const TASK_NAMES = { generate: "The figure", check: "The AI check", correct: "The correction" };
+const TASK_NAMES = { generate: "The figure", check: "The AI check", correct: "The correction", edit: "The change" };
 
 export function taskWaiting(task) {
   return ["queued", "running", "blocked", "paused"].includes(task?.status);
@@ -94,6 +94,11 @@ const FAILURES = {
   unsupported_element: "The AI quoted text that is not in the document.",
   invalid_structure: "The AI's flowchart had steps that do not connect.",
   correction_still_invalid: "The AI's correction still had errors.",
+  edit_invalid: "The figure would have errors after that change.",
+  edit_no_change: "The AI changed nothing.",
+  stale_base_version: "Someone saved a newer version of this figure first.",
+  figure_too_large: "This figure is too large to send to the AI whole. Edit it by hand.",
+  ai_locked: "This figure is marked 'never for this item', so nothing was sent.",
   no_elements: "The figure has no elements to check.",
   invalid_reply: "The AI's answer could not be used.",
   incomplete_labels: "The AI did not judge every element.",
@@ -107,6 +112,7 @@ const NOTHING_SAVED = {
   generate: "No figure was created and nothing was saved in its place.",
   check: "No check was saved.",
   correct: "The figure was not changed.",
+  edit: "The figure was not changed.",
 };
 
 // Why the newest AI request for a figure failed, or null when it did not.

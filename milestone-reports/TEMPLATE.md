@@ -52,5 +52,14 @@ From the `plan.md` Decisions log and task notes since the last report.
 |---|---|---|---|---|
 | | | | | |
 
-## 6. Next demo
+## 6. Requirement traceability (PRTM)
+From `docs/traceability.md` and `python scripts/traceability_check.py`, run on <YYYY-MM-DD>.
+| Check | Result |
+|---|---|
+| Requirement rows covered by this milestone | <REQ IDs> |
+| Of those, rows with no test | <REQ IDs, or "none"> |
+| N1–N5 (details in section 3) | N1 <pass / fail / not built> · N2 <…> · N3 <…> · N4 <…> · N5 <…> |
+| Checker findings, warnings included | <list, or "none"> |
+
+## 7. Next demo
 Date: <≤ 2 weeks out> · Scope: <tasks> · Scholar actions needed: <reviews, answers to open Qs>.
