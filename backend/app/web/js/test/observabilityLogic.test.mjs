@@ -1,6 +1,7 @@
 // Run with: node --test backend/app/web/js/test   (no packages; pytest does not run these)
 import test from "node:test";
 import assert from "node:assert/strict";
+import { formatDate } from "../dom.js";
 import { callRows, durationRows, failureRows, formatSeconds, openFailedRun, rememberRun, stepRows, tiles } from "../observabilityLogic.js";
 
 const data = {
@@ -65,7 +66,13 @@ test("failure rows show type, end time and attempts for each newest failure, wit
     ],
   });
   assert.deepEqual(rows.head, ["Step", "Failed at", "Attempts"]);
-  assert.deepEqual(rows.rows, [["research_run", "2026-10-21 14:03 UTC", "3"], ["prescreen", "—", "1"]]);
+  assert.deepEqual(rows.rows, [["research_run", formatDate("2026-10-21T14:03:55Z"), "3"], ["prescreen", "—", "1"]]);
+});
+
+test("a failure time is the same moment whatever offset the server sends, and is not labelled UTC", () => {
+  const failedAt = (finished_at) => failureRows({ failures: [{ id: "a", type: "x", finished_at, attempts: 1 }] }).rows[0][1];
+  assert.equal(failedAt("2027-01-01T19:58:00+05:30"), failedAt("2027-01-01T14:28:00+00:00"));
+  assert.doesNotMatch(failedAt("2027-01-01T19:58:00+05:30"), /UTC/);
 });
 
 test("remembering the run to open stores it, and a blocked session store does not throw", () => {

@@ -5,6 +5,22 @@ All notable user-facing changes to this app are recorded here. Format: [Keep a C
 **Backfill note.** The repo has no git tags. The entries below cover the git history from 2026-09-10 to 2026-11-21 (89 commits) and are grouped under the app version reported by `backend/app/main.py` (`0.2.0`). Commit hashes are given so each entry can be traced with `git show <hash>`. Entries were derived from commit messages and the plan.md milestone closures, not from a line-by-line diff.
 
 ## [Unreleased]
+- **Changed:** When the AI extracts a field and quotes the paper word for word but names the wrong page or section, the app now corrects the location if the quote is on exactly one page. Before, one wrong page discarded the whole extraction. The Verify extraction screen shows what the AI had cited. A quote that isn't in the paper, or that is on several pages with none of them cited correctly, is still rejected.
+- **Fixed:** Words no longer run together in the text of some PDFs, mostly ones made with LaTeX. Quotes saved from such a PDF before this change still match.
+- **Changed:** Checking a quote against a PDF ignores missing or extra spaces when nothing matches with the spaces as written. Letters, punctuation and word order must still be the same.
+- **Fixed:** The idea brief says that it needs a selected idea before it is ready for G1. The form called the idea optional and gave no reason.
+- **Fixed:** A saved highlight shows on its source card at once, not only after a reload.
+- **Fixed:** Results check shows the title-and-abstract and full-text screening counts.
+- **Fixed:** The failures table on Activity shows times in your own time zone. It labelled the server's local time as UTC.
+- **Fixed:** When G4 can't be approved, the message names the paper by title, not by its internal id.
+- **Fixed:** AI steps that need a structured answer, such as extraction, prescreening and figures, now send the model the exact format its answer is checked against. Before, the model had to guess it, and smaller local models often failed after three attempts. Each of these requests is somewhat longer.
+- **Fixed:** Literature review projects can move past the Scoped stage. They, mixed-methods and qualitative projects were held back by gates that are not part of their research type; each type now waits only for its own earlier gates.
+- **Fixed:** Crossref searches and the landscape scan return the most relevant papers first. A search with a result limit could return unrelated papers before: re-run Crossref searches made earlier.
+- **Fixed:** The Numbers tab on the Write screen loads again instead of showing "Not Found".
+- **Security:** The replication package no longer contains email addresses of invited people, or of whoever took a manuscript review snapshot. Packages exported earlier may contain them: check before sharing one.
+- **Added:** Project invitations expire after 30 days; inviting the address again renews them. An owner can withdraw a pending invitation on the Team screen, and the invited person can decline it.
+- **Fixed:** An owner who is removed while their request is waiting can no longer invite or remove members. Accepting an invitation while an owner corrects it no longer fails, and gives the corrected role.
+- **Fixed:** Erasing an account also deletes the invitations sent to its address, and the personal data export now lists them.
 - **Added:** Change a figure by describing the change. On the Figures screen, "Ask again" on an AI proposal takes an instruction such as "rename Trust to Interpersonal trust" and proposes the changed figure; each answer continues from the one before. `POST /api/projects/{project_id}/figures/{figure_id}/edit-requests` does the same for the newest accepted version (API). A change that would leave errors, quote text the document doesn't contain, or start from an outdated version is refused, and nothing is accepted for you.
 - **Added:** Figure quality scores (API): `GET …/figures/{figure_id}/versions/{number}/quality` scores a version from 0 to 100 for quoted evidence, errors, warnings, label length, crossing links, colour contrast and, with `?preset=`, the journal's column width. Each score shows what was measured and its formula. No AI is involved.
 - **Added:** Figure review (API): every project member can comment on a figure version, on one of its elements or on the whole figure, and an owner or supervisor can record their approval of a version. Comments and approvals stay with the version they were made on. An approval is a record only: nothing waits for it.

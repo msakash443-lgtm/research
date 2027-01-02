@@ -5,6 +5,7 @@ import io
 
 import pytest
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, StreamObject
 
 from app.config import Settings
 from app.fulltext import (
@@ -83,6 +84,49 @@ PAPER = [
 
 def extract(pages=PAPER, max_pages=100):
     return extract_pdf_text(make_pdf(pages), max_pages=max_pages)
+
+
+def make_narrow_gap_pdf(lines: list[bytes]) -> bytes:
+    """One page in a font without a space character, whose word gaps are numbers in TJ arrays, as TeX writes them."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(612, 792)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/NoSpaceGlyph"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        NameObject("/FirstChar"): NumberObject(65), NameObject("/LastChar"): NumberObject(122),
+        NameObject("/Widths"): ArrayObject([NumberObject(1000)] * 58),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    content = StreamObject()
+    content.set_data(b"BT /F1 10 Tf 14 TL 20 700 Td " + b" ".join(b"[%s] TJ T*" % line for line in lines) + b" ET")
+    page[NameObject("/Contents")] = content
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+NARROW_GAPS = [
+    b"(A) -167 (b) -167 (s) -167 (t) -167 (r) -167 (a) -167 (c) -167 (t)",
+    b"(We) -196 (e) 19 (v) 20 (aluated) -196 (instructional) -196 (effectiveness)",
+]
+
+
+def test_words_in_tightly_set_lines_are_kept_apart_and_letter_spaced_headings_together():
+    doc = extract_pdf_text(make_narrow_gap_pdf(NARROW_GAPS), max_pages=1)
+    assert doc.text.split("\n")[:2] == ["Abstract", "We evaluated instructional effectiveness"]
+    assert [s.name for s in doc.sections] == ["abstract"]
+
+
+def test_a_quote_saved_while_words_ran_together_still_matches():
+    doc = extract_pdf_text(make_narrow_gap_pdf(NARROW_GAPS), max_pages=1)
+    [match] = doc.find_quote("Weevaluatedinstructionaleffectiveness", page=1, section="Abstract")
+    assert doc.text[match.start:match.end] == "We evaluated instructional effectiveness"
+    assert not doc.find_quote("Weevaluatedinstructionalefficiency")
+
+
+def test_spacing_is_ignored_only_when_nothing_matches_as_written():
+    doc = extract([["It was notable."], ["There is no table."]])
+    assert [m.pages for m in doc.find_quote("no table")] == [(2,)]
 
 
 # --- pages ---------------------------------------------------------------------------------------

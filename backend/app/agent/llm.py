@@ -367,6 +367,10 @@ class OpenAICompatibleLLM:
     ) -> Any:
         """Call the model until its reply is JSON that satisfies `schema`.
 
+        Every attempt sends the schema as text after the user prompt (X.347): not every compatible server
+        accepts a `response_format`, and the system prompt must stay exactly as registered, because its
+        digest identifies the prompt version in `ai_calls`.
+
         A violating reply is rejected and the model is asked again, told what was
         wrong. After `max_attempts` the step fails with LLMSchemaError: there is
         no default value and no repair of the output (plan rule 22). The invalid
@@ -376,7 +380,11 @@ class OpenAICompatibleLLM:
         attempts = max_attempts if max_attempts is not None else self.settings.llm_schema_max_attempts
         if attempts < 1:
             raise LLMConfigurationError("llm_schema_max_attempts must be at least 1.")
-        prompt = user_prompt
+        request = (
+            f"{user_prompt}\n\nReply with only JSON that matches this JSON Schema:\n"
+            f"{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}"
+        )
+        prompt = request
         reason = ""
         for _ in range(attempts):
             self._last_call_id = None
@@ -391,7 +399,7 @@ class OpenAICompatibleLLM:
             if reason is None:
                 return value
             prompt = (
-                f"{user_prompt}\n\nYour previous reply was rejected: {reason}. "
+                f"{request}\n\nYour previous reply was rejected: {reason}. "
                 "Reply again with only JSON that matches the required schema."
             )
         raise LLMSchemaError(

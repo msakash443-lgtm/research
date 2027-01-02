@@ -12,7 +12,9 @@ Quote matching is verbatim apart from layout noise a PDF adds and a reader can't
   - whitespace: any run of spaces/newlines equals one space;
   - curly quotes and apostrophes equal straight ones; en/em dashes and minus signs equal "-";
   - a word split across a line break with a hyphen ("pro-\\nposed") matches both "proposed" and
-    "pro-posed", so "self-\\nreport" still matches "self-report".
+    "pro-posed", so "self-\\nreport" still matches "self-report";
+  - missing or extra spaces, only when nothing matches with the spaces as given: some PDFs store a gap so
+    narrow that words run together, and quotes saved before X.350 may hold such text.
 Case, punctuation and word order are never normalised: a quote that differs in any of those is not
 in the text.
 
@@ -36,7 +38,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from functools import cached_property
 
-from pypdf import PdfReader
+from pypdf import PageObject, PdfReader
 from pypdf.errors import DependencyError, FileNotDecryptedError, PdfReadError
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,10 @@ class FullText:
         printed label. `section` keeps matches inside the section with that name or title (case and
         numbering ignored). An empty quote matches nothing.
         """
-        pattern = _quote_pattern(quote)
+        return self._matches(quote, page, section) or self._matches(quote, page, section, any_spacing=True)
+
+    def _matches(self, quote: str, page: int | str | None, section: str | None, *, any_spacing: bool = False) -> list[QuoteMatch]:
+        pattern = _quote_pattern(quote, any_spacing=any_spacing)
         if pattern is None:
             return []
         norm, index_map = self._normalised
@@ -141,6 +146,32 @@ class FullText:
         return any(str(p.number) == wanted or (p.label is not None and p.label == wanted) for p in self.pages if p.number in match.pages)
 
 
+# Text this long without a space suggests that words ran together (or a long URL, which the second reading leaves alone).
+_RUN_TOGETHER = re.compile(r"\S{25,}")
+# pypdf takes a gap for a space from 0.475 times the font's space width, and guesses 500 units for a font without a
+# space character. Tightly set lines have gaps of about 200; 250 is the usual width of a space.
+_USUAL_SPACE_WIDTH = 250
+
+
+def _page_text(page: PageObject) -> str:
+    """The page's text, read again with a narrower space where words ran together (X.350)."""
+    text = page.extract_text() or ""
+    run_together = len(_RUN_TOGETHER.findall(text))
+    if not run_together:
+        return text
+    narrow = page.extract_text(space_width=_USUAL_SPACE_WIDTH) or ""
+    if len(_RUN_TOGETHER.findall(narrow)) >= run_together:
+        return text
+    # A letter-spaced heading falls apart in the second reading ("A B S T R A C T"): keep that line from the first.
+    first = {"".join(line.split()): line for line in text.split("\n")}
+    lines = narrow.split("\n")
+    for index, line in enumerate(lines):
+        words = line.split()
+        if len(words) > 2 and all(len(word) == 1 for word in words):
+            lines[index] = first.get("".join(words), line)
+    return "\n".join(lines)
+
+
 def extract_pdf_text(data: bytes, *, max_pages: int) -> FullText:
     """Extract the text of a PDF with page and section anchors. Raises a `FullTextError` subclass on failure."""
     try:
@@ -162,7 +193,7 @@ def extract_pdf_text(data: bytes, *, max_pages: int) -> FullText:
     offset = 0
     for index, pdf_page in enumerate(reader.pages):
         try:
-            page_text = pdf_page.extract_text() or ""
+            page_text = _page_text(pdf_page)
         except MemoryError:
             raise
         except Exception as exc:
@@ -353,16 +384,20 @@ def _normalise_with_map(text: str) -> tuple[str, list[int]]:
     return "".join(out), origin
 
 
-def _quote_pattern(quote: str) -> re.Pattern[str] | None:
+def _quote_pattern(quote: str, *, any_spacing: bool = False) -> re.Pattern[str] | None:
     norm, _ = _normalise_with_map(quote)
     norm = norm.replace(_LINE_HYPHEN, "-")  # a line-split word inside the quote itself means the hyphen
+    if any_spacing:
+        norm = norm.replace(" ", "")
     if not norm:
         return None
+    space = " ?" if any_spacing else ""
     parts = []
     for index, ch in enumerate(norm):
+        last = index == len(norm) - 1
         if ch == "-":
-            parts.append(f"[-{_LINE_HYPHEN}]")
+            parts.append(f"[-{_LINE_HYPHEN}]" + ("" if last else space))
         else:
             # After any character but the last, the text may hold a dropped line-end hyphen.
-            parts.append(re.escape(ch) + (f"{_LINE_HYPHEN}?" if index < len(norm) - 1 else ""))
+            parts.append(re.escape(ch) + ("" if last else f"{_LINE_HYPHEN}?{space}"))
     return re.compile("".join(parts))

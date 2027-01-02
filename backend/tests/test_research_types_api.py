@@ -110,6 +110,16 @@ def test_g7_for_a_no_participants_type_is_refused_without_the_confirmation_and_t
     assert "no human participants" in body["note"].lower()
 
 
+def test_a_literature_review_moves_on_to_design_approved_once_g7_is_approved():
+    world = _team_project()
+    _advance_to_g7(world, "literature_review")
+    base = f"/api/projects/{world['project']}"
+    assert world["owner"].post(f"{base}/gates/G7/approve", json={"confirm_no_human_participants": True}).status_code == 200
+    moved = world["owner"].post(f"{base}/stage/advance", json={"stage": "design_approved"})
+    assert moved.status_code == 200, moved.json()
+    assert world["owner"].get(base).json()["stage"] == "design_approved"
+
+
 def test_g7_for_a_participants_type_needs_no_confirmation():
     world = _team_project()
     _advance_to_g7(world, "qualitative")

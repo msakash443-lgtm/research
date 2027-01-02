@@ -507,7 +507,7 @@ async function openSection(root, ctx, section, isCurrent) {
     panelBody.replaceChildren(el("p", { className: "muted small", text: "Loading numbers…" }));
     let options;
     try {
-      options = await request(api("/numbers"));
+      options = await request(api("/documents/numbers"));
     } catch (error) {
       panelBody.replaceChildren(el("p", { className: "small", text: error.message }));
       return;

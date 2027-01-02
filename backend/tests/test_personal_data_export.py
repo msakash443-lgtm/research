@@ -54,6 +54,21 @@ def test_export_holds_only_the_signed_in_users_own_data():
     assert "bob private thought" not in text and "export-bob@example.com" not in text and "Bob review" not in text
 
 
+def test_export_lists_invitations_to_the_person_but_not_the_ones_they_sent():
+    person, _ = _login_uuid("export-invited@example.com")
+    inviter, _ = _login_uuid("export-inviter@example.com", "Inviter Name")
+    theirs = inviter.post("/api/projects", json={"title": "Inviting project"}).json()["id"]
+    own = person.post("/api/projects", json={"title": "Own project"}).json()["id"]
+    inviter.post(f"/api/projects/{theirs}/members", json={"email": "export-invited@example.com", "role": "reviewer"})
+    person.post(f"/api/projects/{own}/members", json={"email": "export-third@example.com", "role": "reviewer"})
+
+    response = person.get("/api/auth/export-my-data")
+
+    [invitation] = response.json()["invitations"]
+    assert (invitation["project_id"], invitation["role"], invitation["accepted_at"]) == (theirs, "reviewer", None)
+    assert "export-third@example.com" not in response.text and "export-inviter@example.com" not in response.text
+
+
 def test_each_export_is_recorded_in_the_audit_log():
     client, user_id = _login_uuid("export-audited@example.com")
 

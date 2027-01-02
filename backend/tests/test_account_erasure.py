@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditEvent, ExternalIdentity, Note, NoteRevision, ProjectMember, User
+from app.models import AuditEvent, ExternalIdentity, Note, NoteRevision, ProjectInvite, ProjectMember, User
 from tests.api_helpers import sign_in_user
 
 
@@ -119,6 +119,23 @@ def test_erasure_allowed_once_another_owner_exists_and_membership_is_kept():
     db.close()
     listed = second.get(f"/api/projects/{project_id}/members").json()
     assert any(m["email"].endswith("@erased.invalid") for m in listed)
+
+
+def test_erasure_removes_the_invitations_sent_to_the_person_and_no_others():
+    owner, _ = _login_uuid("inviting-owner@example.com")
+    person, _ = _login_uuid("invited-person@example.com")
+    joined, unanswered = (owner.post("/api/projects", json={"title": title}).json()["id"] for title in ("Joined", "Unanswered"))
+    for project_id, email in (
+        (joined, "invited-person@example.com"), (unanswered, "invited-person@example.com"), (unanswered, "someone-else@example.com"),
+    ):
+        assert owner.post(f"/api/projects/{project_id}/members", json={"email": email, "role": "reviewer"}).status_code == 202
+    accepted = next(i["id"] for i in person.get("/api/invitations").json() if i["project_id"] == joined)
+    assert person.post(f"/api/projects/{joined}/members/invitations/{accepted}/accept").status_code == 201
+
+    assert _erase(person, "invited-person@example.com").status_code == 204
+
+    with SessionLocal() as db:
+        assert db.scalars(select(ProjectInvite.email)).all() == ["someone-else@example.com"]
 
 
 def test_erased_user_cannot_act_through_the_development_header():

@@ -66,6 +66,14 @@ def test_no_contact_configured_means_no_mailto():
     assert "mailto" not in server.requests[0].url.params
 
 
+def test_every_page_asks_for_relevance_order_because_crossref_drops_it_once_a_cursor_is_sent():
+    c, server = connector(lambda r: ok({"total-results": 9, "next-cursor": "page-2", "items": [item()]}))
+    first = c.search(SearchRequest(query="generative AI"))
+    c.search(SearchRequest(query="generative AI", cursor=first.next_cursor))
+    sent = [request.url.params for request in server.requests]
+    assert [(p["cursor"], p["sort"], p["order"]) for p in sent] == [("*", "relevance", "desc"), ("page-2", "relevance", "desc")]
+
+
 def test_an_empty_page_ends_paging_even_though_crossref_returns_a_cursor():
     c, _ = connector(lambda r: ok({"total-results": 0, "next-cursor": "still-here", "items": []}))
     assert c.search(SearchRequest(query="x", cursor="abc")).next_cursor is None

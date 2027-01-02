@@ -16,7 +16,7 @@ from app import audit, project_schemas, suggestion_store
 from app.ai_item_locks import is_locked
 from app.answer_guard import check_answer
 from app.extraction_schema import ExtractionSchema, SchemaError, ValueSpec, check_extraction, schema_version
-from app.extraction_spans import check_evidence_spans
+from app.extraction_spans import check_evidence_spans, correct_locations
 from app.document_parser import read_pdf
 from app.fulltext import FullTextError
 from app.models import Extraction, Gate, GateCode, GateStatus, Project, Source
@@ -240,6 +240,7 @@ def _extraction_pass(llm, *, schema: ExtractionSchema, title: str, text: str, fu
     while True:
         try:
             fields, evidence, confidence, model_id, flags = extract_with_llm(llm, schema=schema, title=title, text=text)
+            evidence = correct_locations(fulltext, evidence)
             problems = check_evidence_spans(fulltext, fields, evidence)
             if problems:
                 raise ExtractionOutputError(span_message + "; ".join(problems))
@@ -340,6 +341,7 @@ def run_ai_extraction(
         payload={"task_id": str(task_id), "extraction_id": str(row.id), "source_id": str(source.id),
                  "schema_version": row.schema_version, "fields": sorted(k for k, v in fields.items() if v is not None),
                  "abstained_fields": sorted(k for k, v in fields.items() if v is None), "text_flags": list(flags),
+                 "corrected_location_fields": sorted(k for k, span in evidence.items() if "cited_by_model" in span),
                  "requested_by": actor, "double_extracted": agreement is not None, "fallback": fallback_provenance,
                  "disagreements": sum(result == "disagree" for result in agreement["fields"].values()) if agreement else 0},
         model_id=model_id, prompt_version=row.prompt_version,

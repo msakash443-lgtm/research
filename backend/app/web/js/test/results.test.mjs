@@ -47,6 +47,9 @@ function fakeResponse(body) {
 
 const resultsStep = (await import("../steps/results.js")).default;
 
+const NO_DECISIONS = { decided: 0, included: 0, excluded: 0, conflicts: 0, excluded_by_reason: {} };
+const NOT_SCREENED = { unscreened: 1, title_abstract: NO_DECISIONS, full_text: NO_DECISIONS, exclusion_reasons_missing: 0, exclusion_reasons_complete: true };
+
 test("Results with search results renders a link to Sources", async () => {
   globalThis.fetch = async () => {
     throw new Error("network unavailable in this test");
@@ -57,7 +60,7 @@ test("Results with search results renders a link to Sources", async () => {
     cache: {},
     summary: {
       seeds: [],
-      prisma: { identification: { identified: 1, duplicates_removed: 0, after_duplicates_removed: 1, searches: [{ database: "openalex", version: 1, identified: 1, truncated: false, exact: true }] }, warnings: [] },
+      prisma: { screening: NOT_SCREENED, identification: { identified: 1, duplicates_removed: 0, after_duplicates_removed: 1, searches: [{ database: "openalex", version: 1, identified: 1, truncated: false, exact: true }] }, warnings: [] },
       knownItems: null,
       staleArtifacts: [],
       stage: { next: [{ stage: "retrieved", ready: true, conditions: [] }] },
@@ -88,6 +91,7 @@ test("the search-results box lists records ranked/filtered by citation count (M2
     summary: {
       seeds: [],
       prisma: {
+        screening: NOT_SCREENED,
         identification: {
           identified: 3, duplicates_removed: 0, after_duplicates_removed: 3,
           searches: [{ search_id: "s1", database: "openalex", version: 1, identified: 3, truncated: false, exact: true }],
@@ -117,6 +121,7 @@ test("the search-results box lists records ranked/filtered by citation count (M2
 const RESULTS_SUMMARY = {
   seeds: [],
   prisma: {
+    screening: NOT_SCREENED,
     identification: {
       identified: 1, duplicates_removed: 0, after_duplicates_removed: 1,
       searches: [{ search_id: "s9", database: "openalex", version: 1, identified: 1, truncated: false, exact: true }],
@@ -127,6 +132,26 @@ const RESULTS_SUMMARY = {
   staleArtifacts: [],
   stage: { next: [] },
 };
+
+test("the PRISMA box shows the screening counts, and says so when nothing is screened", async () => {
+  globalThis.fetch = async () => fakeResponse({ results: [] });
+  const texts = async (screening) => {
+    const root = new Node("main");
+    const summary = { ...RESULTS_SUMMARY, prisma: { ...RESULTS_SUMMARY.prisma, screening } };
+    await resultsStep.render(root, { project: { id: "project-screening" }, cache: {}, summary, canWrite: true });
+    return descendants(root).map((node) => node.textContent);
+  };
+  assert.ok((await texts(NOT_SCREENED)).includes("No records have been screened yet."));
+
+  const shown = await texts({
+    ...NOT_SCREENED, unscreened: 4, exclusion_reasons_missing: 2,
+    title_abstract: { ...NO_DECISIONS, decided: 10, included: 3, excluded: 6, conflicts: 1 },
+  });
+  assert.ok(shown.includes("Title and abstract: 3 included · 6 excluded · 1 maybe · 1 in conflict"), shown.join(" | "));
+  assert.ok(shown.includes("Not screened yet: 4"));
+  assert.ok(shown.includes("Exclusions without a valid reason: 2"));
+  assert.ok(!shown.some((text) => String(text).startsWith("Full text:")));
+});
 
 test("a failed results request is reported as an error, not as an empty result list (M2.13.2)", async () => {
   globalThis.fetch = async () => {

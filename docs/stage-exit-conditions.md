@@ -46,7 +46,7 @@ steps in parallel, navigating back to any earlier screen, and the owner's re-ent
 |---|---|---|---|---|---|
 | EC-0.1 | The target stage's gate (if any) is approved by a person | Required | `Gate.status == approved` for the code `gates.GATE_STAGES` maps to the target stage; already enforced in `stage_machine.advance_stage` | built | Open the gate control on this step |
 | EC-0.2 | No stale, unreplaced work at or before the target stage | Required | `artifacts.unreplaced_stale(db, project, up_to=target) == []` | built (only research runs and thematic clusters register an `Artifact` today; full coverage needs X.42) | "Redo" list → link to each stale item's own screen |
-| EC-0.3 | Earlier gates are approved before this gate can be decided | Required | `gates.pending_earlier_gates(gates, code) == []` (M0.5.10) | built | Link to the earliest pending gate |
+| EC-0.3 | Earlier gates are approved before this gate can be decided | Required | `gates.pending_earlier_gates(gates, code, project) == []`, in the order of the project's own chain (M0.5.10, X.344) | built | Link to the earliest pending gate |
 | EC-0.4 | The stage belongs to the project's chosen chain | Required | `stage_order.chain(project)` contains the target stage (X.49 now, with one hard-coded `full_journey` chain; per-research-type chains land with X.43) | built (X.49) | — (a configuration error, never overridable) *(owner-reviewed 2026-10-11, Q25: doesn't literally fit "evidence/ethics/authorship" — kept Required because it has no "proceed with a reason" path at all, so Recommended/Information don't fit it either)* |
 
 ## Per-transition rules

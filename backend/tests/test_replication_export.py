@@ -103,6 +103,7 @@ def test_private_and_derived_data_is_left_out_and_said_so(world):
     assert set(manifest["excluded"]["tables"]) == {
         "notes", "tasks", "users", "external_identities", "note_revisions", "note_attachments", "connector_breaker_state",
         "assistant_conversations", "assistant_messages", "embedding_spaces", "n8n_notification_tokens", "stored_file_deletions",
+        "project_invites",
     }
     assert not any("n8n_notification_tokens" in n for n in names)
     assert "vector" in manifest["excluded"]["columns"]["source_embeddings"]
@@ -124,6 +125,21 @@ def test_the_export_is_audited_and_repeatable(world):
         events = db.scalars(select(AuditEvent).where(AuditEvent.action == "project.replication_exported")).all()
     assert len(events) == 2 and events[0].payload_json["row_counts"]["sources"] == 1
     assert "project.replication_exported" in {e["action"] for e in data(second, "audit_events")}  # the first export is in the second
+
+
+def test_the_package_leaves_out_invited_peoples_emails_and_who_took_a_review_snapshot_by_email(world):
+    owner, pid = world["owner"], world["pid"]
+    invited = f"invited-{uuid.uuid4().hex[:8]}@example.com"
+    assert owner.post(f"/api/projects/{pid}/members", json={"email": invited, "role": "reviewer"}).status_code == 202
+    assert owner.post(f"/api/projects/{pid}/manuscript-review/snapshots").status_code == 201
+
+    archive = download(world)
+
+    for name in archive.namelist():
+        body = archive.read(name).decode()
+        assert invited not in body and world["email"] not in body, name
+    assert len(data(archive, "manuscript_review_snapshots")) == 1
+    assert "project_invites" in json.loads(archive.read("manifest.json"))["excluded"]["tables"]
 
 
 def test_a_stranger_may_not_export_the_replication_package(world):

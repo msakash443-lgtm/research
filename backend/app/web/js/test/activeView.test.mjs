@@ -123,6 +123,7 @@ const decisions = () => sent.filter((line) => line.endsWith("/screening/decision
 const $ = (selector) => page.querySelector(selector);
 
 await import("../../app.js");
+const { renderInvitations } = await import("../invitations.js");
 await settle();
 
 async function open(hash) {
@@ -160,6 +161,25 @@ test("an invitation waits above every view, and joining opens its project", asyn
   assert.equal(window.location.hash, "#/p/c/overview");
   assert.equal(notice.hidden, true);
   PROJECTS.pop();
+});
+
+test("an invitation is declined only after confirming", async () => {
+  await open("#/inbox");
+  INVITATIONS.push({ id: "j", project_id: "c", project_title: "Project C", role: "reviewer", invited_by: "Ada" });
+  const notice = new FakeNode("section");
+  await renderInvitations(notice, { isCurrent: () => true, onJoined: () => assert.fail("declining must not join") });
+
+  const kept = byText(notice, "Decline").click();
+  $("#confirm-dialog").close();
+  await kept;
+  assert.deepEqual(sent, []);
+
+  const declined = byText(notice, "Decline").click();
+  INVITATIONS.length = 0;
+  await $("#confirm-ok").click();
+  await declined;
+  assert.deepEqual(sent, ["POST /api/projects/c/members/invitations/j/decline"]);
+  assert.equal(notice.hidden, true);
 });
 
 test("a project whose summary arrives after opening the Inbox or Privacy stays closed", async () => {

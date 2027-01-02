@@ -275,6 +275,7 @@ class PendingInvitationRead(BaseModel):
     email: str
     role: ProjectRole
     created_at: datetime
+    expires_at: datetime
 
 
 class MyInvitationRead(BaseModel):

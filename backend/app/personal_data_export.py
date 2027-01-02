@@ -1,10 +1,10 @@
 """Personal-data export for one user: an access / portability request (X.4.8).
 
 Everything here is data that is about the person themselves: their profile, sign-in identities, the projects they
-belong to and their role, their own notes with every revision, and the audit events they caused. Other people's
-data is never included: not other members' emails, not other people's notes, not project content. Project
-content is exported through the project replication package (X.8.1), which a project owner can run. Stored files
-(note attachments) are listed by name, type, size and hash, not embedded.
+belong to and their role, the project invitations sent to their address, their own notes with every revision, and the
+audit events they caused. Other people's data is never included: not other members' emails, not other people's notes,
+not project content. Project content is exported through the project replication package (X.8.1), which a project
+owner can run. Stored files (note attachments) are listed by name, type, size and hash, not embedded.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import audit
-from app.models import AuditEvent, ExternalIdentity, Note, Project, ProjectMember, ProjectRole, User, utcnow
+from app.models import AuditEvent, ExternalIdentity, Note, Project, ProjectInvite, ProjectMember, ProjectRole, User, utcnow
 
 EXPORT_FORMAT_VERSION = 1
 
@@ -45,6 +45,23 @@ def _projects(db: Session, user: User) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _invitations(db: Session, user: User) -> list[dict[str, Any]]:
+    """Invitations to the person. Not who sent them, and not the ones the person sent: those hold other people's data."""
+    invites = db.scalars(
+        select(ProjectInvite).where(ProjectInvite.email == user.email.lower()).order_by(ProjectInvite.created_at, ProjectInvite.id)
+    )
+    return [
+        {
+            "id": str(invite.id),
+            "project_id": str(invite.project_id),
+            "role": invite.role.value,
+            "created_at": _iso(invite.created_at),
+            "accepted_at": _iso(invite.accepted_at),
+        }
+        for invite in invites
+    ]
 
 
 def _notes(db: Session, user: User) -> list[dict[str, Any]]:
@@ -105,6 +122,7 @@ def export_personal_data(db: Session, user: User) -> dict[str, Any]:
             for i in db.scalars(select(ExternalIdentity).where(ExternalIdentity.user_id == user.id).order_by(ExternalIdentity.provider))
         ],
         "projects": _projects(db, user),
+        "invitations": _invitations(db, user),
         "notes": _notes(db, user),
         "audit_events": _audit_events(db, user),
     }

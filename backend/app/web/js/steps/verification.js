@@ -42,6 +42,9 @@ async function renderReview(root, ctx, item) {
     if (span) {
       card.append(el("blockquote", { text: span.quote }), el("p", { className: "muted small",
         text: `Page ${span.page ?? "—"}${span.section ? ` · ${span.section}` : ""}` }));
+      const cited = span.cited_by_model;
+      if (cited) card.append(el("p", { className: "muted small",
+        text: `The AI cited page ${cited.page ?? "—"}${cited.section ? ` · ${cited.section}` : ""}. The app corrected this: the quote is only on page ${span.page}.` }));
     }
     if (field.critical && !extraction.verified_by_human) {
       const label = el("label", { className: "verification-check" });

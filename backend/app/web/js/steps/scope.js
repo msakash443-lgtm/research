@@ -96,7 +96,9 @@ function field(labelText, control) {
 function readinessNotice(brief) {
   const state = brief.ready_for_g1 ? "Checklist complete; G1 is ready for a person's decision." : "G1 remains a human approval; readiness does not approve it.";
   const notice = el("p", { className: "muted small", text: `${state} ${brief.note || ""}` });
-  if (brief.open_items?.length) notice.append(el("span", { text: ` Open: ${brief.open_items.map(label).join(", ")}.` }));
+  const open = (brief.open_items || []).map(label);
+  if (!brief.selected_idea_id) open.unshift(brief.ideas?.length ? "Select an idea" : "Add an idea under Structured context, then select it");
+  if (open.length) notice.append(el("span", { text: ` Open: ${open.join(", ")}.` }));
   if (brief.blockers?.length) notice.append(el("span", { className: "strategy-blockers", text: ` Blockers: ${brief.blockers.map(label).join(", ")}.` }));
   return notice;
 }
@@ -150,13 +152,13 @@ async function ideaBriefPanel(ctx) {
   form.append(field("Problem", problem), field("Why it matters", why), field("Risks and constraints", risks));
 
   const idea = el("select", { attrs: { name: "selected_idea_id", "aria-label": "Selected idea" } });
-  idea.append(el("option", { text: "Choose an idea (optional)", attrs: { value: "" } }));
+  idea.append(el("option", { text: "No idea selected", attrs: { value: "" } }));
   (brief.ideas || []).forEach((entry) => {
     const option = el("option", { text: entry.content, attrs: { value: entry.id } });
     option.selected = entry.id === brief.selected_idea_id;
     idea.append(option);
   });
-  form.append(field("Selected idea", idea));
+  form.append(field("Selected idea (the brief can be saved without one, but is not ready for G1 until you select one)", idea));
 
   const currentFeasibility = feasibilityByItem(brief.feasibility);
   const feasibility = {};

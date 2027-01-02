@@ -224,6 +224,21 @@ def test_schema_validation_of_each_answer_is_recorded_as_a_row_pointing_at_its_c
     assert accepted.input_sha256 == second.output_sha256  # the verdict is about exactly the answer that was stored
 
 
+def test_a_structured_call_keeps_its_prompt_version_and_digests_the_schema_it_sent(fake_llm, pid):
+    prompt = load_prompt("evidence_extraction", 1)
+    fake_llm.handler = lambda request: {"choices": [{"message": {"content": '{"a": 1}'}}]}
+
+    OpenAICompatibleLLM(get_settings(), meter=_meter(pid)).complete_json(
+        prompt.system, "the private question", {"type": "object", "required": ["a"]}
+    )
+
+    call = next(c for c in _calls(pid) if c.kind == "chat")
+    system, user = (m["content"] for m in json.loads(fake_llm.requests[0].content)["messages"])
+    assert '"required":["a"]' in user
+    assert prompt.ref in call.prompt_candidates
+    assert call.input_sha256 == _sha(json.dumps([system, user], ensure_ascii=False))
+
+
 def test_ai_call_rows_cannot_be_changed_or_removed(fake_llm, pid):
     from sqlalchemy import text
 

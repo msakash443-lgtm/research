@@ -113,6 +113,23 @@ test("Scope lists objectives from the objectives records, apart from structured 
   assert.ok(descendants(objectivePanel).some((node) => node.textContent === "Add objective"));
 });
 
+test("the idea brief says that a selected idea is what it still waits for", async () => {
+  const idea = { id: "idea-1", content: "Trust predicts sharing" };
+  const answered = { ...EMPTY_BRIEF, exists: true, problem: "P", why_it_matters: "W", open_items: [], ideas: [idea] };
+  const texts = async (brief) => {
+    globalThis.fetch = fetchFor(brief);
+    const root = new Node("main");
+    await scopeStep.render(root, ctxFor("full_journey"));
+    return descendants(root).map((node) => node.textContent || "");
+  };
+  const waiting = await texts(answered);
+  assert.ok(waiting.includes(" Open: Select an idea."), waiting.join(" | "));
+  assert.ok(!waiting.some((text) => text.includes("(optional)")));
+  assert.ok((await texts({ ...answered, ideas: [] })).includes(" Open: Add an idea under Structured context, then select it."));
+  const ready = await texts({ ...answered, selected_idea_id: "idea-1", ready_for_g1: true });
+  assert.ok(!ready.some((text) => text.startsWith(" Open:")));
+});
+
 test("Read-only Scope shows the brief but no writers and no landscape scan, which the server refuses to readers", async () => {
   globalThis.fetch = fetchFor({
     ...EMPTY_BRIEF, exists: true, problem: "A stated problem", why_it_matters: "A reason",

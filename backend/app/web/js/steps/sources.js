@@ -219,7 +219,7 @@ function attachPdfButton(ctx, source) {
   return el("div", { children: [wrap, error] });
 }
 
-function fulltextSection(ctx, source) {
+function fulltextSection(ctx, source, onExcerptSaved) {
   const section = el("div", { className: "source-fulltext" });
   const text = fulltextText(source);
   if (text) {
@@ -233,11 +233,11 @@ function fulltextSection(ctx, source) {
     if (source.doi) section.append(el("div", { className: "source-actions", children: [fulltextFetchButton(ctx, source)] }));
     section.append(attachPdfButton(ctx, source));
   }
-  if (ctx.canWrite && source.fulltext_path) section.append(highlightCapture(ctx, source));
+  if (ctx.canWrite && source.fulltext_path) section.append(highlightCapture(ctx, source, onExcerptSaved));
   return section.childElementCount ? section : null;
 }
 
-function highlightCapture(ctx, source) {
+function highlightCapture(ctx, source, onExcerptSaved) {
   const panel = el("div", { className: "source-highlight" });
   const load = el("button", { className: "quiet-button", type: "button", text: "Open PDF text to highlight" });
   const body = el("div", { className: "source-highlight-body", attrs: { hidden: "" } });
@@ -261,7 +261,7 @@ function highlightCapture(ctx, source) {
         }
         save.disabled = true;
         try {
-          await request("/api/notes/highlight", {
+          const note = await request("/api/notes/highlight", {
             method: "POST",
             body: JSON.stringify({
               client_id: crypto.randomUUID(),
@@ -271,6 +271,10 @@ function highlightCapture(ctx, source) {
               locator: locator.value.trim() || null,
             }),
           });
+          // Not a full refresh: that would close the PDF text the person is still reading.
+          source.evidence_excerpt = note.quoted_text;
+          source.excerpt_locator = note.locator;
+          onExcerptSaved();
           toast("Highlight saved to your Inbox and source excerpts.");
           comment.value = "";
           locator.value = "";
@@ -313,7 +317,16 @@ function citationText(source) {
   return `Citations: ${source.citation_count}${via}`;
 }
 
-function sourceCard(ctx, source) {
+function excerptLines(source) {
+  if (!source.evidence_excerpt) {
+    return [el("p", { className: "source-locator", text: "No evidence excerpt saved yet; the agent will not use this source for factual claims." })];
+  }
+  const lines = [el("p", { className: "evidence-excerpt", text: source.evidence_excerpt })];
+  if (source.excerpt_locator) lines.push(el("p", { className: "source-locator", text: `Location: ${source.excerpt_locator}` }));
+  return lines;
+}
+
+export function sourceCard(ctx, source) {
   const card = el("article", { className: "source-card" });
   const meta = [label(source.source_type), source.year].filter(Boolean).join(" · ");
   const kind = el("span", { className: "context-kind", text: meta || "Source" });
@@ -346,13 +359,9 @@ function sourceCard(ctx, source) {
       })
     );
   }
-  if (source.evidence_excerpt) {
-    card.append(el("p", { className: "evidence-excerpt", text: source.evidence_excerpt }));
-    if (source.excerpt_locator) card.append(el("p", { className: "source-locator", text: `Location: ${source.excerpt_locator}` }));
-  } else {
-    card.append(el("p", { className: "source-locator", text: "No evidence excerpt saved yet; the agent will not use this source for factual claims." }));
-  }
-  const fulltext = fulltextSection(ctx, source);
+  const excerpt = el("div", { children: excerptLines(source) });
+  card.append(excerpt);
+  const fulltext = fulltextSection(ctx, source, () => excerpt.replaceChildren(...excerptLines(source)));
   if (fulltext) card.append(fulltext);
   if (ctx.canWrite && !(source.metadata_verified && source.verification_method === "human")) {
     card.append(verificationActions(ctx, source));

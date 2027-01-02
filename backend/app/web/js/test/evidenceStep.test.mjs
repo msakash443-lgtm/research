@@ -11,10 +11,12 @@ class FakeNode {
     this.dataset = {};
     this.className = "";
     this.textContent = "";
+    this.value = "";
     this.listeners = {};
     this.classList = { add() {}, remove() {} };
   }
   get isConnected() { return true; }
+  get childElementCount() { return this.children.length; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   addEventListener(type, handler) { this.listeners[type] = handler; }
@@ -124,6 +126,40 @@ test("verification shows and confirms the same exact PDF", async () => {
   assert.match(textOf(root), /withdrawn or replaced/);
   await button(root, "Verify critical fields").listeners.click();
   assert.equal(calls.find((call) => call.method === "POST").body.pdf_sha256, digest);
+});
+
+test("a corrected page is shown next to the page the AI cited", async () => {
+  const { default: verification } = await import("../steps/verification.js");
+  globalThis.fetch = async (path) => {
+    const body = path.endsWith("/verification-queue") ? [{ source_id: "source-1", title: "A paper", extraction_id: "e1", coverage: { level: "full_text" } }]
+      : path.includes("/extraction-schemas/") ? { fields: [{ key: "sample", description: "d" }, { key: "method", description: "d" }] }
+      : { id: "e1", schema_version: "default@2", fields_json: { sample: "32", method: "Survey" }, extracted_by: "human", verified_by_human: false,
+        evidence_spans: {
+          sample: { quote: "Thirty-two", page: 4, section: "Methods", cited_by_model: { page: 3, section: "Results" } },
+          method: { quote: "A survey", page: 2, section: null },
+        } };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  };
+  const root = new FakeNode("div");
+  await verification.render(root, ctxFor("p1"));
+  assert.match(textOf(root), /Page 4 · Methods The AI cited page 3 · Results\. The app corrected this: the quote is only on page 4\./);
+  assert.equal(textOf(root).match(/The AI cited/g).length, 1);
+});
+
+test("a saved highlight shows on the source card at once and leaves the PDF text open", async () => {
+  const { sourceCard } = await import("../steps/sources.js");
+  globalThis.fetch = async (path) => ({ ok: true, status: 200, text: async () => JSON.stringify(
+    path.endsWith("/fulltext") ? { text: "Burnout predicted turnover." } : { quoted_text: "Burnout predicted turnover.", locator: null }) });
+  globalThis.window.getSelection = () => ({ toString: () => " Burnout predicted turnover. ", removeAllRanges() {} });
+  FakeNode.prototype.focus = () => {};
+  const source = { id: "source-1", title: "A paper", source_type: "article", fulltext_path: "stored.pdf", evidence_excerpt: null };
+  const card = sourceCard(ctxFor("p1"), source);
+  assert.match(textOf(card), /No evidence excerpt saved yet/);
+  await button(card, "Open PDF text to highlight").listeners.click();
+  await button(card, "Save selected passage").listeners.click();
+  assert.doesNotMatch(textOf(card), /No evidence excerpt saved yet/);
+  assert.equal(walk(card).find((node) => node.className === "evidence-excerpt").textContent, "Burnout predicted turnover.");
+  assert.ok(button(card, "Save selected passage"));
 });
 
 test("verification is not offered without a stored PDF", async () => {

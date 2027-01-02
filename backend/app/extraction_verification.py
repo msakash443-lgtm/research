@@ -85,15 +85,15 @@ def g4_problem(db: Session, project: Project) -> str | None:
     current = current_rows(db, project)
     for source, row in current:
         if row is None:
-            return f"G4 waits for an extraction of source {source.id}"
+            return f"G4 waits for an extraction of “{source.title}”"
         try:
             schema_for_row(db, project, row)
         except SchemaError:
-            return f"G4 waits for a current-schema extraction of source {source.id}"
+            return f"G4 waits for a current-schema extraction of “{source.title}”"
         if not row.verified_by_human:
-            return f"G4 waits for human verification of source {source.id}"
+            return f"G4 waits for human verification of “{source.title}”"
         if row.verified_pdf_sha256 is None or row.verified_pdf_sha256 != stored_pdf_sha256(source):
-            return f"G4 waits for human verification of source {source.id} against its stored PDF"
+            return f"G4 waits for human verification of “{source.title}” against its stored PDF"
     return None
 
 

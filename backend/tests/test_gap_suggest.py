@@ -50,7 +50,9 @@ def test_a_valid_gap_suggestion_is_stored_as_a_pending_card_and_creates_no_gap(w
     cards = client.get(f"/api/projects/{pid}/suggestions", params={"target_kind": "gap"}).json()
     assert [c["id"] for c in cards] == [str(body["proposals"][0]["suggestion_id"])]
     assert client.get(f"/api/projects/{pid}/gaps").json() == []
-    prompt = json.loads(llm.requests[0].content)["messages"][-1]["content"]
+    sent = json.loads(llm.requests[0].content)["messages"][-1]["content"]
+    # The card digests the project's input; `ai_calls` digests the whole request, reply schema included.
+    prompt, _schema = sent.split("\n\nReply with only JSON that matches this JSON Schema:\n")
     digest = hashlib.sha256(prompt.encode()).hexdigest()
     with SessionLocal() as db:
         card = db.get(AiSuggestion, uuid.UUID(cards[0]["id"]))

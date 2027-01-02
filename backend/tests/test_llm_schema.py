@@ -56,6 +56,20 @@ def test_violation_is_rejected_then_retried(fake_llm, bad):
     assert "previous reply was rejected" in retry_user
 
 
+@pytest.mark.parametrize("options", [{}, {"max_tokens": 2000}])
+def test_every_attempt_sends_the_schema_after_the_user_prompt(fake_llm, options):
+    _script(fake_llm, "nope", "nope", json.dumps(GOOD))
+    assert _call(**options) == GOOD
+
+    assert len(fake_llm.requests) == 3
+    for request in fake_llm.requests:
+        system, user = (message["content"] for message in json.loads(request.content)["messages"])
+        assert system == "sys"  # its digest identifies the prompt version, so nothing may be added to it
+        assert user.startswith("user\n")
+        sent, _ = json.JSONDecoder().raw_decode(user, user.index("{"))
+        assert sent == SCHEMA
+
+
 def test_fails_after_max_attempts_without_defaults(fake_llm):
     _script(fake_llm, "nope", "nope", "nope", json.dumps(GOOD))
     with pytest.raises(LLMSchemaError) as info:
