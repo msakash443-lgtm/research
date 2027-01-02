@@ -52,10 +52,12 @@ EXCLUDED_TABLES = {
     "assistant_messages": "assistant chat messages may contain private research text, not replication data",
     "tasks": "operational job queue; what ran is in the audit log and the run records",
     "n8n_notification_tokens": "notification credentials (names and token hashes), not replication data",
+    "project_invites": "invited people's email addresses; who joined is in project_members and the audit log",
 }
 # Columns dropped from exported tables, and why.
 EXCLUDED_COLUMNS = {
     "source_embeddings": {"vector": "embedding vectors are derived from the sources and large; the model and text hash are kept"},
+    "manuscript_review_snapshots": {"created_by": "a person's email; the snapshot's audit event names them by user id"},
 }
 # Tables without a project_id that belong to the project through a parent row: (table, parent table, fk column).
 CHILD_TABLES = [

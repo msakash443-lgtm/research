@@ -159,6 +159,8 @@ hardening.
   the project, so an unfiled note can never carry one. An admin-initiated erasure path remains out of
   scope — there is no platform-admin role today. Audit notes/reasons are still not rewritten
   (append-only, see 5a); project and file deletion are X.4.7.2/.3.
+  *Status 2027-01-01 (X.263):* erasure also deletes every project invitation sent to the person's address,
+  answered or not. The audit log names invitations by id only, so no address is left there.
 - **5c (Medium) No data export for a person** (access/portability request). The per-project audit
   export exists, but nothing gathers what the platform holds about one user. → **X.4.8**.
   *Status 2026-10-21:* built (`GET /api/auth/export-my-data`); independently reviewed and accepted

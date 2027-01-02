@@ -43,9 +43,31 @@ async function pendingInvitations(ctx) {
   if (!pending.length) return box;
   box.append(
     el("h3", { text: "Pending invitations" }),
-    el("ul", { children: pending.map((item) => el("li", { text: `${item.email} · ${label(item.role)} · invited ${formatDate(item.created_at)}` })) }),
+    el("ul", { children: pending.map((item) => {
+      const withdraw = el("button", { type: "button", className: "quiet-button", text: "Withdraw", attrs: { "aria-label": `Withdraw the invitation to ${item.email}` } });
+      withdraw.addEventListener("click", () => withdrawInvitation(ctx, item));
+      return el("li", { children: [el("span", { text: `${item.email} · ${label(item.role)} · ${invitationExpiry(item)} ` }), withdraw] });
+    }) }),
   );
   return box;
+}
+
+function invitationExpiry(item) {
+  return new Date(item.expires_at) > new Date()
+    ? `expires ${formatDate(item.expires_at)}`
+    : `expired ${formatDate(item.expires_at)}, invite again to renew`;
+}
+
+async function withdrawInvitation(ctx, item) {
+  const ok = await confirmAction("Withdraw invitation?", `${item.email} will no longer be able to join with it.`, "Withdraw");
+  if (!ok) return;
+  try {
+    await request(projectApi(ctx.project.id, `/members/invitations/${item.id}`), { method: "DELETE" });
+    toast("Invitation withdrawn.");
+  } catch (error) {
+    toast(error.message);
+  }
+  await ctx.refresh(); // either way: a refused one may just have been answered
 }
 
 function memberName(ctx, userId) {

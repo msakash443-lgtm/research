@@ -123,7 +123,7 @@ def _ec_0_3(db: Session, project: Project, target: ProjectStage) -> Condition | 
     code = gate_for_stage(target)
     if code is None:
         return None
-    pending = pending_earlier_gates(ensure_gates(db, project), code)
+    pending = pending_earlier_gates(ensure_gates(db, project), code, project)
     met = not pending
     return Condition(
         "EC-0.3",

@@ -66,15 +66,15 @@ def gate_is_approved(db: Session, project_id, code: GateCode) -> bool:
 
 
 
-def pending_earlier_gates(gates: list[Gate], code: GateCode, project: Project | None = None) -> list[GateCode]:
-    """Earlier active gates not yet approved."""
+def pending_earlier_gates(gates: list[Gate], code: GateCode, project: Project) -> list[GateCode]:
+    """Gates before `code` in the project's own chain that are not yet approved."""
     status = {g.code: g.status for g in gates}
     order = gate_order(GATE_STAGES, project)
     return [c for c in order[: order.index(code)] if status.get(c) != GateStatus.approved]
 
 
-def approved_later_gates(gates: list[Gate], code: GateCode, project: Project | None = None) -> list[GateCode]:
-    """Later active gates already approved."""
+def approved_later_gates(gates: list[Gate], code: GateCode, project: Project) -> list[GateCode]:
+    """Gates after `code` in the project's own chain that are already approved."""
     status = {g.code: g.status for g in gates}
     order = gate_order(GATE_STAGES, project)
     return [c for c in order[order.index(code) + 1 :] if status.get(c) == GateStatus.approved]

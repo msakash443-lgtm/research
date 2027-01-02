@@ -610,6 +610,7 @@ dialog .helper { margin:0; }
 .invitations:not([hidden]) { display:grid; gap:10px; margin-bottom:22px; }
 .invitation { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; padding:14px 18px; border:1px solid var(--color-accent); border-radius:var(--radius-md); background:var(--color-surface); }
 .invitation p { margin:0; min-width:0; overflow-wrap:anywhere; }
+.invitation-actions { display:flex; flex-wrap:wrap; gap:10px; }
 
 /* Inbox and decision log (X.31.2.1) */
 .inbox-view { padding:8px 0 40px; display:grid; gap:18px; max-width:52rem; }

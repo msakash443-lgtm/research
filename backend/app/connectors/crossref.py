@@ -205,7 +205,10 @@ class CrossrefConnector(ConnectorBase):
         return ",".join(parts)
 
     def search(self, request: SearchRequest) -> SearchPage:
-        params = self._params(query=request.query, rows=request.limit, cursor=request.cursor or "*")
+        # With a cursor, Crossref returns matches in no useful order unless relevance is asked for (X.345).
+        params = self._params(
+            query=request.query, rows=request.limit, cursor=request.cursor or "*", sort="relevance", order="desc",
+        )
         filter_ = self._filter(request.filters)
         if filter_:
             params["filter"] = filter_

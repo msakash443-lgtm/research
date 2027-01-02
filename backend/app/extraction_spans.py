@@ -7,6 +7,31 @@ from typing import Any
 from app.fulltext import FullText
 
 
+def correct_locations(fulltext: FullText, evidence: dict[str, Any]) -> dict[str, Any]:
+    """AI evidence with a wrong page or section corrected when the quote can only be in one place (X.351).
+
+    A span is corrected only when its quote is not at the cited location and occurs on exactly one page. The corrected
+    span keeps what the model cited under `cited_by_model`. Anything else is returned unchanged, so
+    `check_evidence_spans` still rejects a quote that is not in the paper, or that could be on several pages.
+    Never use this for evidence a person entered: their mistake is theirs to fix.
+    """
+    corrected = dict(evidence)
+    for field, span in evidence.items():
+        cited = {"page": span["page"], "section": span["section"]}
+        if fulltext.find_quote(span["quote"], **cited):
+            continue
+        matches = fulltext.find_quote(span["quote"])
+        pages = {number for match in matches for number in match.pages}
+        if len(pages) != 1:
+            continue
+        sections = {match.section.title if match.section else None for match in matches}
+        corrected[field] = {
+            "quote": span["quote"], "page": pages.pop(),
+            "section": sections.pop() if len(sections) == 1 else None, "cited_by_model": cited,
+        }
+    return corrected
+
+
 def check_evidence_spans(
     fulltext: FullText,
     fields: dict[str, Any],

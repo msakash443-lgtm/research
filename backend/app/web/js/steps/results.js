@@ -44,8 +44,22 @@ function prismaBox(ctx) {
     prisma.warnings.forEach((w) => warnings.append(el("li", { text: w })));
     box.append(warnings);
   }
-  box.append(el("p", { className: "muted small", text: "Screening counts appear once screening is built." }));
+  screeningLines(prisma.screening).forEach((text) => box.append(el("p", { text })));
   return box;
+}
+
+function screeningLines(screening) {
+  const stages = [["Title and abstract", screening.title_abstract], ["Full text", screening.full_text]]
+    .filter(([, counts]) => counts.decided || counts.conflicts)
+    .map(([name, counts]) => {
+      const maybe = counts.decided - counts.included - counts.excluded;
+      return `${name}: ${counts.included} included · ${counts.excluded} excluded`
+        + (maybe ? ` · ${maybe} maybe` : "") + (counts.conflicts ? ` · ${counts.conflicts} in conflict` : "");
+    });
+  if (!stages.length) return ["No records have been screened yet."];
+  const lines = [...stages, `Not screened yet: ${screening.unscreened}`];
+  if (screening.exclusion_reasons_missing) lines.push(`Exclusions without a valid reason: ${screening.exclusion_reasons_missing}`);
+  return lines;
 }
 
 function knownItemsBox(ctx) {

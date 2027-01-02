@@ -1,6 +1,8 @@
 // Shapes the per-project observability view (X.7.3) from GET /api/projects/{id}/observability. Pure: no DOM, no network.
 // Counts and names only; the server never sends error text, so none is shown here.
 
+import { formatDate } from "./dom.js";
+
 const DASH = "—";
 
 function grouped(n) {
@@ -56,10 +58,10 @@ function completed(data) {
   return data.steps.reduce((sum, s) => sum + s.completed, 0);
 }
 
-// Newest failed steps: type, when they ended for good, and attempts. The server sends no error text.
+// Newest failed steps: type, when they ended for good (in the reader's time zone), and attempts. The server sends no error text.
 export function failureRows(data) {
   const head = ["Step", "Failed at", "Attempts"];
-  const rows = data.failures.map((f) => [f.type, f.finished_at ? f.finished_at.replace("T", " ").slice(0, 16) + " UTC" : DASH, String(f.attempts)]);
+  const rows = data.failures.map((f) => [f.type, formatDate(f.finished_at) || DASH, String(f.attempts)]);
   return { head, rows };
 }
 

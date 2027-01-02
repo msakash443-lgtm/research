@@ -62,7 +62,7 @@ def test_matrix_shows_the_extraction_g4_waits_for_and_keeps_a_superseded_verifie
     queue = client.get(f"/api/projects/{project}/extractions/verification-queue").json()
     assert [item["extraction_id"] for item in queue] == [newer]
     with SessionLocal() as db:
-        assert g4_problem(db, db.get(Project, uuid.UUID(project))) == f"G4 waits for human verification of source {source}"
+        assert g4_problem(db, db.get(Project, uuid.UUID(project))) == "G4 waits for human verification of “One paper”"
 
 
 def test_a_verified_extraction_of_a_paper_no_longer_included_is_history_in_the_matrix_and_exports():

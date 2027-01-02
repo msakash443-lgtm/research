@@ -3,7 +3,10 @@
 
 import uuid
 
+import pytest
+
 from app import exit_conditions as ec
+from app import research_types
 from app.database import SessionLocal
 from app.models import GateCode, Project, ProjectStage
 from tests.test_exit_conditions import _approve
@@ -51,6 +54,18 @@ def test_entering_analyzed_from_data_collected_on_an_experimental_chain_checks_g
     found = _conditions_from(pid, S.data_collected, S.analyzed)
     assert {"EC-12.1", "EC-12.2", "EC-12.3"} <= found.keys()
     assert found["EC-12.1"].met is False
+
+
+@pytest.mark.parametrize("name", research_types.available_research_types())
+def test_each_research_type_waits_only_for_the_earlier_gates_of_its_own_chain(name):
+    """X.344: EC-0.3 read full_journey's gate order, so a literature review waited for G6, which it doesn't have."""
+    pid = _typed_project(name)
+    gated = [step for step in research_types.load_research_type(name).stages if step.gate]
+    for step, following in zip(gated, gated[1:]):
+        assert _conditions_from(pid, S.idea, following.stage)["EC-0.3"].met is False, following.stage
+        _approve(pid, step.gate)
+        condition = _conditions_from(pid, S.idea, following.stage)["EC-0.3"]
+        assert condition.met is True, condition.message
 
 
 def test_qualitative_chain_does_not_require_g8_for_analyzed_stage():

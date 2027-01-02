@@ -113,6 +113,30 @@ LLM_MODEL=your-model-name
 
 To retry standard-model calls through a configured local OpenAI-compatible model only when the API reports exhausted credits or quota, configure `LOCAL_LLM_API_BASE_URL` and `LOCAL_LLM_MODEL`, then set `LLM_QUOTA_FALLBACK_TO_LOCAL=true`. Transport errors and invalid model responses still fail visibly; participant-data routes never use this fallback.
 
+### Local models: context size and timeout
+
+Give a local model a context of at least 8,192 tokens before using it for extraction. An extraction request took 4,050 and 5,132 tokens for two ordinary papers, plus up to 2,000 for the answer. Research runs and figure drafting can send twice as much source text, so use 16,384 if the machine has the memory.
+
+Ollama defaults to 4,096 tokens on machines with less than 24 GB of graphics memory. It cuts the start off a longer prompt without an error, so the model never sees part of the instructions or the paper. The app can't change this: Ollama's OpenAI-compatible endpoint has no context setting. Set it in one of these ways:
+
+- For every model, when you start the server yourself (quit the Ollama desktop app first):
+
+  ```powershell
+  $env:OLLAMA_CONTEXT_LENGTH = "8192"
+  ollama serve
+  ```
+
+- For one model: save the two lines below as `Modelfile`, run `ollama create qwen2.5-8k -f Modelfile`, and use `qwen2.5-8k` as the model name in `.env`.
+
+  ```
+  FROM qwen2.5:latest
+  PARAMETER num_ctx 8192
+  ```
+
+While the model is loaded, `ollama ps` shows its size under `CONTEXT`. A larger context uses more memory.
+
+On a machine without a graphics card, also raise `LOCAL_LLM_TIMEOUT_SECONDS` (default 120): one extraction request took 10 to 12 minutes with a 3B model on a laptop that was short of memory.
+
 The server sends a low-temperature, evidence-only prompt. Source excerpts are treated as untrusted material, and the prompt instructs the model not to follow instructions found inside them. This lowers risk; it does not replace human review.
 
 ## Google sign-in

@@ -721,6 +721,7 @@ class Extraction(Timestamped, Base):
 
     `fields_json` maps field key -> value (None = not in the paper) and `evidence_spans` maps field
     key -> {quote, page, section}; `app.extraction_schema.check_extraction` keeps the two consistent.
+    When the app corrected an AI citation, the span also has `cited_by_model`: the {page, section} the model gave (X.351).
     `schema_version` is `name@version` of the schema that produced it. `verified_by_human` is set only
     by the verification step (M3.4/M3.6), never on create or edit, and needs who and when (DB check).
     `verified_pdf_sha256` is the PDF that review covered. Withdrawing the PDF clears `verified_by_human` only,

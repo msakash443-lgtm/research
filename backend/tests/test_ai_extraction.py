@@ -12,7 +12,8 @@ from app.agent.llm import OpenAICompatibleLLM
 from app.config import get_settings
 from app.database import SessionLocal
 from app.extraction_schema import ExtractionSchema, FieldSpec
-from app.fulltext import FullText, Page, Section
+from app.extraction_spans import check_evidence_spans, correct_locations
+from app.fulltext import FullText, Page, Section, extract_pdf_text
 from app.main import app
 from app.models import AiModelRoute, AiSuggestion, AuditEvent, Extraction, Gate, GateCode, GateStatus, Project, ProjectExtractionSchema, Source, Task, TaskStatus
 from app.object_storage import fulltext_key
@@ -67,7 +68,12 @@ def test_ai_extraction_uses_a_fenced_untrusted_text_prompt_and_keeps_field_confi
     assert model_id == "fake-model" and flags == ()
     payload = json.loads(fake_llm.requests[0].content)
     assert "untrusted data" in payload["messages"][0]["content"]
-    assert "<<<SOURCE [S1] id=" in payload["messages"][1]["content"]
+    user = payload["messages"][1]["content"]
+    assert "<<<SOURCE [S1] id=" in user
+    # The prompt promises the schema (X.347): it follows the paper, outside the untrusted block.
+    after_source = user.split("<<<END SOURCE [S1] id=", 1)[1]
+    sent, _ = json.JSONDecoder().raw_decode(after_source, after_source.index("{"))
+    assert sent == extraction_reply_schema(schema)
     assert payload["max_tokens"] == 2000
 
 
@@ -668,6 +674,42 @@ def test_a_rejected_primary_output_reruns_the_whole_pass_on_the_fallback_and_rec
     assert fallback["primary_model_id"] == "primary-x" and fallback["fallback_model_id"] == "fallback-x"
     assert fallback["passes"] == [{"pass": 1, "fallback": True, "reason": "ExtractionOutputError", "model_id": "fallback-x"}]
     assert [json.loads(r.content)["model"] for r in fake_llm.requests] == ["primary-x", "fallback-x"]
+
+
+def test_a_wrong_page_for_a_quote_found_on_one_page_is_corrected_and_recorded(fake_llm, monkeypatch):
+    cited = {"page": 7, "section": "Results"}
+    project_id, task_id = _fallback_run(
+        fake_llm, monkeypatch, lambda model, request: _reply("We study burnout among nurses.", {"quote": GOOD["quote"], **cited}), double=True,
+    )
+
+    with SessionLocal() as db:
+        extraction = db.scalar(select(Extraction).where(Extraction.task_id == task_id))
+        assert extraction.model_id == "primary-x" and extraction.verified_by_human is False
+        assert extraction.evidence_spans == {"research_question": {**GOOD, "cited_by_model": cited}}
+        assert extraction.agreement_json["second_evidence"] == extraction.evidence_spans
+    [event] = _events(project_id, "extraction.ai_created")
+    assert event.payload_json["corrected_location_fields"] == ["research_question"]
+
+
+def test_a_location_is_corrected_only_when_the_quote_is_on_exactly_one_page():
+    fulltext = extract_pdf_text(make_pdf([
+        ["Abstract", "Nurses report burnout.", "Burnout matters."],
+        ["Methods", "We surveyed nurses.", "Burnout matters."],
+    ]), max_pages=2)
+    wrong = {"page": 9, "section": None}
+    evidence = {
+        "right": {"quote": "We surveyed nurses.", "page": 2, "section": "Methods"},
+        "wrong_section": {"quote": "We surveyed nurses.", "page": 2, "section": "Abstract"},
+        "on_two_pages": {"quote": "Burnout matters.", **wrong},
+        "not_in_the_paper": {"quote": "Burnout is rare.", **wrong},
+    }
+    corrected = correct_locations(fulltext, evidence)
+    assert corrected["wrong_section"] == {
+        "quote": "We surveyed nurses.", "page": 2, "section": "Methods", "cited_by_model": {"page": 2, "section": "Abstract"},
+    }
+    assert {key for key in evidence if corrected[key] != evidence[key]} == {"wrong_section"}
+    problems = check_evidence_spans(fulltext, dict.fromkeys(evidence, "value"), corrected)
+    assert [problem.split(":")[0] for problem in problems] == ["on_two_pages", "not_in_the_paper"]
 
 
 def test_when_the_fallback_is_rejected_too_the_task_fails_and_the_attempt_stays_on_record(fake_llm, monkeypatch):

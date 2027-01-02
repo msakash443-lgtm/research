@@ -100,6 +100,9 @@ test("editor: text is saved by itself, survives a reload, and an earlier version
   await owner.getByRole("tab", { name: "Assistant" }).click();
   await owner.getByRole("button", { name: "Draft this section from its claims" }).waitFor();
   await owner.locator(".write-assistant-results").getByText("Nothing suggested here yet.").waitFor();
+
+  await owner.getByRole("tab", { name: "Numbers" }).click();
+  await owner.getByText("No results from a current analysis run.").waitFor();
 });
 
 test("gate: a reviewer cannot approve the scope, the owner can, and only then does the project move on", async () => {
